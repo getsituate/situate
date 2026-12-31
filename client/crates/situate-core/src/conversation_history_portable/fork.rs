@@ -60,8 +60,11 @@ pub(crate) fn stage_fork(
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         if concurrent_metadata
             && metadata.title != incoming.title
-            && old.length == next.length
-            && super::addition::matches_prefix(&mut old, &mut next)?
+            && if old.length <= next.length {
+                super::addition::matches_prefix(&mut old, &mut next)?
+            } else {
+                super::addition::matches_prefix(&mut next, &mut old)?
+            }
         {
             hash.update(b"situate-conversation-title-v1\0");
             hash.update(old.metadata.as_bytes());

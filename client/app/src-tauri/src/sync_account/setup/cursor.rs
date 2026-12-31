@@ -238,7 +238,9 @@ impl LocalResolution {
             ResolutionKind::Files | ResolutionKind::PluginChoice => false,
             ResolutionKind::FileFastForward => local.files == after.files,
             ResolutionKind::Settings => local.header == after.header,
-            ResolutionKind::ConversationAddition => local.conversations == after.conversations,
+            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_) => {
+                local.conversations == after.conversations
+            }
             ResolutionKind::PluginAddition => local.plugins == after.plugins,
             ResolutionKind::DraftRecovery => local.drafts == after.drafts,
         }
@@ -251,6 +253,7 @@ pub(super) enum ResolutionKind {
     #[default]
     Files,
     ConversationAddition,
+    ConversationFork(Digest),
     Settings,
     PluginAddition,
     PluginChoice,
@@ -259,6 +262,13 @@ pub(super) enum ResolutionKind {
 }
 
 impl ResolutionKind {
+    pub(super) fn conversation(copy: Option<&str>) -> Self {
+        match copy {
+            None => Self::ConversationAddition,
+            Some(id) => Self::ConversationFork(Sha256::digest(id.as_bytes()).into()),
+        }
+    }
+
     fn is_files(&self) -> bool {
         *self == Self::Files
     }
@@ -370,6 +380,9 @@ impl Store {
             options().write(true).create_new(true),
         )?;
         let body = serde_json::to_vec(&cursor)?;
+        if body.len() as u64 + 32 > MAX_RECORD {
+            return Err(invalid());
+        }
         file.write_all(&self.checksum(&body))?;
         file.write_all(&body)?;
         let mut batch = SyncBatch::default();
@@ -653,6 +666,57 @@ mod tests {
             ..first.after
         };
         assert_eq!(progress.base.reconcile(changed, incoming.domains), None);
+    }
+
+    #[test]
+    fn a_conversation_receive_reopens_across_upgrade_and_an_interrupted_fork() {
+        let data = tempfile::tempdir().unwrap();
+        let scope = PinScope {
+            binding: Uuid::new_v4(),
+            service: [1; 32],
+            account: Uuid::new_v4(),
+            device: Uuid::new_v4(),
+            copy: Uuid::new_v4(),
+        };
+        let owners = |value: u8| {
+            serde_json::json!({
+                "files": ([value; 32]), "header": ([value; 32]), "reads": ([value; 32]),
+                "conversations": ([value; 32]), "plugins": ([value; 32]), "drafts": ([value; 32])
+            })
+        };
+        let publication = |value: u8| {
+            serde_json::json!({
+                "head": {"epoch": 1, "revision": ([value; 32]), "inventory": ([value; 32])},
+                "domains": owners(value)
+            })
+        };
+        let old = serde_json::json!({
+            "integrated": publication(201), "offered": null, "integrated_at": 42,
+            "receiving": {"target": publication(202), "base": owners(201)},
+            "resolution": {
+                "predecessor": publication(202), "before": owners(203), "after": owners(204),
+                "kind": "conversationAddition", "partial_base": owners(201)
+            }
+        });
+        let store = Store::acquire(data.path(), scope).unwrap();
+        let mut cursor: Cursor = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(cursor).unwrap(), old);
+        store.save(cursor).unwrap();
+        drop(store);
+        let reopened = Store::acquire(data.path(), scope).unwrap();
+        assert_eq!(reopened.load().unwrap(), cursor);
+        let kind = ResolutionKind::conversation(Some("copy"));
+        cursor.resolution.as_mut().unwrap().kind = kind;
+        reopened.save(cursor).unwrap();
+        drop(reopened);
+        let store = Store::acquire(data.path(), scope).unwrap();
+        let saved = store.load().unwrap();
+        assert_eq!(saved, cursor);
+        let intent = saved.resolution.unwrap();
+        assert_eq!(intent.kind, kind);
+        assert!(intent.received_postimage_matches(intent.after));
+        assert!(!intent.received_postimage_matches(intent.before));
+        assert_eq!(saved.integrated_at, Some(42));
     }
 
     #[test]

@@ -155,9 +155,12 @@ impl WorkspaceHistory {
         publications: impl Iterator<Item = [u8; 20]>,
         expected: [u8; 32],
         limit: u64,
-    ) -> Result<Option<Oid>> {
+    ) -> Result<Option<(Oid, VerifiedChats)>> {
         let mut verified = self.verified_chats.clone();
         let mut last = self.owners.trees[0];
+        if verified.fingerprint(last, limit)?.1 == expected {
+            return Ok(Some((last, verified)));
+        }
         let repo = Repository::open_bare(self.files.path())?;
         for entry in publications.filter_map(|id| self.published(id)) {
             let tree = entry.chats;
@@ -173,7 +176,7 @@ impl WorkspaceHistory {
                 &mut verified,
             )?;
             if verified.fingerprint(tree, limit)?.1 == expected {
-                return Ok(Some(tree));
+                return Ok(Some((tree, verified)));
             }
         }
         Ok(None)

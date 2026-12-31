@@ -457,6 +457,27 @@ fn open_chat(repo: &Repository, oid: Oid) -> io::Result<(String, Option<bool>, H
     Ok((metadata, archive, history))
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn retains_copy(repo: &Repository, original: Oid, installed: Oid) -> io::Result<bool> {
+    if original == installed {
+        return Ok(true);
+    }
+    use crate::conversation_history::ConversationMetadata;
+    let (old, _, prefix) = open_chat(repo, original)?;
+    let (new, _, history) = open_chat(repo, installed)?;
+    let before: ConversationMetadata = serde_json::from_str(&old).map_err(|_| invalid())?;
+    let after: ConversationMetadata = serde_json::from_str(&new).map_err(|_| invalid())?;
+    if before.id != after.id
+        || before.revision > after.revision
+        || (before.revision == after.revision && old != new)
+        || prefix.length > history.length
+    {
+        return Ok(false);
+    }
+    let length = u64::from(prefix.length);
+    super::super::addition::same_prefix(prefix, history, length)
+}
+
 fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attachment> {
     let mut files = entries(repo, oid, 2)?;
     Ok(Attachment {
@@ -506,7 +527,7 @@ impl VerifiedChats {
         id: &str,
         storage: &Storage,
         limit: u64,
-    ) -> io::Result<Option<Vec<String>>> {
+    ) -> io::Result<Option<(Vec<String>, u64)>> {
         let Some(chat) = self.chats.get(id) else {
             return Ok(None);
         };
@@ -536,7 +557,7 @@ impl VerifiedChats {
                 stage.attachment(&record, &reference)?;
             }
         }
-        Ok(Some(references.keys().cloned().collect()))
+        Ok(Some((references.keys().cloned().collect(), length)))
     }
 }
 

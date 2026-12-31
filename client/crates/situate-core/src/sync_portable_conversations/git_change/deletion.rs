@@ -29,6 +29,16 @@ pub(super) fn copy_incoming(
     edited: Oid,
 ) -> io::Result<(String, Oid, String)> {
     let copy = copy_id(edited);
+    let (tree, title) = reidentify(repo, edited, original, &copy)?;
+    Ok((copy, tree, title))
+}
+
+fn reidentify(
+    repo: &Repository,
+    edited: Oid,
+    original: &str,
+    copy: &str,
+) -> io::Result<(Oid, String)> {
     let chat = repo.find_tree(edited).map_err(io::Error::other)?;
     let oid = chat
         .get_name("metadata.json")
@@ -40,7 +50,7 @@ pub(super) fn copy_incoming(
         serde_json::from_str(&metadata).map_err(|_| invalid_bundle())?;
     identities::reidentify(&mut metadata, |id| {
         if id == original {
-            copy.clone()
+            copy.to_owned()
         } else {
             id.to_owned()
         }
@@ -50,11 +60,77 @@ pub(super) fn copy_incoming(
     updated
         .insert("metadata.json", next, 0o100644)
         .map_err(io::Error::other)?;
-    Ok((
-        copy,
-        updated.write().map_err(io::Error::other)?,
-        parsed.title,
-    ))
+    Ok((updated.write().map_err(io::Error::other)?, parsed.title))
+}
+
+pub(super) fn translated_origin(
+    repo: &Repository,
+    current: Oid,
+    next: Oid,
+    target: &git2::Tree<'_>,
+) -> io::Result<bool> {
+    let origin = |chat| -> io::Result<_> {
+        Ok(metadata::read(repo, chat)?
+            .development
+            .and_then(|d| d.origin_conversation_id))
+    };
+    let Some(old) = origin(current)? else {
+        return Ok(false);
+    };
+    let Some(copy) = origin(next)? else {
+        return Ok(false);
+    };
+    Ok(target.get_name(&old).is_none()
+        && target.get_name(&copy).is_some()
+        && reidentify(repo, current, &old, &copy)?.0 == next)
+}
+
+// Installing a new physical copy does not create an alias. Reproduce the
+// origin translation that the editing device gets from its local alias.
+pub(super) fn link_origins(
+    repo: &Repository,
+    local: &git2::Tree<'_>,
+    copies: &std::collections::BTreeMap<String, String>,
+    pending: &mut std::collections::BTreeMap<String, PendingChat>,
+) -> io::Result<bool> {
+    let mut waiting = false;
+    for entry in local.iter() {
+        let id = entry.name().map_err(|_| invalid_bundle())?;
+        let Some(origin) = metadata::read(repo, entry.id())?
+            .development
+            .and_then(|d| d.origin_conversation_id)
+        else {
+            continue;
+        };
+        let Some(copy) = copies.get(&origin) else {
+            continue;
+        };
+        let (next, _) = reidentify(repo, entry.id(), &origin, copy)?;
+        if local.get_name(&origin).is_some() {
+            if pending
+                .get(id)
+                .is_some_and(|change| change.next == Some(next))
+            {
+                pending.remove(id);
+            }
+        } else if local.get_name(copy).is_none() {
+            waiting = true;
+        } else if !pending.contains_key(id) {
+            pending.insert(
+                id.to_owned(),
+                PendingChat {
+                    id: id.to_owned(),
+                    existed: true,
+                    current: Some(entry.id()),
+                    next: Some(next),
+                    diverged: false,
+                    relink: true,
+                    complete: false,
+                },
+            );
+        }
+    }
+    Ok(waiting)
 }
 
 // Only the portable identity moves. Open panes, queued inputs and device-only

@@ -6,6 +6,7 @@ use crate::{
 use git2::{Delta, Oid, Repository};
 
 mod deletion;
+mod metadata;
 
 impl StagedConversations {
     pub fn checked_stream_digest(&self, expected: [u8; 32], limit: u64) -> io::Result<[u8; 32]> {
@@ -175,22 +176,42 @@ impl ChatSnapshot {
         incoming: &WorkspaceHistory,
         publications: impl Iterator<Item = [u8; 20]>,
         expected: [u8; 32],
+        partial: Option<([u8; 20], [u8; 32])>,
         parent: &Path,
         limit: u64,
     ) -> io::Result<Option<ChatStep>> {
-        let Some(base) = incoming
+        let Some((base, _)) = incoming
             .previous_chats(publications, expected, limit)
             .map_err(io::Error::other)?
         else {
             return Ok(None);
         };
-        self.plan_independent_tree(
-            incoming.files().path(),
-            base,
-            incoming.chat_tree(),
-            parent,
-            limit,
-        )
+        let prior;
+        let target = if let Some((publication, digest)) = partial {
+            if self.digest() == digest {
+                return self.confirm_step(limit);
+            }
+            prior = incoming
+                .previous_chats(std::iter::once(publication), digest, limit)
+                .map_err(io::Error::other)?
+                .ok_or_else(invalid_bundle)?;
+            (prior.0, &prior.1)
+        } else {
+            incoming.chat_tree()
+        };
+        self.plan_independent_tree(incoming.files().path(), base, target, parent, limit)
+    }
+
+    fn confirm_step(&self, limit: u64) -> io::Result<Option<ChatStep>> {
+        Ok(Some(ChatStep {
+            after: self.digest(),
+            complete: true,
+            copy: None,
+            action: ChatAction::Confirm {
+                digest: self.stream_digest()?,
+                limit,
+            },
+        }))
     }
 
     pub(super) fn plan_independent_tree(
@@ -222,17 +243,7 @@ impl ChatSnapshot {
         }
         let mut pending = match next_chat(&repo, base, self.tree, target.0)? {
             Some(Selection::Apply(change)) => change,
-            Some(Selection::Confirm) => {
-                return Ok(Some(ChatStep {
-                    after: self.digest(),
-                    complete: true,
-                    copy: None,
-                    action: ChatAction::Confirm {
-                        digest: self.stream_digest()?,
-                        limit,
-                    },
-                }));
-            }
+            Some(Selection::Confirm) => return self.confirm_step(limit),
             None => return Ok(None),
         };
         let complete = pending.complete;
@@ -268,8 +279,15 @@ impl ChatSnapshot {
             &mut verified,
         )?;
         let after = verified.fingerprint(merged, limit)?.1;
+        let policy = if pending.relink {
+            UpdatePolicy::TranslateOrigin
+        } else if diverged {
+            UpdatePolicy::Concurrent
+        } else {
+            UpdatePolicy::OneSided
+        };
         if let Some(change) =
-            self.prepare_change(&repo, (merged, &verified), after, parent, limit, !diverged)?
+            self.prepare_change(&repo, (merged, &verified), after, parent, limit, policy)?
         {
             return Ok(Some(ChatStep {
                 after,
@@ -315,7 +333,14 @@ impl ChatSnapshot {
             .map_err(io::Error::other)?
             .add_disk_alternate(alternate.to_str().ok_or_else(invalid_bundle)?)
             .map_err(io::Error::other)?;
-        self.prepare_change(&repo, (target, verified), after, parent, limit, true)
+        self.prepare_change(
+            &repo,
+            (target, verified),
+            after,
+            parent,
+            limit,
+            UpdatePolicy::OneSided,
+        )
     }
 
     fn prepare_change(
@@ -325,7 +350,7 @@ impl ChatSnapshot {
         after: [u8; 32],
         parent: &Path,
         limit: u64,
-        one_sided: bool,
+        policy: UpdatePolicy,
     ) -> io::Result<Option<ChatChange>> {
         let plan = |change| {
             Some(ChatChange {
@@ -350,16 +375,32 @@ impl ChatSnapshot {
         }
         let stage = fresh_stage(parent)?;
         let right = open_records(&stage, "portable-validation")?;
-        let Some(attachments) = verified.checkout(repo, target, &id, &right, limit)? else {
+        let Some((attachments, length)) = verified.checkout(repo, target, &id, &right, limit)?
+        else {
             return Ok(None);
         };
-        let change = if self.verified.contains(&id) {
+        let change = if matches!(policy, UpdatePolicy::TranslateOrigin) {
+            Change::Update(
+                stage,
+                Continuation {
+                    id,
+                    length,
+                    attachments,
+                },
+            )
+        } else if self.verified.contains(&id) {
             let base = fresh_stage(parent)?;
             let left = open_records(&base, "portable-validation")?;
             self.verified
                 .checkout(repo, self.tree, &id, &left, limit)?
                 .ok_or_else(invalid_bundle)?;
-            let Some(changes) = history_extension(&left, &right, limit, one_sided)? else {
+            let Some(changes) = history_extension(
+                &left,
+                &right,
+                limit,
+                matches!(policy, UpdatePolicy::OneSided),
+            )?
+            else {
                 return Ok(None);
             };
             Change::Update(stage, changes)
@@ -404,6 +445,12 @@ fn merge_archive(
     next.write().map(Some)
 }
 
+enum UpdatePolicy {
+    OneSided,
+    Concurrent,
+    TranslateOrigin,
+}
+
 enum Selection {
     Apply(PendingChat),
     Confirm,
@@ -415,6 +462,7 @@ struct PendingChat {
     current: Option<Oid>,
     next: Option<Oid>,
     diverged: bool,
+    relink: bool,
     complete: bool,
 }
 
@@ -449,6 +497,7 @@ fn next_chat(
     let mut shared_deletion = false;
     let mut pending = std::collections::BTreeMap::new();
     let mut paired = Vec::new();
+    let mut copies = std::collections::BTreeMap::new();
     let diff = repo
         .diff_tree_to_tree(prior.as_ref(), right.as_ref(), None)
         .map_err(io::Error::other)?;
@@ -464,6 +513,8 @@ fn next_chat(
         }
         let current = left.as_ref().and_then(|tree| entry(tree, id));
         let old = prior.as_ref().and_then(|tree| entry(tree, id));
+        let mut combined_title = false;
+        let mut relink = false;
         let incoming = match (
             old,
             current,
@@ -475,12 +526,31 @@ fn next_chat(
                 else {
                     return Ok(None);
                 };
-                Some(next)
+                if let Some(merged) = metadata::merge_title(repo, base, here, there, next)? {
+                    combined_title = true;
+                    Some(merged)
+                } else {
+                    Some(next)
+                }
+            }
+            (Some(_), Some(here), Some(there)) if here != there => {
+                relink = deletion::translated_origin(
+                    repo,
+                    here,
+                    there,
+                    right.as_ref().ok_or_else(invalid_bundle)?,
+                )?;
+                Some(there)
             }
             (Some(_), None, Some(there)) => {
                 let copy = deletion::copy_id(there);
+                copies.insert(id.to_owned(), copy.clone());
                 if let Some(installed) = left.as_ref().and_then(|tree| entry(tree, &copy)) {
-                    if installed != deletion::copy_incoming(repo, id, there)?.1 {
+                    if !stream::git_tree::retains_copy(
+                        repo,
+                        deletion::copy_incoming(repo, id, there)?.1,
+                        installed,
+                    )? {
                         return Ok(None);
                     }
                     continue;
@@ -495,6 +565,7 @@ fn next_chat(
                     if published != deletion::copy_incoming(repo, id, here)?.1 {
                         return Ok(None);
                     }
+                    copies.insert(id.to_owned(), copy.clone());
                     paired.push(copy);
                 }
                 None
@@ -505,15 +576,16 @@ fn next_chat(
             shared_deletion |= incoming.is_none();
             continue;
         }
-        let diverged = match (old, current, incoming) {
-            (Some(base), Some(here), Some(_)) if here != base => {
-                let base = repo.find_tree(base).map_err(io::Error::other)?;
-                let here = repo.find_tree(here).map_err(io::Error::other)?;
-                entry(&base, "metadata.json") != entry(&here, "metadata.json")
-                    || entry(&base, "history") != entry(&here, "history")
-            }
-            _ => old != current,
-        };
+        let diverged = !combined_title
+            && match (old, current, incoming) {
+                (Some(base), Some(here), Some(_)) if here != base => {
+                    let base = repo.find_tree(base).map_err(io::Error::other)?;
+                    let here = repo.find_tree(here).map_err(io::Error::other)?;
+                    entry(&base, "metadata.json") != entry(&here, "metadata.json")
+                        || entry(&base, "history") != entry(&here, "history")
+                }
+                _ => old != current,
+            };
         pending.insert(
             id.to_owned(),
             PendingChat {
@@ -522,6 +594,7 @@ fn next_chat(
                 current,
                 next: incoming,
                 diverged,
+                relink,
                 complete: false,
             },
         );
@@ -529,10 +602,17 @@ fn next_chat(
     for copy in paired {
         pending.remove(&copy);
     }
-    let complete = pending.len() == 1;
+    let waiting = if !copies.is_empty()
+        && let Some(local) = &left
+    {
+        deletion::link_origins(repo, local, &copies, &mut pending)?
+    } else {
+        false
+    };
+    let complete = pending.len() == 1 && !waiting;
     if let Some(mut change) = pending
         .into_values()
-        .min_by_key(|chat| (chat.diverged, chat.next.is_none()))
+        .min_by_key(|chat| (chat.diverged, chat.next.is_none(), chat.relink))
     {
         change.complete = complete;
         return Ok(Some(Selection::Apply(change)));
@@ -579,7 +659,12 @@ impl PendingChat {
                 images.remove(name)?;
             }
         }
-        for (name, oid) in verified.attachments_for(original) {
+        let source = if self.relink {
+            &local.verified
+        } else {
+            verified
+        };
+        for (name, oid) in source.attachments_for(original) {
             if local_images
                 .as_ref()
                 .and_then(|tree| tree.get_name(name))

@@ -103,7 +103,8 @@ pub(crate) fn history_extension(
                 if !one_sided || !metadata_update(before, &after) {
                     return Ok(None);
                 }
-            } else if !compatible_mode(&before, &after, one_sided)
+            } else if (!one_sided && before.title != after.title)
+                || !compatible_mode(&before, &after, one_sided)
                 || before.legacy_draft.is_some()
                 || after.legacy_draft.is_some()
                 || !extends_selected_tip(
@@ -154,13 +155,21 @@ fn metadata_update(mut before: ConversationMetadata, after: &ConversationMetadat
 
 #[cfg(any(target_vendor = "apple", windows))]
 pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) -> io::Result<bool> {
+    same_prefix(&mut old.history, &mut next.history, old.length)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn same_prefix(
+    mut old: impl Read,
+    mut next: impl Read,
+    mut remaining: u64,
+) -> io::Result<bool> {
     let mut left = [0; 32 * 1024];
     let mut right = [0; 32 * 1024];
-    let mut remaining = old.length;
     while remaining != 0 {
         let size = remaining.min(left.len() as u64) as usize;
-        old.history.read_exact(&mut left[..size])?;
-        next.history.read_exact(&mut right[..size])?;
+        old.read_exact(&mut left[..size])?;
+        next.read_exact(&mut right[..size])?;
         if left[..size] != right[..size] {
             return Ok(false);
         }

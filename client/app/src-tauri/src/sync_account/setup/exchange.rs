@@ -807,20 +807,40 @@ async fn exchange_bound(
                     .checked_stream_digest(incoming.domains.conversations, MAX_STAGED_BYTES)?;
                 Ok::<_, ExchangeError>((before, remote, left, right))
             };
+            // Finish a partially installed batch against its signed publication.
+            // A successor may already have removed a chat added by that batch.
+            let pending = state.receiving.map(|r| r.target).filter(|target| {
+                target.domains.conversations != base.conversations
+                    && target.domains.conversations != incoming.domains.conversations
+                    && local.conversations != base.conversations
+                    && local.conversations != incoming.domains.conversations
+            });
+            let chat_target = pending.unwrap_or(incoming);
             if local.conversations != incoming.domains.conversations
-                && incoming.domains.conversations != base.conversations
+                && chat_target.domains.conversations != base.conversations
             {
                 let mut step = if let Some(chats) = conversations.snapshot() {
                     chats.plan_independent_change(
                         &incoming_workspace.git.history,
                         state.previous_targets(log, |s| s.conversations == base.conversations),
                         base.conversations,
+                        pending
+                            .map(|target| {
+                                let publication = log
+                                    .git_target_for(&target.head.revision)
+                                    .ok_or(ExchangeError::ApplyInterrupted)?;
+                                Ok::<_, ExchangeError>((publication, target.domains.conversations))
+                            })
+                            .transpose()?,
                         capture.staging.path(),
                         MAX_STAGED_BYTES,
                     )?
                 } else {
                     None
                 };
+                if step.is_none() && pending.is_some() {
+                    return Err(ExchangeError::ApplyInterrupted);
+                }
                 if step.is_none() && local.conversations != base.conversations {
                     let (before, remote, left, right) = streams()?;
                     if let Some(fork) = remote.plan_fork(before, left, right, MAX_STAGED_BYTES)? {
@@ -834,16 +854,16 @@ async fn exchange_bound(
                 if let Some(change) = step {
                     let mut progress = base;
                     if change.complete {
-                        progress.conversations = incoming.domains.conversations;
+                        progress.conversations = chat_target.domains.conversations;
                     }
                     let resolution = LocalResolution {
-                        predecessor: incoming,
+                        predecessor: chat_target,
                         before: local,
                         after: situate_core::sync_reconciliation::OwnerStates {
                             conversations: change.after,
                             ..local
                         },
-                        kind: ResolutionKind::ConversationAddition,
+                        kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
                         partial_base: Some(progress),
                     };
                     let result = change.copy_details().map_or(
@@ -1003,7 +1023,9 @@ async fn exchange_bound(
                         )?;
                         Exchange::Integrated
                     }
-                    ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
+                    ResolutionKind::Files
+                    | ResolutionKind::PluginChoice
+                    | ResolutionKind::ConversationFork(_) => unreachable!(),
                 };
                 return Ok(result);
             }

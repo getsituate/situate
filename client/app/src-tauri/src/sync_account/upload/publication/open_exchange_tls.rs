@@ -1260,6 +1260,16 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn an_authenticated_later_publication_continues_a_partial_receive() {
+    partial_receive(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_successor_removes_a_chat_installed_during_a_partial_receive() {
+    partial_receive(true).await;
+}
+
+async fn partial_receive(interrupt_chats: bool) {
     use situate_core::plugins::{self, device_activation::DeviceActivation, runtime, sources};
     let mut s = Scenario::new(false);
     let source = Source::new();
@@ -1328,6 +1338,12 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
             .unwrap();
     };
     append(&peer_root, "first", None);
+    if interrupt_chats {
+        Storage::open(&peer_root, "writer")
+            .unwrap()
+            .create_conversation("ephemeral", "Short lived")
+            .unwrap();
+    }
     let later = peer.copy_with_edits(|store| {
         store
             .create_text("Later.md", "Published during receipt")
@@ -1343,6 +1359,9 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     );
     let writer = Storage::open(&later.root.path().canonicalize().unwrap(), "writer").unwrap();
     writer.delete_conversation("retired").unwrap();
+    if interrupt_chats {
+        writer.delete_conversation("ephemeral").unwrap();
+    }
     writer
         .create_conversation("another", "New on the peer")
         .unwrap();
@@ -1390,6 +1409,31 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     });
     assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
     assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    if interrupt_chats {
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(local.read_conversation("ephemeral").unwrap().is_some());
+        for _ in 0..6 {
+            let (result, ()) = tokio::join!(run(), async {
+                s.identify(&mut tls).await;
+                send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
+                retained(&mut tls, s.scope, &latest_units, true).await;
+            });
+            match result.unwrap() {
+                Exchange::ConversationIntegrated => (),
+                Exchange::SettingsIntegrated => break,
+                _ => panic!("expected conversations before settings"),
+            }
+        }
+        assert!(local.read_conversation("ephemeral").unwrap().is_none());
+        assert!(local.read_conversation("another").unwrap().is_some());
+        assert!(local.read_conversation("retired").unwrap().is_none());
+        assert_eq!(
+            fs::read(root.join(APPEARANCE)).unwrap(),
+            incoming_appearance
+        );
+        tls.stop().await;
+        return;
+    }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&middle)).await;

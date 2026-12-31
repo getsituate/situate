@@ -128,8 +128,10 @@ pub(super) fn install_portable(
         })?;
         install(root, id)?;
         #[cfg(sync_smoke)]
-        if resolution.kind == ResolutionKind::ConversationAddition
-            && resolution.partial_base.is_some()
+        if matches!(
+            resolution.kind,
+            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_)
+        ) && resolution.partial_base.is_some()
         {
             crate::native_smoke::sync::before_receive_commit();
         }
@@ -173,6 +175,48 @@ impl Checkpoint<'_> {
     }
 }
 
+fn conversation_result(
+    storage: &Storage,
+    kind: ResolutionKind,
+) -> Result<super::Exchange, ExchangeError> {
+    if kind == ResolutionKind::ConversationAddition {
+        return Ok(super::Exchange::ConversationIntegrated);
+    }
+    let copy = storage
+        .list_conversations_for_navigation()
+        .map_err(std::io::Error::other)?
+        .into_iter()
+        .find(|chat| ResolutionKind::conversation(Some(&chat.id)) == kind)
+        .ok_or(ExchangeError::ApplyInterrupted)?;
+    Ok(super::Exchange::ConversationForked {
+        id: copy.id,
+        title: copy.title,
+    })
+}
+
+#[test]
+fn resuming_an_installed_fork_identifies_the_copy_without_storing_its_title() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".situate")).unwrap();
+    let storage = Storage::open(&dir.path().canonicalize().unwrap(), "receiver").unwrap();
+    storage.create_conversation("original", "Original").unwrap();
+    storage.create_conversation("preserved", "My edit").unwrap();
+    storage
+        .set_conversation_archived("preserved", true)
+        .unwrap();
+    let kind = ResolutionKind::conversation(Some("preserved"));
+    let saved = serde_json::to_string(&kind).unwrap();
+    assert!(!saved.contains("My edit"));
+    let reopened = serde_json::from_str(&saved).unwrap();
+    assert!(matches!(conversation_result(&storage, reopened).unwrap(),
+        super::Exchange::ConversationForked { id, title } if id == "preserved" && title == "My edit"));
+    let previous = serde_json::from_str(r#""conversationAddition""#).unwrap();
+    assert!(matches!(
+        conversation_result(&storage, previous).unwrap(),
+        super::Exchange::ConversationIntegrated
+    ));
+}
+
 pub(super) fn resume_portable(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
@@ -182,14 +226,14 @@ pub(super) fn resume_portable(
 ) -> Result<super::Exchange, ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
         let result = match resolution.kind {
-            ResolutionKind::ConversationAddition => {
+            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_) => {
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
                 confirm_conversation_addition(
                     &storage,
                     capture.snapshot.records.conversations.stream_digest()?,
                     MAX_STAGED_BYTES,
                 )?;
-                super::Exchange::ConversationIntegrated
+                conversation_result(&storage, resolution.kind)?
             }
             ResolutionKind::Settings => {
                 confirm_settings(root, &capture.snapshot.records.header)?;
