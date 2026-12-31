@@ -31,6 +31,7 @@ pub(super) async fn observe(request: Request, next: Next) -> Response {
         route = route.map_or("unmatched", MatchedPath::as_str),
         method,
         operation = Empty,
+        report_key_id = Empty,
         outcome = Empty,
         reason = Empty,
         phase = Empty,

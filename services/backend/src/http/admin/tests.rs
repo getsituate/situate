@@ -27,6 +27,10 @@ fn ingress() -> Ingress {
     Ingress::new("172.30.94.2".parse().unwrap()).unwrap()
 }
 
+fn secure(admin: Admin, portal: Router, local_token: Option<Arc<str>>) -> Router {
+    super::secure::<()>(admin, portal, local_token, None)
+}
+
 fn fixture(rights: &'static [Right]) -> (Router, Admin, mpsc::Receiver<Delivery>) {
     let (admin, receiver) = Admin::new(
         Staff {
@@ -227,6 +231,98 @@ async fn only_the_marked_admin_host_with_verified_source_can_reach_the_portal() 
         404
     );
     assert!(queue.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bearer_is_routed_only_to_report_handlers_and_never_uses_the_staff_session() {
+    let bearer = format!("Bearer sreport_{:064x}", 1);
+    let (app, admin, mut queue) = fixture(RIGHTS);
+    let cookie = login(&app, &admin, &mut queue).await;
+    let authorized = |path| request(path).header(header::AUTHORIZATION, &bearer);
+    for path in ["/api/reports", "/api/report"] {
+        let response = call(&app, authorized(path), json!({})).await;
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        for invalid in [
+            request(path).header(header::AUTHORIZATION, "Bearer invalid"),
+            authorized(path).header(header::AUTHORIZATION, &bearer),
+            authorized(path).header(header::COOKIE, &cookie),
+            request(path)
+                .header(header::AUTHORIZATION, "invalid")
+                .header(header::COOKIE, &cookie),
+        ] {
+            assert_eq!(call(&app, invalid, json!({})).await.status(), 401);
+        }
+    }
+    for path in [
+        "/api/account",
+        "/api/accounts",
+        "/api/session",
+        "/api/logout",
+        "/api/code",
+        "/api/verify",
+    ] {
+        assert_eq!(call(&app, authorized(path), json!({})).await.status(), 401);
+    }
+    assert_eq!(using(&app, "/api/accounts", &cookie).await.status(), 200);
+}
+
+#[tokio::test]
+async fn managing_report_tokens_requires_a_report_session_and_never_accepts_an_owner() {
+    let (app, admin, mut queue) = fixture(&[Right::Accounts]);
+    let cookie = login(&app, &admin, &mut queue).await;
+    for action in [
+        json!({"action":"listTokens"}),
+        json!({"action":"createToken"}),
+        json!({"action":"revokeToken","id":"id"}),
+    ] {
+        let session = || request("/api/session");
+        assert_eq!(call(&app, session(), action.clone()).await.status(), 401);
+        assert_eq!(
+            call(&app, session().header(header::COOKIE, &cookie), action)
+                .await
+                .status(),
+            403
+        );
+    }
+    for body in [
+        json!({"action":"createToken","owner": EMAIL}),
+        json!({"action":"createToken","expiresAt": 99}),
+        json!({"action":"revokeToken"}),
+    ] {
+        assert_eq!(
+            call(
+                &app,
+                request("/api/session").header(header::COOKIE, &cookie),
+                body
+            )
+            .await
+            .status(),
+            400
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn report_read_limit_follows_the_token_across_sources_and_resets_after_a_minute() {
+    let bearer = format!("Bearer sreport_{:064x}", 1);
+    let other = format!("Bearer sreport_{:064x}", 2);
+    let (app, _, _) = fixture(RIGHTS);
+    let read = |key: &str| request("/api/reports").header(header::AUTHORIZATION, key);
+    for _ in 0..60 {
+        assert_eq!(call(&app, read(&bearer), json!({})).await.status(), 200);
+    }
+    let mut moved = read(&bearer);
+    moved
+        .headers_mut()
+        .unwrap()
+        .insert("x-situate-source", "192.0.2.2".parse().unwrap());
+    let limited = call(&app, moved, json!({})).await;
+    assert_eq!(limited.status(), 429);
+    assert_eq!(limited.headers()[header::RETRY_AFTER], "60");
+    assert_eq!(call(&app, read(&other), json!({})).await.status(), 200);
+    advance(Duration::from_secs(60)).await;
+    assert_eq!(call(&app, read(&bearer), json!({})).await.status(), 200);
 }
 
 #[tokio::test(start_paused = true)]
