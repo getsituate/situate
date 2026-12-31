@@ -10,8 +10,6 @@ import { guideNavigationKey } from "../user-guide/guide";
 import AiConnections from "./AiConnections.vue";
 import {
   forgetConnection,
-  getStatus,
-  listConnections,
   removeConnection,
   renameConnection,
   selectConnection,
@@ -20,8 +18,6 @@ import {
 vi.mock("./api", async (original) => ({
   ...(await original<typeof import("./api")>()),
   forgetConnection: vi.fn(),
-  getStatus: vi.fn(),
-  listConnections: vi.fn(),
   removeConnection: vi.fn(),
   renameConnection: vi.fn(),
   selectConnection: vi.fn(),
@@ -48,10 +44,13 @@ const second: Status = {
     auth: "oauth",
   },
 };
+const props = {
+  scope: "garden",
+  connections: [first, second],
+  selected: "personal",
+};
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(listConnections).mockResolvedValue([first, second]);
-  vi.mocked(getStatus).mockResolvedValue(first);
   vi.mocked(selectConnection).mockResolvedValue(second);
   vi.mocked(forgetConnection).mockResolvedValue({
     ...second,
@@ -72,8 +71,7 @@ function button(wrapper: Pick<DOMWrapper<Element>, "findAll">, key: string) {
     .find((button) => button.text() === `⟦${key}⟧`)!;
 }
 test("same-provider connections have distinct rows and a separate chat connection selector", async () => {
-  const wrapper = mount(AiConnections, { props: { scope: "garden" } });
-  await flushPromises();
+  const wrapper = mount(AiConnections, { props });
   expect(wrapper.findAll("li strong").map((item) => item.text())).toEqual([
     "Personal",
     "Work",
@@ -88,7 +86,7 @@ test.each([false, true])(
   "offers troubleshooting for a connection that needs attention only with a guide navigation host (%s)",
   async (hosted) => {
     const navigate = vi.fn(async () => true);
-    vi.mocked(listConnections).mockResolvedValue([
+    const connections: Status[] = [
       first,
       { ...second, available: false },
       {
@@ -96,14 +94,13 @@ test.each([false, true])(
         config: { ...second.config!, connectionId: "studio", label: "Studio" },
         reason: "native.ai.model.savedUnavailable",
       },
-    ]);
+    ];
     const wrapper = mount(AiConnections, {
-      props: { scope: "garden" },
+      props: { ...props, connections },
       global: {
         provide: hosted ? { [guideNavigationKey]: shallowRef(navigate) } : {},
       },
     });
-    await flushPromises();
 
     const [ready, unavailable, needsAttention] = wrapper.findAll("li");
     expect(button(ready, "userGuide.connectionHelp")).toBeUndefined();
@@ -124,7 +121,7 @@ test.each([false, true])(
   },
 );
 test("manage shows authentication and destination and separates reconnect from forget", async () => {
-  vi.mocked(listConnections).mockResolvedValue([
+  const connections: Status[] = [
     {
       ...second,
       config: {
@@ -134,9 +131,8 @@ test("manage shows authentication and destination and separates reconnect from f
         auth: "api_key",
       },
     },
-  ]);
-  const wrapper = mount(AiConnections, { props: { scope: "garden" } });
-  await flushPromises();
+  ];
+  const wrapper = mount(AiConnections, { props: { ...props, connections } });
   await button(wrapper.findAll("li")[0], "ai.connections.manage").trigger(
     "click",
   );
@@ -153,8 +149,7 @@ test("manage shows authentication and destination and separates reconnect from f
 test.each(["forget", "remove"] as const)(
   "%s confirms only the addressed connection",
   async (action) => {
-    const wrapper = mount(AiConnections, { props: { scope: "garden" } });
-    await flushPromises();
+    const wrapper = mount(AiConnections, { props });
     await button(
       wrapper.findAll("li")[1],
       action === "forget"
@@ -181,10 +176,9 @@ test.each(["forget", "remove"] as const)(
 );
 test("rename rejects empty and duplicate names, submits the stable identity and restores focus on Escape", async () => {
   const wrapper = mount(AiConnections, {
-    props: { scope: "garden" },
+    props,
     attachTo: document.body,
   });
-  await flushPromises();
   const trigger = button(wrapper.findAll("li")[1], "ai.connections.rename");
   await trigger.trigger("click");
   for (const invalid of ["", " personal "]) {
@@ -202,10 +196,7 @@ test("rename rejects empty and duplicate names, submits the stable identity and 
   expect(document.activeElement).toBe(trigger.element);
 });
 test("background status updates do not erase or replace a failed rename", async () => {
-  const wrapper = mount(AiConnections, {
-    props: { scope: "garden", statusRevision: 0 },
-  });
-  await flushPromises();
+  const wrapper = mount(AiConnections, { props });
   await button(wrapper.findAll("li")[1], "ai.connections.rename").trigger(
     "click",
   );
@@ -217,12 +208,14 @@ test("background status updates do not erase or replace a failed rename", async 
   await flushPromises();
   const error = () => wrapper.get("dialog [role=alert]").text();
   expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
-  await wrapper.setProps({ statusRevision: 1 });
-  await flushPromises();
+  await wrapper.setProps({
+    connections: [first, { ...second, available: false }],
+  });
   expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
-  vi.mocked(listConnections).mockRejectedValueOnce("native.ai.storage.busy");
-  await wrapper.setProps({ statusRevision: 2 });
-  await flushPromises();
+  await wrapper.setProps({ loadError: "native.ai.storage.busy" });
+  expect(wrapper.get<HTMLInputElement>("dialog input").element.value).toBe(
+    "Studio",
+  );
   expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
   await wrapper.get("dialog").trigger("cancel");
   expect(wrapper.get("[role=alert]").text()).toContain(
@@ -231,15 +224,9 @@ test("background status updates do not erase or replace a failed rename", async 
 });
 
 test("a fresh device offers ordinary setup without move, copy or association actions", async () => {
-  vi.mocked(listConnections).mockResolvedValue([]);
-  vi.mocked(getStatus).mockResolvedValue({
-    ...first,
-    config: null,
-    available: false,
-    selectedModel: null,
+  const wrapper = mount(AiConnections, {
+    props: { scope: "fresh-device", connections: [] },
   });
-  const wrapper = mount(AiConnections, { props: { scope: "fresh-device" } });
-  await flushPromises();
   expect(wrapper.text()).toContain("⟦ai.connections.empty⟧");
   expect(wrapper.text()).not.toContain("⟦ai.connections.move⟧");
   expect(wrapper.text()).not.toContain("⟦ai.connections.fork⟧");
@@ -247,40 +234,14 @@ test("a fresh device offers ordinary setup without move, copy or association act
     button(wrapper, "ai.connections.add").attributes("disabled"),
   ).toBeUndefined();
 });
-test("partial reload failures never leave a stale connection marked as ready", async () => {
-  const wrapper = mount(AiConnections, {
-    props: { scope: "garden", statusRevision: 0 },
-  });
-  await flushPromises();
-  const work = () => wrapper.findAll("li")[1].text();
-  expect(work()).toContain("⟦ai.connections.ready⟧");
-  vi.mocked(listConnections).mockRejectedValueOnce("native.ai.storage.busy");
-  await wrapper.setProps({ statusRevision: 1 });
-  await flushPromises();
-  expect(work()).not.toContain("⟦ai.connections.ready⟧");
-  expect(work()).toContain("⟦ai.connections.unverified⟧");
-
-  vi.mocked(listConnections).mockResolvedValueOnce([
-    first,
-    { ...second, available: false, reason: "native.ai.access.rejected" },
-  ]);
-  vi.mocked(getStatus).mockRejectedValueOnce("native.ai.storage.busy");
-  await wrapper.setProps({ statusRevision: 2 });
-  await flushPromises();
-  expect(work()).toContain("⟦native.ai.access.rejected⟧");
-  expect(wrapper.text()).not.toContain("⟦ai.connections.selected⟧");
-  expect(wrapper.get("[role=alert]").text()).toContain(
-    "⟦native.ai.storage.busy⟧",
-  );
-  await wrapper.get(".connection-retry").trigger("click");
-  await flushPromises();
-  expect(work()).toContain("⟦ai.connections.ready⟧");
-  expect(wrapper.find("[role=alert]").exists()).toBe(false);
-});
 test("a connection list error still lets the user open setup", async () => {
-  vi.mocked(listConnections).mockRejectedValue("native.ai.storage.busy");
-  const wrapper = mount(AiConnections, { props: { scope: "garden" } });
-  await flushPromises();
+  const wrapper = mount(AiConnections, {
+    props: {
+      scope: "garden",
+      connections: [],
+      loadError: "native.ai.storage.busy",
+    },
+  });
 
   expect(wrapper.get("[role=alert]").text()).toContain(
     "⟦native.ai.storage.busy⟧",
@@ -293,8 +254,7 @@ test("a connection list error still lets the user open setup", async () => {
 });
 test("failed selection retains current identity and list without emitting success", async () => {
   vi.mocked(selectConnection).mockRejectedValue("native.ai.storage.busy");
-  const wrapper = mount(AiConnections, { props: { scope: "garden" } });
-  await flushPromises();
+  const wrapper = mount(AiConnections, { props });
   await wrapper.get("select").setValue("work");
   await flushPromises();
   expect(wrapper.get("[role=alert]").text()).toContain(

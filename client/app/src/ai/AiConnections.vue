@@ -24,8 +24,6 @@ import GuideLink from "../user-guide/GuideLink.vue";
 import AiSetup from "./AiSetup.vue";
 import {
   forgetConnection,
-  getStatus,
-  listConnections,
   removeConnection,
   renameConnection,
   selectConnection,
@@ -36,18 +34,18 @@ const id = useId();
 const props = defineProps<{
   scope: string;
   disabled?: boolean;
-  statusRevision?: number;
+  connections: Status[];
+  selected?: string;
+  loading?: boolean;
+  loadError?: unknown;
 }>();
 const emit = defineEmits<{
   changed: [];
+  retry: [];
   editing: [value: boolean];
 }>();
-const connections = ref<Status[]>([]);
-const selected = ref<string>();
-const loading = ref(false);
 const busy = ref(false);
 const error = ref<unknown>("");
-const loadError = ref<unknown>("");
 const editing = ref(false);
 const reconnect = ref<Config>();
 const confirmation = ref<{
@@ -61,8 +59,7 @@ const dialogControl =
 const dialog = computed(() => dialogControl.value?.element);
 const title = useTemplateRef<HTMLElement>("title");
 let returnFocus: HTMLElement | null = null;
-let revision = 0;
-const blocked = computed(() => busy.value || loading.value || props.disabled);
+const blocked = computed(() => busy.value || props.loading || props.disabled);
 function providerName(config: Config): string {
   switch (config.provider) {
     case "openai":
@@ -83,51 +80,8 @@ function label(config: Config): string {
 function authentication(config: Config): string {
   return config.auth === "oauth" ? t("ai.browserMethod") : t("ai.apiKeyMethod");
 }
-async function refresh(): Promise<void> {
-  const request = ++revision;
-  loading.value = true;
-  loadError.value = "";
-  const [items, status] = await Promise.allSettled([
-    listConnections(props.scope),
-    getStatus(props.scope),
-  ]);
-  if (request !== revision) return;
-  loading.value = false;
-  selected.value =
-    status.status === "fulfilled"
-      ? status.value.config?.connectionId
-      : undefined;
-  if (items.status === "fulfilled") {
-    connections.value = items.value;
-    if (status.status === "rejected") loadError.value = status.reason;
-  } else {
-    connections.value = connections.value.map((item) => ({
-      ...item,
-      available: false,
-      reason: "ai.connections.unverified",
-    }));
-    loadError.value = items.reason;
-  }
-}
-watch(
-  () => props.scope,
-  () => {
-    connections.value = [];
-    error.value = "";
-    selected.value = undefined;
-    editing.value = false;
-    confirmation.value = undefined;
-    dialog.value?.close();
-    void refresh();
-  },
-  { immediate: true },
-);
-watch(() => props.statusRevision, refresh);
 watch(editing, (value) => emit("editing", value));
-onBeforeUnmount(() => {
-  revision++;
-  dialog.value?.close();
-});
+onBeforeUnmount(() => dialog.value?.close());
 function edit(config?: Config, event?: MouseEvent): void {
   reconnect.value = config;
   if (event) returnFocus = event.currentTarget as HTMLElement;
@@ -143,13 +97,12 @@ async function closeEditor(): Promise<void> {
 }
 async function connected(): Promise<void> {
   await closeEditor();
-  await refresh();
   emit("changed");
 }
 async function select(event: Event): Promise<void> {
   const control = event.target as HTMLSelectElement;
   const id = control.value;
-  control.value = selected.value ?? "";
+  control.value = props.selected ?? "";
   if (blocked.value || !id) return;
   const scope = props.scope;
   busy.value = true;
@@ -157,7 +110,6 @@ async function select(event: Event): Promise<void> {
   try {
     await selectConnection(scope, id);
     if (scope !== props.scope) return;
-    await refresh();
     emit("changed");
   } catch (reason) {
     if (scope === props.scope) error.value = reason;
@@ -192,7 +144,7 @@ async function apply(): Promise<void> {
   if (
     pending.action === "rename" &&
     (!name.value.trim() ||
-      connections.value.some(
+      props.connections.some(
         (item) =>
           item.config?.connectionId !== pending.config.connectionId &&
           item.config &&
@@ -221,7 +173,6 @@ async function apply(): Promise<void> {
     else return;
     if (scope !== props.scope) return;
     cancel();
-    await refresh();
     emit("changed");
   } catch (reason) {
     if (scope === props.scope) error.value = reason;
@@ -370,7 +321,7 @@ const confirmationTitle = computed(() => {
           :disabled="blocked"
           @click="
             error = '';
-            refresh();
+            emit('retry');
           "
         >
           {{ t("localization.retry") }}
