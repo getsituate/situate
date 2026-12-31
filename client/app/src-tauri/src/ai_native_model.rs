@@ -423,7 +423,7 @@ pub(super) fn begin_rotation(
     storage: &Storage,
     keys: &impl KeyStore,
     connection: &mut Connection,
-) -> Result<Option<CredentialSnapshot>, String> {
+) -> Result<CredentialSnapshot, String> {
     connection.check_renewal()?;
     let snapshot = credential_snapshot(storage, connection, keys)?;
     // A provider can consume the old grant even if the app stops before saving its replacement.
@@ -436,24 +436,17 @@ pub(super) fn begin_rotation(
     let bytes = rotation_bytes(connection);
     connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = previous;
     let marker = bytes?;
-    if let Err(error) = save_rotated_credentials(storage, keys, snapshot.as_ref(), &marker) {
+    if let Err(error) = save_rotated_credentials(storage, keys, &snapshot, &marker) {
         // Cleanup can fail after publishing the marker. Only undo our own write, before dispatch.
-        if let Some(expected) = &snapshot {
-            storage.recover_connection_publication(keys)?;
-            discovery::ensure_unchanged(storage, &expected.record)?;
-            let saved = storage
-                .load_connection(keys, &expected.record.id)?
-                .ok_or(KEY_ERROR)?;
-            if saved.as_slice() == marker {
-                connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
-                    Some(crate::openai_oauth::RefreshBlock::Retryable);
-                save_rotated_credentials(
-                    storage,
-                    keys,
-                    Some(expected),
-                    &rotation_bytes(connection)?,
-                )?;
-            }
+        storage.recover_connection_publication(keys)?;
+        discovery::ensure_unchanged(storage, &snapshot.record)?;
+        let saved = storage
+            .load_connection(keys, &snapshot.record.id)?
+            .ok_or(KEY_ERROR)?;
+        if saved.as_slice() == marker {
+            connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
+                Some(crate::openai_oauth::RefreshBlock::Retryable);
+            save_rotated_credentials(storage, keys, &snapshot, &rotation_bytes(connection)?)?;
         }
         return Err(error);
     }
@@ -463,7 +456,7 @@ pub(super) fn begin_rotation(
 pub(super) fn finish_rotation(
     storage: &Storage,
     keys: &impl KeyStore,
-    snapshot: Option<CredentialSnapshot>,
+    snapshot: CredentialSnapshot,
     mut connection: Connection,
     result: Result<crate::openai_oauth::Credential, String>,
 ) -> Result<Connection, String> {
@@ -485,17 +478,65 @@ pub(super) fn finish_rotation(
         }
     };
     let bytes = rotation_bytes(&mut connection)?;
-    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
+    save_rotated_credentials(storage, keys, &snapshot, &bytes)?;
     outcome.map(|()| connection)
+}
+
+pub(super) trait RotationScope {
+    fn validate_dispatch(&self) -> Result<(), String>;
+
+    async fn with_storage<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String>;
+}
+
+impl RotationScope for Context {
+    fn validate_dispatch(&self) -> Result<(), String> {
+        self.validate()
+    }
+
+    async fn with_storage<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let context = self.clone();
+        self.blocking(move || context.with_location(|_| operation()))
+            .await
+    }
 }
 
 pub(super) async fn refresh(
     context: &Context,
     storage: Storage,
-    mut connection: Connection,
+    connection: Connection,
     token: CancellationToken,
     diagnostic: Option<&crate::diagnostics::Operation>,
 ) -> Result<Connection, String> {
+    refresh_with(
+        context,
+        (&context.app.state::<Ai>(), &context.scope),
+        storage,
+        connection,
+        token,
+        OsKeys(context.app.clone()),
+        |old, cancel| async move { crate::openai_oauth::refresh(&old, &cancel, diagnostic).await },
+    )
+    .await
+}
+
+pub(super) async fn refresh_with<Fut>(
+    context: &impl RotationScope,
+    (state, scope): (&Ai, &str),
+    storage: Storage,
+    mut connection: Connection,
+    token: CancellationToken,
+    keys: impl KeyStore + Send + 'static,
+    dispatch: impl FnOnce(crate::openai_oauth::Credential, CancellationToken) -> Fut,
+) -> Result<Connection, String>
+where
+    Fut: Future<Output = Result<crate::openai_oauth::Credential, String>>,
+{
     let Some(old) = connection.oauth.clone().filter(|c| c.expired()) else {
         return Ok(connection);
     };
@@ -504,37 +545,24 @@ pub(super) async fn refresh(
         if token.is_cancelled() {
             return Err("native.ai.response.stopped".into());
         }
-        let keys = OsKeys(context.app.clone());
-        let prepared_context = context.clone();
         let (storage, connection, keys, expected) = context
-            .blocking(move || {
-                prepared_context.with_location(|_| {
-                    let expected = begin_rotation(&storage, &keys, &mut connection)?;
-                    Ok((storage, connection, keys, expected))
-                })
+            .with_storage(move || {
+                let expected = begin_rotation(&storage, &keys, &mut connection)?;
+                Ok((storage, connection, keys, expected))
             })
             .await?;
         // Rotating credentials must be retained even when Stop arrives after dispatch.
         let result = if token.is_cancelled() {
             Err("native.ai.response.stopped".into())
         } else {
-            context.validate()?;
-            crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await
+            context.validate_dispatch()?;
+            dispatch(old, CancellationToken::new()).await
         };
-        let save_context = context.clone();
         context
-            .blocking(move || {
-                save_context.with_location(|_| {
-                    finish_rotation(&storage, &keys, expected, connection, result)
-                })
-            })
+            .with_storage(move || finish_rotation(&storage, &keys, expected, connection, result))
             .await
     };
-    context
-        .app
-        .state::<Ai>()
-        .renew_access(&context.scope, &id, renew)
-        .await
+    state.renew_access(scope, &id, renew).await
 }
 
 #[cfg(test)]

@@ -1967,12 +1967,8 @@ fn credential_snapshot(
     storage: &Storage,
     connection: &Connection,
     keys: &impl KeyStore,
-) -> Result<Option<CredentialSnapshot>, String> {
+) -> Result<CredentialSnapshot, String> {
     let manifest = storage.connection_manifest()?;
-    #[cfg(test)]
-    if manifest.is_none() {
-        return Ok(None);
-    }
     if storage.has_pending_connection_publication()? {
         return Err("native.ai.storage.publicationPending".into());
     }
@@ -2000,72 +1996,16 @@ fn credential_snapshot(
     {
         return Err("native.ai.access.changedDuringTurn".into());
     }
-    Ok(Some(CredentialSnapshot { manifest, record }))
+    Ok(CredentialSnapshot { manifest, record })
 }
-#[cfg(test)]
-async fn prepare_refresh<K: KeyStore + Send + 'static>(
-    storage: Storage,
-    connection: Connection,
-    keys: K,
-) -> Result<(Storage, Connection, K, Option<CredentialSnapshot>), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = credential_snapshot(&storage, &connection, &keys)?;
-        Ok((storage, connection, keys, snapshot))
-    })
-    .await
-    .map_err(|_| KEY_ERROR)?
-}
+
 fn save_rotated_credentials(
     storage: &Storage,
     keys: &impl KeyStore,
-    expected: Option<&CredentialSnapshot>,
+    expected: &CredentialSnapshot,
     bytes: &[u8],
 ) -> Result<(), String> {
-    #[cfg(test)]
-    if expected.is_none() {
-        return storage.save(keys, bytes);
-    }
-    let expected = expected.ok_or(KEY_ERROR)?;
     storage.refresh_connection(keys, &expected.manifest, &expected.record, bytes)
-}
-#[cfg(test)]
-async fn refresh_connection<K, F, Fut>(
-    storage: Storage,
-    mut connection: Connection,
-    token: CancellationToken,
-    keys: K,
-    refresh: F,
-) -> Result<Connection, String>
-where
-    K: KeyStore + Send + 'static,
-    F: FnOnce(crate::openai_oauth::Credential, CancellationToken) -> Fut,
-    Fut: std::future::Future<Output = Result<crate::openai_oauth::Credential, String>>,
-{
-    if let Some(old) = connection.oauth.clone() {
-        if old.expired() {
-            if token.is_cancelled() {
-                return Err("native.ai.response.stopped".into());
-            }
-            let (storage, authenticated, keys, expected) =
-                prepare_refresh(storage, connection, keys).await?;
-            connection = authenticated;
-            if token.is_cancelled() {
-                return Err("native.ai.response.stopped".into());
-            }
-            // Once sent, refresh may rotate the token. Stop must not discard its response.
-            let credential = refresh(old.clone(), CancellationToken::new()).await?;
-            connection.oauth = Some(credential);
-            let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
-            // A successful refresh may rotate the refresh token even if the chat was stopped.
-            tauri::async_runtime::spawn_blocking(move || {
-                save_rotated_credentials(&storage, &keys, expected.as_ref(), &bytes)
-            })
-            .await
-            .map_err(|_| KEY_ERROR)??;
-        }
-        connection.key = connection.oauth.as_ref().ok_or(REJECTED)?.access.clone();
-    }
-    Ok(connection)
 }
 
 fn is_local_network(endpoint: &str) -> Result<bool, String> {
@@ -2721,30 +2661,76 @@ pub(crate) mod tests {
         }
     }
 
+    pub(in crate::ai) enum TestRotation {
+        Authorized,
+        Revoked,
+    }
+
+    impl native_model::RotationScope for TestRotation {
+        fn validate_dispatch(&self) -> Result<(), String> {
+            match self {
+                Self::Authorized => Ok(()),
+                Self::Revoked => Err("native.workspace.session.inactive".into()),
+            }
+        }
+
+        async fn with_storage<T: Send + 'static>(
+            &self,
+            operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+        ) -> Result<T, String> {
+            operation()
+        }
+    }
+
+    fn renewal_fixture() -> (impl Fn() -> Storage, String, TestKeys) {
+        let directory = tempfile::tempdir().unwrap();
+        let device = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join(".situate")).unwrap();
+        let open = move || {
+            Storage::open(&directory.path().canonicalize().unwrap(), "one")
+                .unwrap()
+                .with_device_store(&device.path().canonicalize().unwrap())
+                .unwrap()
+        };
+        let keys = TestKeys::default();
+        let mut connection = browser_connection(0);
+        let id = Storage::new_connection_id();
+        connection.config.connection_id = Some(id.clone());
+        open()
+            .save_connection(
+                &keys,
+                &id,
+                serde_json::to_value(&connection.config).unwrap(),
+                &serde_json::to_vec(&connection).unwrap(),
+                false,
+            )
+            .unwrap();
+        (open, id, keys)
+    }
+
+    fn load_grant(storage: &Storage, keys: &TestKeys, id: &str) -> Connection {
+        decode_connection(&storage.load_connection(keys, id).unwrap().unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn same_workspace_preparations_wait_for_rotated_credentials_while_other_scopes_proceed() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
         let other_directory = tempfile::tempdir().unwrap();
         let other_path = other_directory.path().canonicalize().unwrap();
         std::fs::create_dir(other_path.join(".situate")).unwrap();
-        let keys = TestKeys::default();
-        Storage::open(&path, "one")
-            .unwrap()
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
-        let state = Ai::default();
         let first_token = CancellationToken::new();
         let second_token = CancellationToken::new();
         let (release, response) = tokio::sync::oneshot::channel();
         let (entered, dispatched) = tokio::sync::oneshot::channel();
         let mut first = Box::pin(async {
             let _gate = state.credential_guard("one", &first_token).await?;
-            let storage = Storage::open(&path, "one")?;
+            let storage = open();
             let _lock = storage.lock_credentials()?;
-            let connection = serde_json::from_slice(&storage.load(&keys)?.unwrap()).unwrap();
-            refresh_connection(
+            let connection = load_grant(&storage, &keys, &id);
+            native_model::refresh_with(
+                &TestRotation::Authorized,
+                (&state, "one"),
                 storage,
                 connection,
                 first_token.clone(),
@@ -2766,17 +2752,23 @@ pub(crate) mod tests {
         }
         let mut second = Box::pin(async {
             let _gate = state.credential_guard("one", &second_token).await?;
-            let storage = Storage::open(&path, "one")?;
+            let storage = open();
             let _lock = storage.lock_credentials()?;
-            let connection: Connection =
-                serde_json::from_slice(&storage.load(&keys)?.unwrap()).unwrap();
+            let connection = load_grant(&storage, &keys, &id);
             assert_eq!(
                 connection.oauth.as_ref().unwrap().refresh,
                 "rotated-refresh"
             );
-            refresh_connection(storage, connection, second_token.clone(), keys.clone(), |_, _| async {
-                panic!("Queued preparation must reload the persisted credential without rotating again")
-            }).await
+            native_model::refresh_with(
+                &TestRotation::Authorized,
+                (&state, "one"),
+                storage,
+                connection,
+                second_token.clone(),
+                keys.clone(),
+                |_, _| async { panic!("queued request must reuse the renewed grant") },
+            )
+            .await
         });
         assert!(futures_util::poll!(&mut second).is_pending());
         let other_token = CancellationToken::new();
@@ -2795,16 +2787,16 @@ pub(crate) mod tests {
         assert!(futures_util::poll!(&mut first).is_pending());
         assert!(futures_util::poll!(&mut second).is_pending());
         release.send(()).unwrap();
-        assert_eq!(first.await.unwrap().key, "rotated-access");
-        assert_eq!(second.await.unwrap().key, "rotated-access");
-        let uncoordinated = Storage::open(&path, "one").unwrap();
+        assert_eq!(first.await.unwrap().oauth.unwrap().access, "rotated-access");
+        assert_eq!(
+            second.await.unwrap().oauth.unwrap().access,
+            "rotated-access"
+        );
+        let uncoordinated = open();
         let _external_lock = uncoordinated.lock_credentials().unwrap();
         let _gate = state.credential_guard("one", &second_token).await.unwrap();
         assert_eq!(
-            Storage::open(&path, "one")
-                .unwrap()
-                .lock_credentials()
-                .unwrap_err(),
+            open().lock_credentials().unwrap_err(),
             "native.ai.storage.busy"
         );
     }
@@ -2865,24 +2857,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn refresh_is_persisted_before_access_is_returned_and_fresh_credentials_do_not_refresh() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let keys = TestKeys::default();
-        let stored = Storage::open(&path, "one").unwrap();
-        stored
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let stored = open();
         let lock = stored.lock_credentials().unwrap();
-        assert!(
-            Storage::open(&path, "one")
-                .unwrap()
-                .lock_credentials()
-                .is_err()
-        );
-        let connection = refresh_connection(
+        assert!(open().lock_credentials().is_err());
+        let connection = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             stored,
-            browser_connection(0),
+            load_grant(&open(), &keys, &id),
             CancellationToken::new(),
             keys.clone(),
             |mut old, _| async move {
@@ -2895,18 +2879,20 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(connection.key, "rotated-access");
+        assert_eq!(connection.oauth.unwrap().access, "rotated-access");
         drop(lock);
-        let reopened = Storage::open(&path, "one").unwrap();
+        let reopened = open();
         let _lock = reopened.lock_credentials().unwrap();
-        let data = reopened.load(&keys).unwrap().unwrap();
+        let data = reopened.load_connection(&keys, &id).unwrap().unwrap();
         let connection: Connection = serde_json::from_slice(&data).unwrap();
         assert!(connection.key.is_empty());
         assert_eq!(
             connection.oauth.as_ref().unwrap().refresh,
             "rotated-refresh"
         );
-        let fresh = refresh_connection(
+        let fresh = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             reopened,
             connection,
             CancellationToken::new(),
@@ -2915,25 +2901,22 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(fresh.key, "rotated-access");
+        assert_eq!(fresh.oauth.unwrap().access, "rotated-access");
     }
     #[tokio::test]
     async fn stop_during_rotating_refresh_waits_for_persistence_and_sends_no_chat() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let storage = Storage::open(&path, "one").unwrap();
-        let keys = TestKeys::default();
-        storage
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let storage = open();
         let _lock = storage.lock_credentials().unwrap();
         let stop = CancellationToken::new();
         let (release, response) = tokio::sync::oneshot::channel();
         let (entered, dispatched) = tokio::sync::oneshot::channel();
-        let mut refreshing = Box::pin(refresh_connection(
+        let mut refreshing = Box::pin(native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             storage,
-            browser_connection(0),
+            load_grant(&open(), &keys, &id),
             stop.clone(),
             keys.clone(),
             |mut old, refresh_cancel| async move {
@@ -2954,11 +2937,7 @@ pub(crate) mod tests {
         assert!(futures_util::poll!(&mut refreshing).is_pending());
         release.send(()).unwrap();
         let connection = refreshing.await.unwrap();
-        let data = Storage::open(&path, "one")
-            .unwrap()
-            .load(&keys)
-            .unwrap()
-            .unwrap();
+        let data = open().load_connection(&keys, &id).unwrap().unwrap();
         let saved: Connection = serde_json::from_slice(&data).unwrap();
         assert_eq!(saved.oauth.unwrap().refresh, "rotated-after-stop");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2985,52 +2964,80 @@ pub(crate) mod tests {
     }
     #[tokio::test]
     async fn stop_before_refresh_dispatch_does_not_consume_a_refresh_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
         let stop = CancellationToken::new();
         stop.cancel();
-        let result = refresh_connection(
-            Storage::open(&path, "one").unwrap(),
-            browser_connection(0),
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load_grant(&open(), &keys, &id),
             stop,
-            TestKeys::default(),
+            keys.clone(),
             |_, _| async { panic!("cancelled refresh must not dispatch") },
         )
         .await;
-        assert!(result.is_err());
+        assert_eq!(result.err().as_deref(), Some("native.ai.response.stopped"));
+        assert!(
+            load_grant(&open(), &keys, &id)
+                .oauth
+                .unwrap()
+                .refresh_block
+                .is_none()
+        );
     }
+    #[tokio::test]
+    async fn lost_authority_after_preparation_blocks_dispatch_and_leaves_the_marker() {
+        let (open, id, keys) = renewal_fixture();
+        let storage = open();
+        let _lock = storage.lock_credentials().unwrap();
+        let connection = load_grant(&storage, &keys, &id);
+        let result = native_model::refresh_with(
+            &TestRotation::Revoked,
+            (&Ai::default(), "one"),
+            storage,
+            connection,
+            CancellationToken::new(),
+            keys.clone(),
+            |_, _| async { panic!("revoked workspace must not dispatch") },
+        )
+        .await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("native.workspace.session.inactive")
+        );
+        assert_eq!(
+            load_grant(&open(), &keys, &id)
+                .check_renewal()
+                .err()
+                .as_deref(),
+            Some(REFRESH_UNCONFIRMED)
+        );
+    }
+
     #[tokio::test]
     async fn refresh_storage_failure_returns_no_access_and_preserves_previous_encrypted_connection()
     {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let storage = Storage::open(&path, "one").unwrap();
-        let keys = TestKeys::default();
-        storage
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let storage = open();
+        let connection = load_grant(&storage, &keys, &id);
         keys.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        let error = refresh_connection(
+        let error = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             storage,
-            browser_connection(0),
+            connection,
             CancellationToken::new(),
             keys.clone(),
-            |mut old, _| async move {
-                old.refresh = "rotated".into();
-                Ok(old)
-            },
+            |_, _| async { panic!("failed marker write must prevent dispatch") },
         )
         .await
         .err()
         .unwrap();
         assert_eq!(error, KEY_ERROR);
-        let data = Storage::open(&path, "one")
-            .unwrap()
-            .load(&keys)
-            .unwrap()
-            .unwrap();
+        let data = open().load_connection(&keys, &id).unwrap().unwrap();
         let retained: Connection = serde_json::from_slice(&data).unwrap();
         assert_eq!(retained.oauth.unwrap().refresh, "synthetic-refresh");
     }
