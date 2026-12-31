@@ -10,12 +10,23 @@ export function renderMeetingDemo(text) {
     `<div data-screen="${id}" data-step="${hint}" data-title="${title}" data-hint="${t(`step.${hint}`)}" tabindex="-1" role="group" aria-label="${title}" hidden>${content}</div>`;
   const link = (screenId, label) =>
     `<button type="button" class="demo-link" data-go="${screenId}">${label}</button>`;
+  const draftMessage = `
+    <span id="demo-request">${t("request")}</span>
+    <button type="button" class="demo-send" data-go="choose" aria-describedby="demo-request" title="${t("send")}">
+      ${t("start")}
+      <svg class="send-cue" viewBox="0 0 84 44" aria-hidden="true">
+        <path d="M5 32C24 10 52 10 78 22M68 4Q72 14 78 22Q67 23 57 27"/>
+      </svg>
+      ${icon("arrow")}
+    </button>`;
+  const emptyMessage = `
+    <span class="demo-placeholder">${t("message")}</span>
+    ${inactive("mic", "mic")}
+    <button type="button" class="demo-send" disabled aria-label="${t("send")}" title="${t("send")}">${icon("arrow")}</button>`;
   const composer = (draft = false) => `
     <div class="demo-composer">
       ${inactive("plus", "attachment")}
-      ${draft ? `<span id="demo-request">${t("request")}</span>` : `<span class="demo-placeholder">${t("message")}</span>`}
-      ${inactive("mic", "mic")}
-      <button type="button" class="demo-send" ${draft ? 'data-go="choose" aria-describedby="demo-request"' : "disabled"} aria-label="${t("send")}" title="${t("send")}">${icon("arrow")}</button>
+      ${draft ? draftMessage : emptyMessage}
     </div>`;
   const choice = (action, key) => {
     const reply =
@@ -221,6 +232,9 @@ export function renderMeetingDemo(text) {
       <div class="demo-bar">
         <span id="demo-label">${t("label")}</span>
         <button type="button" data-action="reset" aria-label="${t("reset")}" title="${t("reset")}" hidden>${icon("history")}<span>${t("reset")}</span></button>
+        <button type="button" data-action="motion" aria-label="${t("pause")}" title="${t("pause")}" data-pause="${t("pause")}" data-resume="${t("resume")}">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M4 3h4v14H4zm8 0h4v14h-4z"/><path d="M5 3l12 7-12 7z"/></svg>
+        </button>
         ${control("hint", "info")}
         ${control("expand", "expand", "expand")}
         ${control("close", "close", "close")}

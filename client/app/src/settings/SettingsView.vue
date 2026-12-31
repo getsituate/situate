@@ -121,7 +121,6 @@ const emit = defineEmits<{
   "ai-settings-saved": [settings: WorkspaceAiSettings];
   retry: [];
   connect: [];
-  plugins: [];
   navigate: [target: ViewTarget];
   overview: [];
   presentation: [value: PresentationValue];
@@ -553,17 +552,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
             role="img"
             :aria-label="t('updates.notice')"
           ></span>
-          <span class="category-arrow" aria-hidden="true">›</span>
-        </SituateButton>
-        <SituateButton
-          v-if="workspaceScope"
-          variant="plain"
-          type="button"
-          data-action="manage-plugins"
-          @click="emit('plugins')"
-        >
-          <SituateIcon name="plugins" class="category-symbol" />
-          <span>{{ t("pluginManagement.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton

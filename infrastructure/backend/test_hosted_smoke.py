@@ -171,7 +171,7 @@ class HostedSmokeTest(unittest.TestCase):
                                     ("stop", enabled), ("start", original)])
         self.assertEqual(hosted.stat().st_mode & 0o777, 0o444)
 
-    def test_browser_runs_on_the_candidate_before_rollback_with_a_fresh_recipient(self):
+    def test_rollback_disables_tokens_before_the_previous_image_and_checks_reactivation(self):
         candidate = self.stack.image
         previous = "sha256:" + "b" * 64
         stack = Mock(portal=True, store={"postgres_version_num": 170000, "schema": 1, "catalog_fingerprint": "test"})
@@ -193,7 +193,10 @@ class HostedSmokeTest(unittest.TestCase):
             smoke.main()
         check.assert_called_once_with(stack, "browser@example.test")
         self.assertEqual(stack.replace.call_args_list, [call(candidate), call(candidate, smoke.ADMIN_EMAIL),
-                                                        call(candidate, "browser@example.test"), call(previous)])
+                                                        call(candidate), call(previous), call(candidate, smoke.ADMIN_EMAIL),
+                                                        call(candidate, "browser@example.test")])
+        stack.request.assert_called_once_with("/api/reports", "{}", stack.admin_portal.return_value, 401,
+                                              host=smoke.ADMIN)
         stack.docker.assert_called_once_with("down")
 
     def test_browser_uses_the_verified_admin_certificate_and_private_pipes(self):

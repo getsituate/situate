@@ -629,7 +629,9 @@ async fn request_inner(
                         window:label.clone(), scope:scope.clone(),conversation:conversation.clone(),run_id:run_id.clone(),tool_call_id:tool_call_id.clone(),authorization:authorization.clone(),
                         publish:publish.clone(), checked:checked.clone(), restore, tests:checks.iter().map(|c|c.plugin_id.clone()).collect(),
                         processes:checks.iter().map(|c|(c.plugin_id.clone(),c.processes.clone().unwrap_or_default())).collect(),
-                        responses:checks.into_iter().map(|c|(c.plugin_id,c.responses.unwrap_or_default())).collect(),files:Arc::default(),root:synthetic,keys:Arc::default(),token:cancel,pending:true,platform_probe,passed:false,activating:false,activation:CancellationToken::new(),
+                        responses:checks.into_iter().map(|c|(c.plugin_id,c.responses.unwrap_or_default())).collect(),
+                        files: Arc::new(crate::files::Session::for_plugin_check(&synthetic)),
+                        root:synthetic,keys:Arc::default(),token:cancel,pending:true,platform_probe,passed:false,activating:false,activation:CancellationToken::new(),
                         expires:Instant::now()+Duration::from_secs(1800),gate:None,outcome:None,
                     };
                     let state = app.state::<Changes>(); let mut sessions = state.0.lock().map_err(|_| INVALID)?;

@@ -47,7 +47,18 @@ pub(crate) fn open(
         read_limits(&mut tx)?
     };
     if initialize || service {
-        ensure_reports(&mut tx)?;
+        ensure_auxiliary_schema(
+            &mut tx,
+            "diagnostics",
+            include_str!("diagnostics.sql"),
+            "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2",
+        )?;
+        ensure_auxiliary_schema(
+            &mut tx,
+            "support",
+            include_str!("support.sql"),
+            "22a60b82f6e62b8c0d05143393a74cb420eb94dd36e94837d68a9e0d5edb6757",
+        )?;
     }
     let namespace = read_namespace(&mut tx)?;
     tx.commit()?;
@@ -183,25 +194,28 @@ fn checked_fingerprint(tx: &mut Transaction<'_>) -> Result<Digest> {
     Ok(fingerprint)
 }
 
-fn ensure_reports(tx: &mut Transaction<'_>) -> Result<()> {
+fn ensure_auxiliary_schema(
+    tx: &mut Transaction<'_>,
+    name: &str,
+    ddl: &str,
+    expected: &str,
+) -> Result<()> {
     // Older services ignore this independent schema. Never rewrite their store marker.
     if !tx
-        .query_one("SELECT to_regnamespace('diagnostics') IS NOT NULL", &[])?
+        .query_one("SELECT to_regnamespace($1) IS NOT NULL", &[&name])?
         .get::<_, bool>(0)
     {
-        tx.batch_execute(include_str!("diagnostics.sql"))?;
+        tx.batch_execute(ddl)?;
     }
     // PostgreSQL 18 also lists NOT NULL in pg_constraint; attnotnull already covers it.
     let catalog = include_str!("catalog.sql")
-        .replace("'public', 'account', 'sync'", "'diagnostics'")
+        .replace("'public', 'account', 'sync'", &format!("'{name}'"))
         .replace(
             "r.oid = c.conrelid",
             "r.oid = c.conrelid AND c.contype <> 'n'",
         );
     let fingerprint = catalog_fingerprint(tx, &catalog)?;
-    if hex::encode(fingerprint)
-        != "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2"
-    {
+    if hex::encode(fingerprint) != expected {
         return Err(Error::IncompatibleStore);
     }
     Ok(())

@@ -640,9 +640,7 @@ test("settings and plugins open in the chosen pane without replacing another pan
   await destination
     .getByRole("button", { name: "All settings", exact: true })
     .click();
-  await destination
-    .getByRole("button", { name: "Plugins", exact: true })
-    .click();
+  await page.locator(".plugins-action").click();
   await expect(
     destination.getByRole("heading", { name: "Plugins", exact: true }),
   ).toBeVisible();
