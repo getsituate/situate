@@ -136,6 +136,25 @@ impl ChatStep {
         })
     }
 
+    pub fn added_chat(&self) -> Option<&str> {
+        match &self.action {
+            ChatAction::Change(ChatChange {
+                change: Change::New(_, addition),
+                ..
+            }) => Some(&addition.id),
+            ChatAction::Change(ChatChange {
+                change:
+                    Change::Delete {
+                        retain: Some((_, id)),
+                        ..
+                    },
+                ..
+            }) => Some(id),
+            ChatAction::Fork(fork) => Some(fork.copy_details().0),
+            _ => None,
+        }
+    }
+
     pub fn copy_details(&self) -> Option<(&str, &str)> {
         match &self.action {
             ChatAction::Change(_) | ChatAction::Confirm { .. } => self
@@ -270,7 +289,7 @@ impl ChatSnapshot {
                 }),
             }));
         }
-        let mut pending = match next_chat(&repo, base, self.tree, target.0, completed)? {
+        let mut pending = match next_chat(&repo, base, self, target.0, completed)? {
             Some(Selection::Apply(change)) => change,
             Some(Selection::Confirm) => return self.confirm_step(limit),
             None => return Ok(None),
@@ -473,10 +492,11 @@ struct PendingChat {
 fn next_chat(
     repo: &Repository,
     base: Oid,
-    local: Oid,
+    snapshot: &ChatSnapshot,
     target: Oid,
     completed: &[u8],
 ) -> io::Result<Option<Selection>> {
+    let local = snapshot.tree;
     let before = repo.find_tree(base).map_err(io::Error::other)?;
     let here = repo.find_tree(local).map_err(io::Error::other)?;
     let incoming = repo.find_tree(target).map_err(io::Error::other)?;
@@ -512,6 +532,29 @@ fn next_chat(
             }
         }
     }
+    // Two receivers can independently preserve the same signed edit. Its
+    // original tree, not the larger local revision number, proves their base.
+    let mut shared_copies = std::collections::BTreeMap::new();
+    if let (Some(prior), Some(left), Some(right)) = (&prior, &left, &right) {
+        for original in prior.iter() {
+            let id = original.name().map_err(|_| invalid_bundle())?;
+            if left.get_name(id).is_none() && right.get_name(id).is_none() {
+                let copy = deletion::copy_id(original.id());
+                if left.get_name(&copy).is_some() && right.get_name(&copy).is_some() {
+                    shared_copies.insert(id.to_owned(), copy);
+                }
+            }
+        }
+    }
+    let mut copy_bases = std::collections::BTreeMap::new();
+    for (id, copy) in &shared_copies {
+        let original = prior
+            .as_ref()
+            .and_then(|tree| entry(tree, id))
+            .ok_or_else(invalid_bundle)?;
+        let (_, tree, _) = deletion::copy_incoming(repo, id, original, &shared_copies)?;
+        copy_bases.insert(copy.as_str(), tree);
+    }
     let mut seen = std::collections::BTreeSet::new();
     let mut confirm = false;
     let mut pending = std::collections::BTreeMap::new();
@@ -533,7 +576,16 @@ fn next_chat(
             continue;
         }
         let current = left.as_ref().and_then(|tree| entry(tree, id));
-        let old = prior.as_ref().and_then(|tree| entry(tree, id));
+        let old = prior
+            .as_ref()
+            .and_then(|tree| entry(tree, id))
+            .or_else(|| copy_bases.get(id).copied());
+        if old.is_none() && current.is_none() && snapshot.identities.physical(id) != id {
+            // The durable alias proves this copy was installed even if its
+            // follow-up update had not yet run when the user deleted it.
+            confirm = true;
+            continue;
+        }
         if received.contains(id) {
             if current.is_none()
                 && old.is_some()
@@ -557,6 +609,10 @@ fn next_chat(
             current,
             right.as_ref().and_then(|tree| entry(tree, id)),
         ) {
+            (Some(base), Some(here), Some(there)) if here != there && there == base => {
+                confirm = true;
+                continue;
+            }
             (None, Some(here), Some(there))
                 if here != there && stream::git_tree::retains_copy(repo, here, there)? =>
             {

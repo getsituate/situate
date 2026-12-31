@@ -121,7 +121,7 @@ pub(super) fn install_portable(
     install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<(), ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
-        if let ResolutionKind::ConversationFork(digest) = resolution.kind {
+        if let Some(digest) = resolution.added_chat {
             Storage::open(root, id)
                 .map_err(std::io::Error::other)?
                 .watch_received_copy(&digest)

@@ -255,6 +255,8 @@ pub(super) struct LocalResolution {
     pub(super) partial_base: Option<OwnerStates>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) received_chat: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) added_chat: Option<Digest>,
 }
 
 impl LocalResolution {
@@ -742,6 +744,7 @@ mod tests {
         let kind = ResolutionKind::conversation(Some("copy"));
         cursor.resolution.as_mut().unwrap().kind = kind;
         cursor.resolution.as_mut().unwrap().received_chat = Some(17);
+        cursor.resolution.as_mut().unwrap().added_chat = Some(Sha256::digest(b"copy").into());
         reopened.save(cursor.clone()).unwrap();
         drop(reopened);
         let store = Store::acquire(data.path(), scope).unwrap();
@@ -761,6 +764,7 @@ mod tests {
         saved.finish_receive(LocalResolution {
             partial_base: Some(intent.predecessor.domains),
             received_chat: None,
+            added_chat: None,
             ..intent
         });
         assert!(saved.completed_chats.is_empty());
@@ -786,6 +790,7 @@ mod tests {
             after,
             kind: ResolutionKind::DraftRecovery,
             received_chat: None,
+            added_chat: None,
             partial_base: None,
         };
         let retained = OwnerStates {
@@ -829,6 +834,7 @@ mod tests {
             after: remote.domains,
             kind: ResolutionKind::PluginChoice,
             received_chat: None,
+            added_chat: None,
             partial_base: None,
         };
         let cursor = Cursor {
@@ -931,6 +937,7 @@ mod tests {
             after: offer.captured.domains,
             kind: ResolutionKind::Files,
             received_chat: None,
+            added_chat: None,
             partial_base: None,
         };
         let store = Store::acquire(data.path(), target).unwrap();

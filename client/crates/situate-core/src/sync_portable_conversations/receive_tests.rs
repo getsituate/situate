@@ -313,7 +313,14 @@ fn preserving_an_aliased_chat_again_reports_its_physical_identity() {
     )
     .unwrap();
     assert_eq!(change.copy_details(), Some(("notes", "Second")));
+    let added = ring::digest::digest(
+        &ring::digest::SHA256,
+        change.added_chat().unwrap().as_bytes(),
+    );
+    let digest = added.as_ref().try_into().unwrap();
+    assert_eq!(capture(&local).received_identity(digest), None);
     change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(capture(&local).received_identity(digest), Some(true));
     assert_eq!(
         a.storage()
             .read_conversation_metadata("notes")
@@ -401,12 +408,12 @@ fn an_already_published_copy_does_not_duplicate_the_same_local_edit() {
 
 #[test]
 fn a_published_copy_can_advance_before_the_original_editor_syncs() {
-    receive_published_copy(false);
+    receive_published_copy(false, false);
 }
 
 #[test]
 fn a_published_copy_can_be_archived_before_the_original_editor_syncs() {
-    receive_published_copy(true);
+    receive_published_copy(true, false);
 }
 
 #[test]
@@ -441,7 +448,49 @@ fn adding_a_missing_aliased_chat_uses_its_physical_directory() {
     assert_eq!(capture(&local).digest(), published.digest());
 }
 
-fn receive_published_copy(archive: bool) {
+#[test]
+fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
+    receive_published_copy(false, true);
+}
+
+#[test]
+fn independent_titles_of_the_same_copy_survive_unequal_revision_counts() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let source = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = source.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    rename(&publisher, "retained", "Preserved");
+    let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        store.delete_conversation("retained").unwrap();
+        let change = step(&capture(store), &base, &edit).unwrap();
+        change.install(store, &ChatTrees::default()).unwrap();
+    }
+    let id = local.list_conversations_for_navigation().unwrap()[0]
+        .id
+        .clone();
+    rename(&local, &id, "First title");
+    rename(&remote, &id, "Intermediate");
+    rename(&remote, &id, "Second title");
+    let published = capture(&remote);
+    edit.install(&published.open().unwrap()).unwrap();
+    let change = step(&capture(&local), &edit, &published).unwrap();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    let mut titles = local
+        .list_conversations_for_navigation()
+        .unwrap()
+        .into_iter()
+        .map(|chat| chat.title)
+        .collect::<Vec<_>>();
+    titles.sort();
+    assert_eq!(titles, ["First title", "Second title"]);
+}
+
+fn receive_published_copy(archive: bool, delete: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let local = a.storage();
@@ -476,6 +525,13 @@ fn receive_published_copy(archive: bool) {
         let plan = step(&capture(&local), &base, &published).unwrap();
         assert_eq!(plan.complete, last);
         plan.install(&local, &ChatTrees::default()).unwrap();
+        if delete && !last {
+            local.delete_conversation("chat").unwrap();
+        }
+    }
+    if delete {
+        assert!(local.read_conversation("chat").unwrap().is_none());
+        return;
     }
     assert_eq!(capture(&local).digest(), published.digest());
     assert_eq!(

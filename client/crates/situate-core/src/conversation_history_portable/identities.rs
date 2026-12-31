@@ -176,6 +176,11 @@ impl Identities {
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn assigned(&self) -> impl Iterator<Item = &String> {
+        self.mapping.values()
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn physical<'a>(&'a self, wire: &'a str) -> &'a str {
         self.mapping
             .iter()

@@ -1287,7 +1287,14 @@ async fn deleting_a_copy_offline_after_an_interrupted_install_does_not_restore_i
     partial_receive(Interruption::BeforeCommit).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn editing_a_copy_offline_after_an_interrupted_install_keeps_the_edit() {
+    partial_receive(Interruption::RenameBeforeCommit).await;
+}
+
 enum Interruption {
+    RenameBeforeCommit,
     BeforeCommit,
     DeleteCopy,
     AfterChats,
@@ -1296,11 +1303,9 @@ enum Interruption {
 }
 
 async fn partial_receive(interruption: Interruption) {
-    let before_commit = matches!(interruption, Interruption::BeforeCommit);
-    let delete_copy = matches!(
-        interruption,
-        Interruption::DeleteCopy | Interruption::BeforeCommit
-    );
+    let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
+    let before_commit = rename_copy || matches!(interruption, Interruption::BeforeCommit);
+    let delete_copy = before_commit || matches!(interruption, Interruption::DeleteCopy);
     let interrupt_chats = matches!(
         interruption,
         Interruption::BetweenChats | Interruption::ContinueLocally
@@ -1476,20 +1481,36 @@ async fn partial_receive(interruption: Interruption) {
             drop(_runtime);
             let reopened =
                 situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
-            local.delete_conversation(&id).unwrap();
+            if rename_copy {
+                let mut metadata = local.read_conversation_metadata(&id).unwrap().unwrap();
+                metadata.title = "Offline title".into();
+                local
+                    .update_conversation_metadata(&metadata, metadata.revision)
+                    .unwrap();
+            } else {
+                local.delete_conversation(&id).unwrap();
+            }
+            local.create_conversation("offline", "Offline").unwrap();
             drop(reopened);
             removed = Some(id);
         }
         let _resumed = before_commit
             .then(|| situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap());
-        for _ in 0..2 {
+        for index in 0..2 {
             let (result, ()) = tokio::join!(run(), async {
                 s.identify(&mut tls).await;
                 s.send_log(&mut tls, Some(&middle)).await;
                 retained(&mut tls, s.scope, &middle_units, true).await;
             });
             let result = result.unwrap();
-            if before_commit && matches!(result, Exchange::ConversationIntegrated) {
+            if before_commit && index == 0 {
+                if rename_copy {
+                    assert!(
+                        matches!(result, Exchange::ConversationForked {id, title} if Some(&id) == removed.as_ref() && title == "Offline title")
+                    );
+                } else {
+                    assert!(matches!(result, Exchange::ConversationIntegrated));
+                }
                 continue;
             }
             let Exchange::ConversationForked { id, .. } = result else {
@@ -1497,7 +1518,10 @@ async fn partial_receive(interruption: Interruption) {
             };
             if let Some(first) = removed.as_deref() {
                 assert_ne!(first, id);
-                assert!(local.read_conversation(first).unwrap().is_none());
+                assert_eq!(
+                    local.read_conversation(first).unwrap().is_some(),
+                    rename_copy
+                );
                 assert!(local.read_conversation(&id).unwrap().is_some());
                 tls.stop().await;
                 return;

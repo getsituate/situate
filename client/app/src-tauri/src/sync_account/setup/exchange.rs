@@ -599,19 +599,31 @@ async fn exchange_bound(
     }
     let receive_target_known =
         |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
-    let mut deleted_copy = false;
+    let mut added_chat_present = None;
     if let Some(intent) = state.resolution
-        && let ResolutionKind::ConversationFork(digest) = intent.kind
-        && intent.before.conversations == local.conversations
+        && let Some(digest) = intent.added_chat
+        && !intent.received_postimage_matches(local)
         && receive_target_known(intent.predecessor)
     {
-        deleted_copy =
-            situate_core::ai_storage::Storage::open(&source, session.authorization.workspace_id())
-                .map_err(io::Error::other)?
-                .received_copy_was_deleted(&digest)
-                .map_err(io::Error::other)?;
+        added_chat_present = capture
+            .snapshot
+            .records
+            .conversations
+            .snapshot()
+            .and_then(|chats| chats.received_identity(&digest));
+        if added_chat_present.is_none()
+            && situate_core::ai_storage::Storage::open(
+                &source,
+                session.authorization.workspace_id(),
+            )
+            .map_err(io::Error::other)?
+            .received_copy_was_deleted(&digest)
+            .map_err(io::Error::other)?
+        {
+            added_chat_present = Some(false);
+        }
     }
-    if !deleted_copy && state.discard_unapplied_resolution(local) {
+    if added_chat_present.is_none() && state.discard_unapplied_resolution(local) {
         cursor.save(state.clone())?;
     }
     if !remote_pending
@@ -627,9 +639,9 @@ async fn exchange_bound(
     };
     if let Some(mut intent) = state.resolution.filter(|intent| {
         receive_target_known(intent.predecessor)
-            && (deleted_copy || intent.received_postimage_matches(local))
+            && (added_chat_present.is_some() || intent.received_postimage_matches(local))
     }) {
-        if deleted_copy {
+        if added_chat_present == Some(false) {
             intent.kind = ResolutionKind::ConversationAddition;
         }
         if intent.predecessor != incoming {
@@ -893,6 +905,10 @@ async fn exchange_bound(
                         kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
                         partial_base: Some(progress),
                         received_chat: change.received_chat,
+                        added_chat: change.added_chat().map(|id| {
+                            use sha2::{Digest, Sha256};
+                            Sha256::digest(id.as_bytes()).into()
+                        }),
                     };
                     let result = change.copy_details().map_or(
                         Exchange::ConversationIntegrated,
@@ -1149,6 +1165,7 @@ async fn exchange_bound(
                         kind: ResolutionKind::Files,
                         partial_base: None,
                         received_chat: None,
+                        added_chat: None,
                     };
                     let checkpoint = apply::Checkpoint {
                         cursor: &cursor,
