@@ -9,19 +9,12 @@ pub(crate) struct Fork {
     pub(crate) attachments: Vec<String>,
 }
 
-fn fork_id(digest: ring::digest::Digest, development: bool) -> String {
-    if development {
-        let bytes = digest.as_ref()[..16].try_into().expect("SHA-256");
-        uuid::Builder::from_custom_bytes(bytes)
-            .into_uuid()
-            .to_string()
-    } else {
-        digest
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
+fn fork_id(digest: ring::digest::Digest) -> String {
+    // Released clients require a UUID if either branch later enters development.
+    let bytes = digest.as_ref()[..16].try_into().expect("SHA-256");
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }
 
 /// Adds one branch to a private, canonical copy of the local export. Neither
@@ -92,10 +85,7 @@ pub(crate) fn stage_fork(
             hash.update(id.as_bytes());
             hash.update(b"\0");
             hash.update(child.as_bytes());
-            fork_id(
-                hash.finish(),
-                metadata.development.is_some() || incoming.development.is_some(),
-            )
+            fork_id(hash.finish())
         };
         if ids.binary_search(&fork_id).is_ok() {
             return Ok(None);

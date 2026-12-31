@@ -95,8 +95,11 @@ impl<H: Host> Owner<H> {
     /// history. Reading past runs does not resume them or write recovery records.
     pub async fn refresh_retained(&self) -> Result<(), String> {
         self.host.validate_session()?;
-        let revision = self.state.lock().await.metadata.revision;
-        let Some(context) = self.host.load_after(revision).await? else {
+        let (revision, development) = {
+            let state = self.state.lock().await;
+            (state.metadata.revision, state.metadata.development.clone())
+        };
+        let Some(context) = self.host.load_after(revision, development.clone()).await? else {
             return Ok(());
         };
         let (mut fresh, _) = load_state(self.host.as_ref(), context).await?;
@@ -110,7 +113,14 @@ impl<H: Host> Owner<H> {
                 if fresh.metadata.id != state.metadata.id {
                     return Err("native.ai.conversation.invalidId".into());
                 }
-                if fresh.metadata.revision <= state.metadata.revision {
+                // An origin translation changes the relationship, not the transcript
+                // revision. Never apply a stale read over a later translation.
+                if fresh.metadata.revision < state.metadata.revision
+                    || (fresh.metadata.revision == state.metadata.revision
+                        && (state.metadata.revision != revision
+                            || state.metadata.development != development
+                            || fresh.metadata.development == development))
+                {
                     return Ok(());
                 }
                 match self.quiescence_for(&state) {

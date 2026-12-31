@@ -118,10 +118,14 @@ pub trait Host: Send + Sync + 'static {
     fn load_after(
         &self,
         revision: u64,
+        development: Option<situate_core::conversation_store::Development>,
     ) -> impl Future<Output = Result<Option<ConversationContext>, String>> + Send {
         async move {
             let context = self.load().await?;
-            Ok((context.metadata.revision > revision).then_some(context))
+            Ok((context.metadata.revision > revision
+                || (context.metadata.revision == revision
+                    && context.metadata.development != development))
+                .then_some(context))
         }
     }
     fn append(

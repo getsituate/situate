@@ -220,7 +220,7 @@ impl ChatSnapshot {
             ..
         }) = &change
             && (self.identities.physical(&addition.id) != addition.id
-                || self.deleted_copy(&addition.id)?)
+                || self.deleted_copy(&addition.id)?.is_some())
         {
             // The signed base is needed to distinguish a new edit from a replay.
             return Ok(None);
@@ -319,7 +319,7 @@ impl ChatSnapshot {
                 }),
             }));
         }
-        let mut pending = match next_chat(&repo, base, self, target.0, completed)? {
+        let mut pending = match next_chat(&repo, base, self, target, completed)? {
             Some(Selection::Apply(change)) => change,
             Some(Selection::Confirm) => return self.confirm_step(limit),
             None => return Ok(None),
@@ -544,7 +544,7 @@ fn next_chat(
     repo: &Repository,
     base: Oid,
     snapshot: &ChatSnapshot,
-    target: Oid,
+    (target, verified): (Oid, &stream::git_tree::VerifiedChats),
     completed: &[u8],
 ) -> io::Result<Option<Selection>> {
     let local = snapshot.tree;
@@ -596,7 +596,7 @@ fn next_chat(
             if !local_has(id) && right.get_name(id).is_none() {
                 let copy = deletion::copy_id(original.id());
                 if right.get_name(&copy).is_some()
-                    && (local_has(&copy) || snapshot.deleted_copy(&copy)?)
+                    && (local_has(&copy) || snapshot.deleted_copy(&copy)?.is_some())
                 {
                     shared_copies.insert(id.to_owned(), copy);
                 }
@@ -651,7 +651,19 @@ fn next_chat(
                 old = deletion::archive_base(repo, there, id, previous)?;
             }
         }
-        let deleted_alias = current.is_none() && previous != id;
+        let mut deleted_alias = current.is_none() && previous != id;
+        if current.is_none()
+            && prior
+                .as_ref()
+                .is_none_or(|tree| tree.get_name(id).is_none())
+            && let Some(deleted) = snapshot.deleted_copy(id)?
+        {
+            if verified.chat_digest(id) == Some(deleted) {
+                confirm = true;
+                continue;
+            }
+            deleted_alias = true;
+        }
         if received.contains(id) {
             if current.is_none()
                 && old.is_some()

@@ -355,6 +355,18 @@ struct NativeHost {
     state: Arc<Mutex<HostState>>,
 }
 impl NativeHost {
+    async fn check_development_identity(&self) -> Result<(), String> {
+        #[cfg(any(target_vendor = "apple", windows))]
+        {
+            let id = self.conversation.clone();
+            self.with_storage(false, move |storage| {
+                storage.check_development_identity(&id)
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn with_storage<T, F>(&self, save: bool, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -543,12 +555,19 @@ impl Host for NativeHost {
         })
         .await
     }
-    async fn load_after(&self, revision: u64) -> Result<Option<ConversationContext>, String> {
+    async fn load_after(
+        &self,
+        revision: u64,
+        development: Option<situate_core::conversation_store::Development>,
+    ) -> Result<Option<ConversationContext>, String> {
         let conversation = self.conversation.clone();
         self.with_storage(false, move |storage| {
             if storage
                 .read_conversation_metadata(&conversation)?
-                .is_some_and(|metadata| metadata.revision > revision)
+                .is_some_and(|metadata| {
+                    metadata.revision > revision
+                        || (metadata.revision == revision && metadata.development != development)
+                })
             {
                 storage.read_conversation_context(&conversation)
             } else {
@@ -1422,6 +1441,9 @@ impl Host for NativeHost {
                     return Err("native.ai.tool.unavailable".into());
                 }
             };
+            if matches!(outcome, ToolOutcome::EnterPluginDevelopment) {
+                self.check_development_identity().await?;
+            }
             Ok::<_, String>(outcome)
         }
         .await;
@@ -2893,6 +2915,9 @@ pub(crate) async fn ai_conversation_action(
     }
     tokio::spawn(async move {
         let owner = admission.entry.owner().await?;
+        if action["type"] == "setDevelopmentMode" && action["enabled"] == true {
+            admission.entry.host.check_development_identity().await?;
+        }
         let snapshot = owner
             .apply_with_cancel(action_id, action, admission.cancel.clone())
             .await?;

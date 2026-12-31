@@ -125,12 +125,15 @@ impl ConversationMetadata {
     }
 
     pub(crate) fn can_enter_development(&self) -> bool {
-        Development::supports_conversation_id(&self.id)
-            && self.development.as_ref().is_some_and(|development| {
-                development.version == Some(2)
-                    && development.plugin_id.is_empty()
-                    && development.origin_conversation_id.is_none()
-            })
+        Development::supports_conversation_id(&self.id) && self.new_development_mode()
+    }
+
+    pub(crate) fn new_development_mode(&self) -> bool {
+        self.development.as_ref().is_some_and(|development| {
+            development.version == Some(2)
+                && development.plugin_id.is_empty()
+                && development.origin_conversation_id.is_none()
+        })
     }
 
     pub fn set_active_development(&mut self, active: Option<Development>) {
@@ -601,6 +604,22 @@ impl Storage {
         }
         Ok(value)
     }
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub fn check_development_identity(&self, id: &str) -> Result<(), String> {
+        let _lock = self.lock_conversation(false)?;
+        self.check_development_identity_unlocked(id)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn check_development_identity_unlocked(&self, id: &str) -> Result<(), String> {
+        let root = self.conversations_directory(false)?.ok_or(CONFLICT)?;
+        let identities = portable::identities::for_directory(&root).map_err(|_| INVALID)?;
+        if !Development::supports_conversation_id(identities.wire(id)) {
+            return Err("pluginDevelopment.modeUnavailable".into());
+        }
+        Ok(())
+    }
+
     pub fn update_conversation_metadata(
         &self,
         value: &ConversationMetadata,
@@ -627,6 +646,10 @@ impl Storage {
             return Ok(desired);
         }
         let entering_development = old.development.is_none() && value.can_enter_development();
+        #[cfg(any(target_vendor = "apple", windows))]
+        if entering_development {
+            self.check_development_identity_unlocked(&value.id)?;
+        }
         if old.revision != expected_revision
             || value.revision != expected_revision
             || (old.development != value.development && !entering_development)

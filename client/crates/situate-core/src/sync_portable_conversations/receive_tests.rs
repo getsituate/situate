@@ -741,6 +741,20 @@ fn receive_title_fork(change: TitleChange) {
 
 #[test]
 fn deleting_a_preserved_copy_survives_publication_by_another_receiver() {
+    receive_deleted_copy(false, false);
+}
+
+#[test]
+fn a_skipped_publication_does_not_restore_a_deleted_copy() {
+    receive_deleted_copy(true, false);
+}
+
+#[test]
+fn an_unseen_edit_to_a_deleted_copy_survives_a_skipped_publication() {
+    receive_deleted_copy(true, true);
+}
+
+fn receive_deleted_copy(skipped: bool, edited: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -767,16 +781,23 @@ fn deleting_a_preserved_copy_survives_publication_by_another_receiver() {
     local.delete_conversation(&id).unwrap();
     drop(runtime);
     let _reopened = device();
+    if edited {
+        rename(&remote, &id, "Unseen");
+    }
     let published = capture(&remote);
-    edit.install(&published.open().unwrap()).unwrap();
-    let change = step(&capture(&local), &edit, &published).unwrap();
+    let deleted = capture(&local);
+    let common = if skipped { &deleted } else { &edit };
+    common.install(&published.open().unwrap()).unwrap();
+    let change = step(&deleted, common, &published).unwrap();
     change.install(&local, &ChatTrees::default()).unwrap();
-    assert!(
-        local
-            .list_conversations_for_navigation()
-            .unwrap()
-            .is_empty()
-    );
+    let chats = local.list_conversations_for_navigation().unwrap();
+    if edited {
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].title, "Unseen");
+        assert_ne!(chats[0].id, id);
+    } else {
+        assert!(chats.is_empty());
+    }
 }
 
 #[test]
@@ -1352,7 +1373,48 @@ fn an_ordinary_title_fork_can_enter_development_on_another_device() {
 }
 
 #[test]
-fn an_existing_hexadecimal_fork_can_receive_a_development_transition() {
+fn an_older_alias_cannot_publish_development_metadata_under_a_hexadecimal_id() {
+    let a = Fixture::new();
+    let local = a.storage();
+    local.create_conversation(DEVELOPMENT, "Shared").unwrap();
+    let hex = "0123456789abcdef".repeat(4);
+    let alias = a.marker.join("conversations/.sync-branches-v1").join(&hex);
+    fs::create_dir_all(&alias).unwrap();
+    fs::write(
+        alias.join("identity.json"),
+        serde_json::to_vec(&json!({"previous":DEVELOPMENT,"wire":DEVELOPMENT})).unwrap(),
+    )
+    .unwrap();
+    let mut chat = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    chat.set_active_development(Some(crate::conversation_store::Development {
+        version: Some(2),
+        plugin_id: String::new(),
+        origin_conversation_id: None,
+    }));
+    assert_eq!(
+        local.check_development_identity(DEVELOPMENT).unwrap_err(),
+        "pluginDevelopment.modeUnavailable"
+    );
+    assert!(
+        local
+            .update_conversation_metadata(&chat, chat.revision)
+            .is_err()
+    );
+    assert!(
+        local
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+            .development
+            .is_none()
+    );
+}
+
+#[test]
+fn a_transcript_fork_uses_a_development_id_readable_by_released_clients() {
     enter_development_after_split(true);
 }
 
@@ -1409,9 +1471,7 @@ fn enter_development_after_split(transcript: bool) {
             .active_development()
             .is_some()
     );
-    if transcript {
-        assert_eq!(id.len(), 64);
-    }
+    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().to_string(), id);
     assert!(crate::conversation_store::Development::supports_conversation_id(&id));
 }
 

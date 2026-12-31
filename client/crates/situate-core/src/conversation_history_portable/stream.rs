@@ -52,6 +52,31 @@ pub(crate) fn digest(storage: &Storage, byte_limit: u64) -> io::Result<[u8; 32]>
     view_digest(storage, root.as_ref(), ids.as_deref(), byte_limit)
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn copy_digest(
+    root: &Dir,
+    physical: &str,
+    identities: &super::identities::Identities,
+) -> io::Result<[u8; 32]> {
+    let mut budget = usize::MAX;
+    let mut chat = Chat::read(root, physical, &mut budget)?;
+    if identities.is_mapped() {
+        super::identities::reidentify(&mut chat.metadata, |id| identities.wire(id).to_owned())?;
+    }
+    let mut meter = Meter::new(io::sink());
+    write_chat_header(
+        &mut meter,
+        identities.wire(physical),
+        &chat.metadata,
+        chat.archive,
+        chat.length,
+    )?;
+    if io::copy(&mut chat.history, &mut meter)? != chat.length {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(meter.finish().1)
+}
+
 fn write_view(
     storage: &Storage,
     root: Option<&super::Dir>,

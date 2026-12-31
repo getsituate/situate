@@ -76,7 +76,7 @@ import ChatActivity from "./chat/ChatActivity.vue";
 import ContextMeter from "./chat/ContextMeter.vue";
 import ChatActions from "./chat/ChatActions.vue";
 import { vChatCornerClearance } from "./chat/corner-clearance";
-import { developmentConversationId } from "../ai/conversation-record";
+import { developmentUuidPattern } from "../ai/conversation-record";
 import DictationNotice from "../dictation/DictationNotice.vue";
 import {
   dictation,
@@ -314,7 +314,7 @@ const canSwitchMode = computed(
   () =>
     !props.fixedChatMode &&
     !!chat.value &&
-    developmentConversationId.test(props.conversationId ?? ""),
+    new RegExp(developmentUuidPattern).test(props.conversationId ?? ""),
 );
 const modeUnavailable = computed(() => {
   const state = chat.value?.state;

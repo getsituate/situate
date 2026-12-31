@@ -153,7 +153,16 @@ pub(super) fn compatible_mode(
     if before.development == after.development {
         return one_sided || before.active_development() == after.active_development();
     }
-    one_sided && before.development.is_none() && after.can_enter_development()
+    // Older clients could enable development under a local UUID that
+    // exported as a hexadecimal fork ID. Accept those records on receive.
+    let legacy_fork = after.id.len() == 64
+        && after
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    one_sided
+        && before.development.is_none()
+        && (after.can_enter_development() || (legacy_fork && after.new_development_mode()))
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

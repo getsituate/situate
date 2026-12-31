@@ -264,19 +264,19 @@ fn copy_deletion_name(id: &str) -> Option<String> {
     (uuid.get_version_num() == 8).then(|| format!("deleted-copy-{}", key(&[id.as_bytes()])))
 }
 
-pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<bool, String> {
+pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, String> {
     let Some(name) = copy_deletion_name(id) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(mut input) = file(dir, &name, false, false)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    let mut digest = [0; 32];
-    input.read_exact(&mut digest).map_err(|_| INVALID)?;
-    if digest != ring::digest::digest(&SHA256, id.as_bytes()).as_ref() {
+    let mut record = [0; 64];
+    input.read_exact(&mut record).map_err(|_| INVALID)?;
+    if &record[..32] != ring::digest::digest(&SHA256, id.as_bytes()).as_ref() {
         return Err(INVALID.into());
     }
-    Ok(true)
+    Ok(Some(record[32..].try_into().map_err(|_| INVALID)?))
 }
 
 fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
@@ -341,15 +341,21 @@ impl Storage {
         let digest = ring::digest::digest(&SHA256, id.as_bytes());
         // A second receiver can publish the same deterministic copy long
         // after the batch cursor and its short-lived receipt have advanced.
-        if let Some(name) = copy_deletion_name(id)
-            && !Storage::replace_in(
-                &dir,
-                &name,
-                &uuid::Uuid::new_v4().to_string(),
-                digest.as_ref(),
-            )?
-        {
-            return Err(DURABILITY.into());
+        #[cfg(any(target_vendor = "apple", windows))]
+        if let Some(root) = self.conversations_directory(false)? {
+            let identities = portable::identities::for_directory(&root).map_err(|_| INVALID)?;
+            let wire = identities.wire(id);
+            if let Some(name) = copy_deletion_name(wire) {
+                let content =
+                    portable::stream::copy_digest(&root, id, &identities).map_err(|_| INVALID)?;
+                let mut record = [0; 64];
+                record[..32]
+                    .copy_from_slice(ring::digest::digest(&SHA256, wire.as_bytes()).as_ref());
+                record[32..].copy_from_slice(&content);
+                if !Storage::replace_in(&dir, &name, &uuid::Uuid::new_v4().to_string(), &record)? {
+                    return Err(DURABILITY.into());
+                }
+            }
         }
         let hash = digest.as_ref().try_into().map_err(|_| INVALID)?;
         if matches_receipt(&dir, hash, false)? {

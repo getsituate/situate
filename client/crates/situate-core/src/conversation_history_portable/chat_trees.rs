@@ -476,8 +476,8 @@ impl ChatSnapshot {
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
-    pub(crate) fn deleted_copy(&self, id: &str) -> io::Result<bool> {
-        self.runtime.as_ref().map_or(Ok(false), |dir| {
+    pub(crate) fn deleted_copy(&self, id: &str) -> io::Result<Option<[u8; 32]>> {
+        self.runtime.as_ref().map_or(Ok(None), |dir| {
             crate::conversation_history::device::deleted_copy(dir, id).map_err(io::Error::other)
         })
     }

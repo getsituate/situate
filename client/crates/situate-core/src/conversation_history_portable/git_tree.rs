@@ -516,6 +516,10 @@ impl VerifiedChats {
             })
     }
 
+    pub(crate) fn chat_digest(&self, id: &str) -> Option<[u8; 32]> {
+        self.chats.get(id).map(|chat| chat.summary.hash)
+    }
+
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.chats.contains_key(id)
     }

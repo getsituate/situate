@@ -1756,6 +1756,55 @@ fn install_received_turn(host: &Fixture) -> u64 {
 }
 
 #[tokio::test]
+async fn retained_history_refresh_follows_an_origin_relink_without_a_new_revision() {
+    let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
+    let file = host
+        .root
+        .path()
+        .join(".situate/conversations")
+        .join(&host.conversation)
+        .join("metadata.json");
+    let mut metadata: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    metadata["development"] =
+        json!({"version":2,"pluginId":"sample","originConversationId":"origin"});
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    metadata["development"]["originConversationId"] = json!("preserved");
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    owner.refresh_retained().await.unwrap();
+    let record = owner.snapshot().await.unwrap().record;
+    assert_eq!(
+        record
+            .development
+            .unwrap()
+            .origin_conversation_id
+            .as_deref(),
+        Some("preserved")
+    );
+    owner
+        .apply(
+            "pause".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":false}),
+        )
+        .await
+        .unwrap();
+    let stored = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    assert!(stored.active_development().is_none());
+    assert_eq!(
+        stored
+            .development
+            .unwrap()
+            .origin_conversation_id
+            .as_deref(),
+        Some("preserved")
+    );
+}
+
+#[tokio::test]
 async fn retained_history_refresh_updates_the_existing_subscription_and_keeps_the_local_draft() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();
