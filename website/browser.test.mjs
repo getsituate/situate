@@ -752,9 +752,9 @@ test("Website layout, navigation and interactions", async () => {
     const readAt = (top) =>
       page.evaluate(async (y) => {
         scrollTo(0, y);
-        await new Promise((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(resolve)),
-        );
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        });
       }, top);
     const opacity = (selector) =>
       stage
