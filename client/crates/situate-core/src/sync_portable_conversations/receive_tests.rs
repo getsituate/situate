@@ -589,11 +589,28 @@ fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
 
 #[test]
 fn a_third_editor_recognizes_the_published_title_fork() {
-    receive_title_fork(false);
-    receive_title_fork(true);
+    receive_title_fork(TitleChange::None);
+    receive_title_fork(TitleChange::Archive);
 }
 
-fn receive_title_fork(archive: bool) {
+#[test]
+fn a_third_editor_follows_a_rename_of_the_published_title_fork() {
+    receive_title_fork(TitleChange::Rename);
+}
+
+#[test]
+fn a_deleted_title_fork_is_not_recreated_by_another_receiver() {
+    receive_title_fork(TitleChange::LocalDeletion);
+}
+
+enum TitleChange {
+    None,
+    Archive,
+    Rename,
+    LocalDeletion,
+}
+
+fn receive_title_fork(change: TitleChange) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -611,8 +628,24 @@ fn receive_title_fork(archive: bool) {
         .unwrap()
         .install(&second, &ChatTrees::default())
         .unwrap();
-    if archive {
-        second.set_conversation_archived("retained", true).unwrap();
+    match change {
+        TitleChange::None => (),
+        TitleChange::Archive => second.set_conversation_archived("retained", true).unwrap(),
+        TitleChange::Rename => rename(&second, "retained", "Updated"),
+        TitleChange::LocalDeletion => {
+            step(&capture(&third), &base, &incoming)
+                .unwrap()
+                .install(&third, &ChatTrees::default())
+                .unwrap();
+            third.delete_conversation("retained").unwrap();
+            let published = capture(&second);
+            incoming.install(&published.open().unwrap()).unwrap();
+            let local = capture(&third);
+            let plan = step(&local, &incoming, &published).unwrap();
+            assert!(plan.complete && plan.copy_details().is_none());
+            assert_eq!(plan.after, local.digest());
+            return;
+        }
     }
     let published = capture(&second);
     base.install(&published.open().unwrap()).unwrap();

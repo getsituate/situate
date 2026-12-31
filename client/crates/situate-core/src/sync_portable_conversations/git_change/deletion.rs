@@ -77,13 +77,7 @@ pub(super) fn published_title_fork(
     current: Oid,
     target: &git2::Tree<'_>,
 ) -> io::Result<Option<String>> {
-    let chat = repo.find_tree(current).map_err(io::Error::other)?;
-    let blob = chat
-        .get_name("metadata.json")
-        .ok_or_else(invalid_bundle)?
-        .id();
-    let metadata = repo.find_blob(blob).map_err(io::Error::other)?;
-    let copy = crate::conversation_history::portable::fork::title_fork_id(metadata.content());
+    let copy = copy_id(current);
     let Some(published) = target.get_name(&copy) else {
         return Ok(None);
     };

@@ -30,7 +30,7 @@ impl StagedConversations {
         remote: [u8; 32],
         limit: u64,
     ) -> io::Result<Option<ConversationFork>> {
-        self.plan_branch(local, before, remote, limit, false)
+        self.plan_branch(local, before, remote, limit, None)
     }
 
     pub(super) fn plan_branch(
@@ -39,7 +39,7 @@ impl StagedConversations {
         before: [u8; 32],
         remote: [u8; 32],
         limit: u64,
-        concurrent_metadata: bool,
+        title_copy: Option<String>,
     ) -> io::Result<Option<ConversationFork>> {
         let destination = open_records(&local, "portable-validation")?;
         let source = open_records(self, "portable-validation")?;
@@ -48,7 +48,7 @@ impl StagedConversations {
         {
             return Ok(None);
         }
-        let Some(fork) = stage_fork(&destination, &source, limit, concurrent_metadata)? else {
+        let Some(fork) = stage_fork(&destination, &source, limit, title_copy)? else {
             return Ok(None);
         };
         for entry in source.dir.entries()? {

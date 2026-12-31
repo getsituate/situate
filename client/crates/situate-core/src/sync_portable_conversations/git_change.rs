@@ -381,8 +381,11 @@ impl ChatSnapshot {
             };
             let (left, before) = stage(self.tree)?;
             let (right, remote) = stage(merged)?;
-            let Some(fork) = right.plan_branch(left, before, remote, limit, pending.existed)?
-            else {
+            let title_copy = pending
+                .current
+                .filter(|_| pending.existed)
+                .map(deletion::copy_id);
+            let Some(fork) = right.plan_branch(left, before, remote, limit, title_copy)? else {
                 return Ok(None);
             };
             let mut step = ChatStep::from_fork(fork, complete)?;

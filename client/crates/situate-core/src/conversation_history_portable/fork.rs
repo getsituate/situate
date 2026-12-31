@@ -24,20 +24,13 @@ fn fork_id(digest: ring::digest::Digest, development: bool) -> String {
     }
 }
 
-pub(crate) fn title_fork_id(metadata: &[u8]) -> String {
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    hash.update(b"situate-conversation-title-v1\0");
-    hash.update(metadata);
-    fork_id(hash.finish(), true)
-}
-
 /// Adds one branch to a private, canonical copy of the local export. Neither
 /// the remote export nor the installed conversations are modified here.
 pub(crate) fn stage_fork(
     local: &Storage,
     remote: &Storage,
     limit: u64,
-    concurrent_metadata: bool,
+    title_copy: Option<String>,
 ) -> io::Result<Option<Fork>> {
     let (Some(left), Some(right)) = (portable_root(local)?, portable_root(remote)?) else {
         return Ok(None);
@@ -81,14 +74,14 @@ pub(crate) fn stage_fork(
         {
             return Ok(None);
         }
-        let fork_id = if concurrent_metadata
+        let fork_id = if let Some(copy) = title_copy.as_ref()
             && metadata.title != incoming.title
             && if old.length <= next.length {
                 super::addition::matches_prefix(&mut old, &mut next)?
             } else {
                 super::addition::matches_prefix(&mut next, &mut old)?
             } {
-            title_fork_id(old.metadata.as_bytes())
+            copy.clone()
         } else {
             let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
             else {
