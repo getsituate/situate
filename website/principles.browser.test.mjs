@@ -2,9 +2,25 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
+async function checkTextReflow(page, width) {
+  for (const scale of [150, 200]) {
+    const overflow = await page.evaluate((percent) => {
+      const root = document.documentElement;
+      root.style.fontSize = percent + "%";
+      const boxes = document.querySelectorAll(
+        ".principles-nav a, .principles-ai-option, .principles-note, .principle-links",
+      );
+      return [root, ...boxes]
+        .filter((box) => box.scrollWidth > box.clientWidth + 1)
+        .map((box) => box.className || box.tagName);
+    }, scale);
+    assert.deepEqual(overflow, [], `Principles at ${width}px, ${scale}% text`);
+  }
+}
+
 export function checkPrinciples(browser, origin, inspect) {
   return test("Principles page and example note", async () => {
-    for (const width of [1280, 768, 390, 320]) {
+    for (const width of [1280, 820, 768, 390, 320]) {
       const context = await browser.newContext({
         viewport: { width, height: 850 },
         javaScriptEnabled: width !== 320,
@@ -13,11 +29,8 @@ export function checkPrinciples(browser, origin, inspect) {
       try {
         const page = await context.newPage();
         if (width === 1280) {
-          await page.goto(`${origin}/product.html`);
-          await page
-            .locator("#choices")
-            .getByRole("link", { name: "Read our principles" })
-            .click();
+          await page.goto(origin);
+          await page.locator(".overview-link").click();
           await page.waitForURL(`${origin}/principles.html`);
         } else {
           await page.goto(`${origin}/principles.html`);
@@ -25,7 +38,7 @@ export function checkPrinciples(browser, origin, inspect) {
         await inspect(page, `principles/${width}`);
         assert.equal(
           await page.getByRole("heading", { level: 1 }).innerText(),
-          "Your work stays yours.",
+          "Where does your work go?",
         );
         assert.equal(
           await page.locator(".site-footer [aria-current=page]").innerText(),
@@ -63,6 +76,16 @@ export function checkPrinciples(browser, origin, inspect) {
           ],
         );
 
+        assert.equal(
+          await page.locator("#make-it-yours a").getAttribute("href"),
+          "/guides/understand-connections-and-sources.html",
+        );
+        const sync = page.locator("#sync");
+        assert.match(await sync.innerText(), /not on Windows/);
+        assert.match(
+          await sync.innerText(),
+          /doesn’t cover requests to your AI provider/,
+        );
         const note = page.getByRole("link", { name: "Download Markdown" });
         await page.keyboard.press("Tab");
         assert.equal(
@@ -111,6 +134,39 @@ export function checkPrinciples(browser, origin, inspect) {
           await readFile(await download.path(), "utf8"),
           (await page.locator(".principles-note pre").textContent()) + "\n",
         );
+        await checkTextReflow(page, width);
+        await page.goto(origin);
+        await page
+          .locator('.hero-choices a[href$="#open-development"]')
+          .press("Enter");
+        await page.waitForURL(origin + "/principles.html#open-development");
+        const source = page.locator("#open-development");
+        assert.match(
+          await source.locator("blockquote").innerText(),
+          /what can it send to my AI provider/,
+        );
+        assert.equal(
+          await source
+            .getByRole("link", { name: "Source code" })
+            .getAttribute("href"),
+          "https://github.com/getsituate/situate",
+        );
+        await page.goto(origin);
+        await page
+          .locator('.hero-choices a[href$="#data-access"]')
+          .press("Enter");
+        await page.waitForURL(origin + "/principles.html#data-access");
+        await page.locator('#data-access a[href="#sync"]').press("Enter");
+        await page.waitForURL(origin + "/principles.html#sync");
+        assert.ok(
+          await sync.evaluate(
+            (element) =>
+              element.getBoundingClientRect().top >=
+              document.querySelector(".header").getBoundingClientRect().bottom,
+          ),
+        );
+        await sync.locator("a").press("Enter");
+        await page.waitForURL(origin + "/privacy.html#synchronization");
       } finally {
         await context.close();
       }

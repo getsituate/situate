@@ -105,16 +105,16 @@
             >
           </figure>
         </div>
-        <div class="principles-sync">
+        <div class="principles-sync" id="sync" tabindex="-1">
           <h3>{{principles.sync.title}}</h3>
           <div>
             <p>{{principles.sync.body}}</p>
+            <p>{{principles.sync.access}}</p>
             <p>{{principles.sync.hosting}}</p>
             <ul class="principle-links" role="list">
               <li>
-                <a
-                  href="{{site.repositoryUrl}}/blob/main/requirements/data/requirements/REQ-0013-synchronization-service.md"
-                  >{{principles.sync.link}}</a
+                <a href="/privacy.html#synchronization"
+                  >{{principles.sync.privacy}}</a
                 >
               </li>
             </ul>
@@ -133,6 +133,19 @@
           <p>{{principles.data.ai}}</p>
           <p>{{principles.data.processing}}</p>
           <ul class="principle-links" role="list">
+            <li>
+              <a href="/guides/connect-an-ai-provider.html"
+                >{{choices.guide}}</a
+              >
+            </li>
+            <li>
+              <a href="/guides/connect-openai-compatible-server.html"
+                >{{choices.local}}</a
+              >
+            </li>
+            <li>
+              <a href="#sync">{{principles.sync.title}}</a>
+            </li>
             <li>
               <a href="/privacy.html#app-ai-connections">{{footer.privacy}}</a>
             </li>
@@ -185,24 +198,23 @@
         <div class="principle-copy">
           <h2 id="make-it-yours-title">{{principles.tools.title}}</h2>
           <p>{{principles.tools.body}}</p>
+          <p>{{principles.tools.trust}}</p>
+          <ul class="principle-links" role="list">
+            <li>
+              <a href="/guides/understand-connections-and-sources.html"
+                >{{principles.tools.link}}</a
+              >
+            </li>
+          </ul>
         </div>
-        <div class="principles-tools-graphic" aria-hidden="true">
-          <div class="principles-projects">
-            <div>
-              <strong>{{product.example.birthday}}</strong
-              ><span>{{product.example.music}}</span>
-            </div>
-            <div>
-              <strong>{{product.example.club}}</strong
-              ><span>{{product.example.book}}</span>
-            </div>
-          </div>
-          <span class="principles-tools-arrow">→</span>
-          <div class="principles-task-list">
-            <strong>{{product.example.overview}}</strong>
-            <span>{{product.example.music}}</span>
-            <span>{{product.example.book}}</span>
-          </div>
+        <div class="principles-tools-graphic">
+          <img
+            src="/guides/assets/plugin-connections-and-sources.png"
+            alt="{{principles.tools.alt}}"
+            width="470"
+            height="625"
+            loading="lazy"
+          />
         </div>
       </section>
 
@@ -215,6 +227,9 @@
         <div class="principle-copy">
           <h2 id="open-development-title">{{principles.open.title}}</h2>
           <p>{{principles.open.body}}</p>
+          <p>{{principles.open.invite}}</p>
+          <blockquote>{{principles.open.prompt}}</blockquote>
+          <p>{{principles.open.limit}}</p>
         </div>
         <div class="principles-open-sources">
           <img

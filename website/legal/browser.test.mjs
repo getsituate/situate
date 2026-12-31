@@ -103,7 +103,7 @@ export function checkLegal(directory = process.argv[2]) {
           if (width <= 900) await page.locator(".mobile-menu summary").click();
           assert.ok(
             await page
-              .locator('.header nav:visible a[href="/product.html"]')
+              .locator('.header nav:visible a[href="/guides/"]')
               .isVisible(),
           );
           assert.ok(
@@ -122,10 +122,8 @@ export function checkLegal(directory = process.argv[2]) {
             await page.locator(".header [aria-current=page]").count(),
             0,
           );
-          await page
-            .locator('.header nav:visible a[href="/product.html"]')
-            .click();
-          assert.equal(new URL(page.url()).pathname, "/product.html");
+          await page.locator('.header nav:visible a[href="/guides/"]').click();
+          assert.equal(new URL(page.url()).pathname, "/guides/");
           await page.goto(origin + document.path);
           assert.equal(
             await page.locator(".nav-action").getAttribute("href"),
@@ -224,8 +222,10 @@ export function checkLegal(directory = process.argv[2]) {
       assert.equal(page.url(), origin + "/");
       await page.locator('footer a[href="/privacy.html"]').click();
       assert.equal(new URL(page.url()).pathname, "/privacy.html");
-      await page.locator('.header nav:visible a[href="/product.html"]').click();
-      assert.equal(new URL(page.url()).pathname, "/product.html");
+      await page
+        .locator('.header nav:visible a[href="/principles.html"]')
+        .click();
+      assert.equal(new URL(page.url()).pathname, "/principles.html");
       await page.locator(".nav-action").click();
       assert.equal(new URL(page.url()).pathname, "/");
       assert.equal(new URL(page.url()).hash, "#download");
@@ -247,9 +247,9 @@ export function checkLegal(directory = process.argv[2]) {
         );
         await mobilePage.locator(".mobile-menu summary").click();
         await mobilePage
-          .locator('.mobile-menu a[href="/product.html"]')
+          .locator('.mobile-menu a[href="/principles.html"]')
           .click();
-        assert.equal(new URL(mobilePage.url()).pathname, "/product.html");
+        assert.equal(new URL(mobilePage.url()).pathname, "/principles.html");
         assert.ok(
           !(await mobilePage
             .locator(".mobile-menu")
