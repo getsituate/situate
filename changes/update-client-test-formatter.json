@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "update-client-test-formatter",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Updates the HTML formatter used by Vue tests without changing the app."
+}
