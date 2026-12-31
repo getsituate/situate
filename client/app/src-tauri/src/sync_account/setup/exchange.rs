@@ -910,9 +910,9 @@ async fn exchange_bound(
                     && local.conversations != incoming.domains.conversations
             });
             let chat_target = pending.unwrap_or(incoming);
-            if local.conversations != incoming.domains.conversations
-                && chat_target.domains.conversations != base.conversations
-            {
+            // Equal endpoint digests can hide a copy published and deleted
+            // while this device held its own copy offline.
+            if local.conversations != incoming.domains.conversations {
                 let mut step = plan_chat(
                     &state,
                     &incoming_workspace.git.history,
@@ -925,7 +925,10 @@ async fn exchange_bound(
                 if step.is_none() && pending.is_some() {
                     return Err(ExchangeError::ApplyInterrupted);
                 }
-                if step.is_none() && local.conversations != base.conversations {
+                if step.is_none()
+                    && chat_target.domains.conversations != base.conversations
+                    && local.conversations != base.conversations
+                {
                     let (before, remote, left, right) = streams()?;
                     if let Some(fork) = remote.plan_fork(before, left, right, MAX_STAGED_BYTES)? {
                         step = Some(

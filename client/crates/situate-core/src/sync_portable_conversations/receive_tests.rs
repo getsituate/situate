@@ -1602,6 +1602,44 @@ fn archive_preserved_copy(append: bool) {
 }
 
 #[test]
+fn a_deleted_alias_recognizes_the_archived_version_before_a_local_restore() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+    let local = a.storage();
+    let remote = b.storage();
+    let writer = c.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    writer.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        store.set_conversation_archived("retained", true).unwrap();
+        step(&capture(store), &base, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    let installed = capture(&local);
+    let id = installed.identities.wire("retained");
+    assert_eq!(
+        installed.installed_copy(id).unwrap(),
+        installed.verified.chat_digest(id)
+    );
+    local.set_conversation_archived("retained", false).unwrap();
+    local.delete_conversation("retained").unwrap();
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    let change = step(&capture(&local), &deleted, &published).unwrap();
+    assert!(change.copy_details().is_none());
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(capture(&local).digest(), deleted.digest());
+}
+
+#[test]
 fn deletion_of_an_aliased_copy_preserves_unseen_messages_under_a_new_id() {
     let a = Fixture::new();
     let b = Fixture::new();

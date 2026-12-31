@@ -154,13 +154,13 @@ impl WorkspaceHistory {
         &'a self,
         targets: &'a [[u8; 20]],
         through: Option<[u8; 20]>,
-    ) -> impl Iterator<Item = Oid> + Clone + 'a {
+    ) -> impl Iterator<Item = ([u8; 20], Oid)> + Clone + 'a {
         targets
             .iter()
             .rev()
             .skip_while(move |id| through.is_some_and(|last| last != **id))
             .skip(1)
-            .filter_map(|id| self.published(*id).map(|p| p.chats))
+            .filter_map(|id| self.published(*id).map(|p| (*id, p.chats)))
     }
 
     #[cfg(any(target_vendor = "apple", windows))]

@@ -281,8 +281,14 @@ impl ChatSnapshot {
         parent: &Path,
         limit: u64,
     ) -> io::Result<Option<ChatStep>> {
+        let mut publications = publications.peekable();
+        let mut anchor = publications.peek().copied();
         let Some((base, _)) = incoming
-            .previous_chats(publications, batch.base, limit)
+            .previous_chats(
+                publications.inspect(|id| anchor = Some(*id)),
+                batch.base,
+                limit,
+            )
             .map_err(io::Error::other)?
         else {
             return Ok(None);
@@ -300,12 +306,16 @@ impl ChatSnapshot {
         } else {
             incoming.chat_tree()
         };
-        self.plan_batch(
+        // An unchanged chat tree can appear in several signed publications.
+        // Bound skipped deletions by the integrated publication, not its tree.
+        let history = incoming.published_chat_trees(batch.publications, batch.partial.map(|p| p.0));
+        let skipped = history
+            .clone()
+            .position(|(id, tree)| Some(id) == anchor && tree == base)
+            .unwrap_or(0);
+        self.plan_history(
             incoming.files().path(),
-            (
-                base,
-                incoming.published_chat_trees(batch.publications, batch.partial.map(|p| p.0)),
-            ),
+            (base, history.map(|(_, tree)| tree), skipped),
             target,
             parent,
             limit,
@@ -345,10 +355,34 @@ impl ChatSnapshot {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn plan_batch(
         &self,
         source: &Path,
         (base, publications): (Oid, impl Iterator<Item = Oid> + Clone),
+        target: (Oid, &stream::git_tree::VerifiedChats),
+        parent: &Path,
+        limit: u64,
+        completed: &[u8],
+    ) -> io::Result<Option<ChatStep>> {
+        let skipped = publications
+            .clone()
+            .position(|tree| tree == base)
+            .unwrap_or(0);
+        self.plan_history(
+            source,
+            (base, publications, skipped),
+            target,
+            parent,
+            limit,
+            completed,
+        )
+    }
+
+    fn plan_history(
+        &self,
+        source: &Path,
+        (base, publications, skipped): (Oid, impl Iterator<Item = Oid> + Clone, usize),
         target: (Oid, &stream::git_tree::VerifiedChats),
         parent: &Path,
         limit: u64,
@@ -374,17 +408,18 @@ impl ChatSnapshot {
                 }),
             }));
         }
-        let mut pending = match next_chat(&repo, base, self, target, completed, publications)? {
-            Some(Selection::Apply(change)) => change,
-            Some(Selection::Confirm) => return self.confirm_step(limit),
-            Some(Selection::AlignCopy { wire, copy }) => {
-                let mut step = deletion::keep_local(self, &wire, copy, parent, limit)?;
-                step.copy = None;
-                step.complete = step.after == target.1.fingerprint(target.0, limit)?.1;
-                return Ok(Some(step));
-            }
-            None => return Ok(None),
-        };
+        let mut pending =
+            match next_chat(&repo, base, self, target, completed, publications, skipped)? {
+                Some(Selection::Apply(change)) => change,
+                Some(Selection::Confirm) => return self.confirm_step(limit),
+                Some(Selection::AlignCopy { wire, copy }) => {
+                    let mut step = deletion::keep_local(self, &wire, copy, parent, limit)?;
+                    step.copy = None;
+                    step.complete = step.after == target.1.fingerprint(target.0, limit)?.1;
+                    return Ok(Some(step));
+                }
+                None => return Ok(None),
+            };
         let complete = pending.complete;
         let diverged = pending.diverged;
         if diverged && pending.next.is_none() {
@@ -631,6 +666,7 @@ fn next_chat(
     (target, verified): (Oid, &stream::git_tree::VerifiedChats),
     completed: &[u8],
     publications: impl Iterator<Item = Oid> + Clone,
+    skipped_count: usize,
 ) -> io::Result<Option<Selection>> {
     let local = snapshot.tree;
     let before = repo.find_tree(base).map_err(io::Error::other)?;
@@ -645,11 +681,6 @@ fn next_chat(
     let left = chats(&here).map_err(io::Error::other)?;
     let right = chats(&incoming).map_err(io::Error::other)?;
     let prior = chats(&before).map_err(io::Error::other)?;
-    if prior.is_none() && right.is_none() {
-        return Ok((left.is_some()
-            && empty_transition(repo, base, target).map_err(io::Error::other)?)
-        .then_some(Selection::Confirm));
-    }
     if prior.is_some() && entry(&before, "initialized.json") != entry(&incoming, "initialized.json")
     {
         return Ok(None);
@@ -720,7 +751,7 @@ fn next_chat(
     }
     let skipped = deletion::skipped_deletions(
         repo,
-        base,
+        skipped_count,
         prior.as_ref(),
         (snapshot, left.as_ref()),
         right.as_ref(),
@@ -737,17 +768,22 @@ fn next_chat(
     let mut paired = Vec::new();
     let mut origins = std::collections::BTreeSet::new();
     let mut copies = std::collections::BTreeMap::new();
-    let diff = repo
-        .diff_tree_to_tree(prior.as_ref(), right.as_ref(), None)
-        .map_err(io::Error::other)?;
-    for delta in diff.deltas() {
-        let Some(path) = delta.new_file().path().and_then(Path::to_str) else {
-            return Ok(None);
-        };
-        let Some((id, _)) = path.split_once('/') else {
-            return Ok(None);
-        };
-        changed.insert(id.to_owned());
+    if prior.is_none() && right.is_none() {
+        confirm =
+            left.is_some() && empty_transition(repo, base, target).map_err(io::Error::other)?;
+    } else {
+        let diff = repo
+            .diff_tree_to_tree(prior.as_ref(), right.as_ref(), None)
+            .map_err(io::Error::other)?;
+        for delta in diff.deltas() {
+            let Some(path) = delta.new_file().path().and_then(Path::to_str) else {
+                return Ok(None);
+            };
+            let Some((id, _)) = path.split_once('/') else {
+                return Ok(None);
+            };
+            changed.insert(id.to_owned());
+        }
     }
     for id in &changed {
         let id = id.as_str();

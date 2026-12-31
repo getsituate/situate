@@ -354,7 +354,8 @@ impl Storage {
             return Ok(());
         }
         self.record_copy_base(id, || {
-            portable::stream::copy_digest(source, id, &Default::default())
+            let ids = portable::identities::for_directory(source).map_err(|_| INVALID)?;
+            portable::stream::copy_digest(source, ids.physical(id), &ids)
                 .map_err(|_| INVALID.into())
         })
     }

@@ -1259,6 +1259,110 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_skipped_copy_deletion_reaches_an_unchanged_conversation_baseline() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let root = source.root.path().canonicalize().unwrap();
+    let local = Storage::open(&root, "reader").unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(&root, source.data.path()).unwrap();
+    local.create_conversation("notes", "Notes").unwrap();
+    let peer = source.copy_with_edits(|_| {});
+    let remote = Storage::open(&peer.root.path().canonicalize().unwrap(), "writer").unwrap();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    remote.delete_conversation("planning").unwrap();
+    remote.delete_conversation("notes").unwrap();
+    let (removed, units) = chain.capture(&s, &peer, 20);
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (_, pin) = link_creator(&s, &source, s.prefix.as_ref().unwrap(), &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_| panic!("a receive must not publish"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+
+    local.set_conversation_archived("planning", true).unwrap();
+    local.set_conversation_archived("notes", true).unwrap();
+    for index in 0..3 {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&removed)).await;
+            retained(&mut tls, s.scope, &units, true).await;
+        });
+        if index < 2 {
+            assert!(matches!(
+                result.unwrap(),
+                Exchange::ConversationForked { .. }
+            ));
+        } else {
+            assert!(matches!(result.unwrap(), Exchange::Integrated));
+        }
+    }
+    let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
+    assert_eq!(baseline.head.revision, [20; 32]);
+    let publisher = source.copy_with_edits(|_| {});
+    let (copy, copy_units) = chain.capture(&s, &publisher, 30);
+    let published =
+        Storage::open(&publisher.root.path().canonicalize().unwrap(), "writer").unwrap();
+    published.delete_conversation("planning").unwrap();
+    published.delete_conversation("notes").unwrap();
+    let (deleted, deleted_units) = chain.capture(&s, &publisher, 40);
+    let later = publisher.copy_with_edits(|store| {
+        store
+            .create_text("Notes.md", "An unrelated change")
+            .unwrap();
+    });
+    let (head, latest) = chain.capture(&s, &later, 50);
+    for remaining in [1, 0] {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&removed, &copy, &deleted, &head]).await;
+            let mut missing = Vec::new();
+            if remaining == 1 {
+                missing.extend_from_slice(&copy_units[..copy_units.len() - 1]);
+                missing.extend_from_slice(&deleted_units[..deleted_units.len() - 1]);
+            }
+            missing.extend(latest.clone());
+            retained(&mut tls, s.scope, &missing, true).await;
+        });
+        let outcome = result.unwrap();
+        assert_eq!(
+            local.list_conversations_for_navigation().unwrap().len(),
+            remaining
+        );
+        assert!(matches!(outcome, Exchange::ConversationIntegrated));
+    }
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn an_authenticated_later_publication_continues_a_partial_receive() {
     partial_receive(Interruption::AfterChats).await;
 }

@@ -119,7 +119,7 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
 // endpoints. Only publications after the signed base prove such a deletion.
 pub(super) fn skipped_deletions(
     repo: &Repository,
-    base: Oid,
+    count: usize,
     prior: Option<&git2::Tree<'_>>,
     (snapshot, local): (&ChatSnapshot, Option<&git2::Tree<'_>>),
     target: Option<&git2::Tree<'_>>,
@@ -143,12 +143,9 @@ pub(super) fn skipped_deletions(
         return Ok(skipped);
     }
     let mut compared = std::collections::BTreeSet::new();
-    for (index, root) in publications.clone().enumerate() {
-        if root == base {
-            return Ok(skipped);
-        }
+    for (index, root) in publications.clone().take(count).enumerate() {
         if candidates.is_empty() {
-            continue;
+            break;
         }
         let root = repo.find_tree(root).map_err(io::Error::other)?;
         if let Some(chats) = root.get_name("chats") {
@@ -203,7 +200,7 @@ pub(super) fn skipped_deletions(
             }
         }
     }
-    Ok(Default::default())
+    Ok(skipped)
 }
 
 // An intervening publication can remove the original before either receiver
@@ -688,7 +685,11 @@ pub(super) fn install(
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let source = open_records(stage, "portable-validation")?;
-        let aliases = records(&source.dir.open_dir_nofollow("conversations")?)?;
+        let staged = source.dir.open_dir_nofollow("conversations")?;
+        storage
+            .record_installed_copy(&staged, copy)
+            .map_err(io::Error::other)?;
+        let aliases = records(&staged)?;
         write_alias(&aliases.open_dir_nofollow(copy)?, physical, wire)?;
         let destination = records(&root)?;
         let _write = storage

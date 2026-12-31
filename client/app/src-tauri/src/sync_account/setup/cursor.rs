@@ -76,11 +76,12 @@ impl Cursor {
         log: &'a situate_sync_protocol::VerifiedLog,
         matches: impl Fn(OwnerStates) -> bool,
     ) -> impl Iterator<Item = [u8; 20]> + 'a {
+        // A partial target can repeat the integrated digest. The earlier
+        // checkpoint still bounds the publications left to reconcile.
         let known = self
-            .receiving
-            .map(|p| p.target)
+            .integrated
             .into_iter()
-            .chain(self.integrated)
+            .chain(self.receiving.map(|p| p.target))
             .find(|i| matches(i.domains))
             .and_then(|i| log.git_target_for(&i.head.revision));
         // A later publication can supersede the partial target while an owner
