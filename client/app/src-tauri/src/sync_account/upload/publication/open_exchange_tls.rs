@@ -1329,7 +1329,16 @@ async fn upgrading_an_ambiguous_receive_keeps_the_deletion_and_unresolved_intent
     partial_receive(Interruption::LegacyDeleteUpdate).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_deleting_an_interrupted_addition_does_not_restore_it() {
+    for edit_file in [true, false] {
+        partial_receive(Interruption::LegacyDeleteAddition { edit_file }).await;
+    }
+}
+
 enum Interruption {
+    LegacyDeleteAddition { edit_file: bool },
     LegacyDeleteUpdate,
     RetainedDraft,
     SingleRemoval,
@@ -1348,8 +1357,12 @@ async fn partial_receive(interruption: Interruption) {
     let title_fork = matches!(interruption, Interruption::DeleteTitleFork);
     let draft = matches!(interruption, Interruption::RetainedDraft);
     let single = draft || matches!(interruption, Interruption::SingleRemoval);
-    let legacy = matches!(interruption, Interruption::LegacyDeleteUpdate);
-    let delete_update = legacy || matches!(interruption, Interruption::DeleteUpdate);
+    let legacy_addition = matches!(interruption, Interruption::LegacyDeleteAddition { .. });
+    let legacy = legacy_addition || matches!(interruption, Interruption::LegacyDeleteUpdate);
+    let delete_update = matches!(
+        interruption,
+        Interruption::LegacyDeleteUpdate | Interruption::DeleteUpdate
+    );
     let removal = single || matches!(interruption, Interruption::RemoveChat);
     let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
     let before_commit = rename_copy || matches!(interruption, Interruption::BeforeCommit);
@@ -1445,7 +1458,7 @@ async fn partial_receive(interruption: Interruption) {
             .update_conversation_metadata(&chat, chat.revision)
             .unwrap();
     }
-    if interrupt_chats {
+    if interrupt_chats || legacy_addition {
         Storage::open(&peer_root, "writer")
             .unwrap()
             .create_conversation("ephemeral", "Short lived")
@@ -1585,7 +1598,7 @@ async fn partial_receive(interruption: Interruption) {
         tls.stop().await;
         return;
     }
-    if removal || title_fork || delete_update {
+    if removal || title_fork || delete_update || legacy_addition {
         use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
         let local = Storage::open(&root, "reader").unwrap();
         let _runtime = situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
@@ -1605,7 +1618,17 @@ async fn partial_receive(interruption: Interruption) {
             retained(&mut tls, s.scope, &middle_units, true).await;
         });
         assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
-        if delete_update {
+        if let Interruption::LegacyDeleteAddition { edit_file } = interruption {
+            assert!(local.read_conversation("ephemeral").unwrap().is_some());
+            crate::sync_account::setup::exchange::save_legacy_chat_intent(data, pin.scope);
+            local.delete_conversation("ephemeral").unwrap();
+            if edit_file {
+                let (_, files) = source.authorization.file_context();
+                crate::files::test_editor_store(&files, |store| {
+                    store.create_text("Offline.md", "Offline change").unwrap();
+                });
+            }
+        } else if delete_update {
             assert_eq!(
                 local
                     .read_conversation_metadata("planning")
@@ -1630,7 +1653,7 @@ async fn partial_receive(interruption: Interruption) {
         } else {
             assert!(local.read_conversation("retired").unwrap().is_none());
         }
-        if !delete_update {
+        if !delete_update && !legacy_addition {
             append(&root, "offline", None);
         }
         let (result, ()) = tokio::join!(run(), async {
@@ -1639,10 +1662,18 @@ async fn partial_receive(interruption: Interruption) {
             retained(&mut tls, s.scope, &middle_units, true).await;
         });
         if legacy {
+            let missing = if legacy_addition {
+                "ephemeral"
+            } else {
+                "planning"
+            };
+            assert!(local.read_conversation(missing).unwrap().is_none());
             assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
             assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
-            assert_eq!(local.list_conversations_for_navigation().unwrap().len(), 1);
-            assert!(local.read_conversation("planning").unwrap().is_none());
+            assert_eq!(
+                local.list_conversations_for_navigation().unwrap().len(),
+                if legacy_addition { 2 } else { 1 }
+            );
             tls.stop().await;
             return;
         }

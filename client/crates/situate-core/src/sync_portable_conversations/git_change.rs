@@ -43,6 +43,26 @@ fn chat_id_receipt(id: &str) -> [u8; 32] {
         .expect("SHA-256")
 }
 
+fn replacement_receipt(stage: &StagedConversations, id: &str) -> io::Result<[u8; 32]> {
+    use cap_fs_ext::DirExt;
+    let source = open_records(stage, "portable-validation")?;
+    let root = source
+        .conversations_directory(false)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid_bundle)?;
+    let replacement = root.open_dir_nofollow(id)?;
+    crate::conversation_history::device::update_receipt(&replacement).map_err(io::Error::other)
+}
+
+impl continuation::ConversationChange<'_> {
+    pub fn receipt(&self) -> io::Result<[u8; 32]> {
+        match self {
+            Self::Addition(plan) => Ok(chat_id_receipt(&plan.addition.id)),
+            Self::Continuation(plan) => replacement_receipt(plan.stage, &plan.changes.id),
+        }
+    }
+}
+
 impl ChatChange {
     pub fn receipt(&self) -> io::Result<Option<[u8; 32]>> {
         match &self.change {
@@ -51,18 +71,7 @@ impl ChatChange {
                 retain: Some((_, id)),
                 ..
             } => Ok(Some(chat_id_receipt(id))),
-            Change::Update(stage, changes) => {
-                let source = open_records(stage, "portable-validation")?;
-                let root = source
-                    .conversations_directory(false)
-                    .map_err(io::Error::other)?
-                    .ok_or_else(invalid_bundle)?;
-                use cap_fs_ext::DirExt;
-                let replacement = root.open_dir_nofollow(&changes.id)?;
-                crate::conversation_history::device::update_receipt(&replacement)
-                    .map(Some)
-                    .map_err(io::Error::other)
-            }
+            Change::Update(stage, changes) => replacement_receipt(stage, &changes.id).map(Some),
             _ => Ok(None),
         }
     }

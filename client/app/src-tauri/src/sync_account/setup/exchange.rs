@@ -624,7 +624,7 @@ async fn exchange_bound(
         && (state.discard_unapplied_resolution(local)
             || (receive_target_known(intent.predecessor)
                 && !intent.received_postimage_matches(local)
-                && state.retry_chat(intent, local)))
+                && state.retry_chat(intent)))
     {
         cursor.save(state.clone())?;
     }
@@ -739,7 +739,6 @@ async fn exchange_bound(
             let mut intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
-            intent.kind = ResolutionKind::ConversationStep;
             intent.chat_receipt = plan.receipt()?;
             apply::install_portable(
                 &session,
@@ -947,13 +946,15 @@ async fn exchange_bound(
             }
             for intent in receive_steps(base, local, incoming, combined) {
                 let result = match intent.kind {
-                    ResolutionKind::ConversationAddition => {
+                    ResolutionKind::ConversationStep => {
                         let (before, remote, left, right) = streams()?;
                         let Some(plan) =
                             remote.plan_live_change(&before, left, right, MAX_STAGED_BYTES)?
                         else {
                             continue;
                         };
+                        let mut intent = intent;
+                        intent.chat_receipt = Some(plan.receipt()?);
                         apply::install_portable(
                             &session,
                             binding,
@@ -1074,7 +1075,7 @@ async fn exchange_bound(
                     }
                     ResolutionKind::Files
                     | ResolutionKind::PluginChoice
-                    | ResolutionKind::ConversationStep
+                    | ResolutionKind::ConversationAddition
                     | ResolutionKind::ConversationFork(_) => unreachable!(),
                 };
                 return Ok(result);

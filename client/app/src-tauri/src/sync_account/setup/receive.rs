@@ -45,7 +45,7 @@ pub(super) fn receive_steps(
     [
         step!(
             conversations,
-            ConversationAddition,
+            ConversationStep,
             local.conversations == base.conversations
         ),
         step!(header, Settings, local.header == base.header),

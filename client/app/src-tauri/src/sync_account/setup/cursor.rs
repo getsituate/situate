@@ -131,10 +131,13 @@ impl Cursor {
     }
 
     pub(super) fn discard_unapplied_resolution(&mut self, local: OwnerStates) -> bool {
-        if self
-            .resolution
-            .is_some_and(|resolution| resolution.before == local && resolution.after != local)
-        {
+        // For a legacy addition even an exact preimage can be the result
+        // of deleting the chat after it was installed but before commit.
+        if self.resolution.is_some_and(|resolution| {
+            resolution.kind != ResolutionKind::ConversationAddition
+                && resolution.before == local
+                && resolution.after != local
+        }) {
             self.resolution = None;
             true
         } else {
@@ -142,20 +145,10 @@ impl Cursor {
         }
     }
 
-    pub(super) fn retry_chat(&mut self, intent: LocalResolution, local: OwnerStates) -> bool {
-        // Older clients left no installation evidence. A missing chat may have
-        // been deleted after a successful install, not before a failed one.
-        if intent.kind == ResolutionKind::ConversationAddition
-            && intent.chat_receipt.is_none()
-            && local.conversations != intent.before.conversations
-        {
-            return false;
-        }
+    pub(super) fn retry_chat(&mut self, intent: LocalResolution) -> bool {
         if !matches!(
             intent.kind,
-            ResolutionKind::ConversationAddition
-                | ResolutionKind::ConversationStep
-                | ResolutionKind::ConversationFork(_)
+            ResolutionKind::ConversationStep | ResolutionKind::ConversationFork(_)
         ) {
             return false;
         }
