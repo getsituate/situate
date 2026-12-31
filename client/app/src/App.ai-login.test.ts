@@ -56,6 +56,13 @@ const Setup = defineComponent({
 function mountSetup() {
   return mount(App, { global: { stubs: { AiSetup: Setup } } });
 }
+async function mountReadySetup() {
+  const wrapper = mountSetup();
+  await vi.waitFor(() =>
+    expect(wrapper.findComponent(Setup).exists()).toBe(true),
+  );
+  return wrapper;
+}
 enableAutoUnmount(afterEach);
 afterEach(() => {
   retainWorkspaceUi([]);
@@ -158,8 +165,7 @@ function runningProcesses() {
 }
 
 test("window requests use the local target and ignore close requests for another workspace", async () => {
-  const wrapper = mountSetup();
-  await flushPromises();
+  const wrapper = await mountReadySetup();
   for (const event of [
     "ai-close-requested",
     "ai-login-close-requested",
@@ -203,8 +209,7 @@ test("window requests use the local target and ignore close requests for another
 });
 
 test("shows native window closure before any file preparation and through its handoff", async () => {
-  const wrapper = mountSetup();
-  await flushPromises();
+  const wrapper = await mountReadySetup();
   const progress = (payload: string) =>
     events.get("workspace-window-close-progress")?.({ payload });
   const status = wrapper.get(".workspace-progress");
@@ -239,8 +244,7 @@ test("shows native window closure before any file preparation and through its ha
   );
 
   commit.resolve(false);
-  await flushPromises();
-  expect(status.text()).toBe("");
+  await vi.waitFor(() => expect(status.text()).toBe(""));
 });
 
 test("a native plugin development start refreshes the current conversation list", async () => {
@@ -249,8 +253,7 @@ test("a native plugin development start refreshes the current conversation list"
   vi.mocked(invoke).mockImplementation(async (command, args) =>
     command === "ai_conversations" ? list(args) : implementation(command, args),
   );
-  mountSetup();
-  await flushPromises();
+  await mountReadySetup();
   const inventory = workspaceConversations("garden");
   await inventory.refresh();
   expect(inventory.state.conversations).toEqual([]);
@@ -286,8 +289,7 @@ test("only the current workspace and latest activity snapshot update the navigat
       ? activity(args)
       : implementation(command, args),
   );
-  mountSetup();
-  await flushPromises();
+  await mountReadySetup();
   const changed = events.get("ai-conversation-activity-changed")!;
   const inventory = workspaceConversations("garden");
   changed({ payload: "reading" });
