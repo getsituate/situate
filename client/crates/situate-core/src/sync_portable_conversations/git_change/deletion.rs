@@ -83,9 +83,7 @@ pub(super) fn published_title_fork(
         .ok_or_else(invalid_bundle)?
         .id();
     let metadata = repo.find_blob(blob).map_err(io::Error::other)?;
-    let development = metadata::read(repo, current)?.development.is_some();
-    let copy =
-        crate::conversation_history::portable::fork::title_fork_id(metadata.content(), development);
+    let copy = crate::conversation_history::portable::fork::title_fork_id(metadata.content());
     let Some(published) = target.get_name(&copy) else {
         return Ok(None);
     };

@@ -645,6 +645,74 @@ async fn development_mode_applies_to_the_next_request_and_survives_reopen() {
     );
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
+async fn a_rename_and_development_action_preserve_both_durable_branches() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    let local = plugin_development_fixture();
+    let remote = plugin_development_fixture();
+    let left = Owner::open(local.clone()).await.unwrap();
+    let right = Owner::open(remote.clone()).await.unwrap();
+    left.apply(
+        "rename".into(),
+        json!({"version":1,"type":"renameTitle","expected":"Chat","title":"My title"}),
+    )
+    .await
+    .unwrap();
+    right
+        .apply(
+            "mode".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":true}),
+        )
+        .await
+        .unwrap();
+    drop((left, right));
+    let scratch = tempfile::tempdir().unwrap();
+    const LIMIT: u64 = 64 << 10;
+    let stage = |host: &Fixture| {
+        let mut bytes = vec![];
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let (here, before) = stage(&local);
+    let (there, after) = stage(&remote);
+    let fork = there
+        .plan_fork(here, before, after, LIMIT)
+        .unwrap()
+        .expect("retain both actions");
+    let copy = fork.copy_details().0.to_owned();
+    fork.install(&local.storage).unwrap();
+    assert_eq!(
+        local
+            .storage
+            .read_conversation_metadata(&local.conversation)
+            .unwrap()
+            .unwrap()
+            .title,
+        "My title"
+    );
+    assert!(
+        local
+            .storage
+            .read_conversation_metadata(&copy)
+            .unwrap()
+            .unwrap()
+            .active_development()
+            .is_some()
+    );
+    assert_eq!(local.models.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn manual_development_mode_preserves_the_draft_and_resumes_automatically_after_reopen() {
     let host = plugin_development_fixture();

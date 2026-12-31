@@ -1116,6 +1116,76 @@ fn a_newer_revision_cannot_silently_replace_a_concurrent_title() {
 }
 
 #[test]
+fn an_ordinary_title_fork_can_enter_development_on_another_device() {
+    enter_development_after_split(false);
+}
+
+#[test]
+fn an_existing_hexadecimal_fork_can_receive_a_development_transition() {
+    enter_development_after_split(true);
+}
+
+fn enter_development_after_split(transcript: bool) {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store.create_conversation(DEVELOPMENT, "Original").unwrap();
+        if transcript {
+            append_messages(store, ["shared".into()]);
+        }
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    if transcript {
+        append_messages(&local, ["local".into()]);
+        append_messages(&remote, ["remote".into()]);
+    } else {
+        rename(&local, DEVELOPMENT, "First");
+        rename(&remote, DEVELOPMENT, "Second");
+    }
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let fork = step(&capture(&local), &base, &published).unwrap();
+    let id = fork.copy_details().unwrap().0.to_owned();
+    fork.install(&local, &ChatTrees::default()).unwrap();
+    let split = capture(&local);
+    direct(&published, &split)
+        .unwrap()
+        .install(&remote, &peer)
+        .unwrap();
+    let mut chat = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    chat.set_active_development(Some(crate::conversation_store::Development {
+        version: Some(2),
+        plugin_id: String::new(),
+        origin_conversation_id: None,
+    }));
+    local
+        .update_conversation_metadata(&chat, chat.revision)
+        .unwrap();
+    direct(&capture(&remote), &capture(&local))
+        .expect("receive mode on retained fork")
+        .install(&remote, &peer)
+        .unwrap();
+    assert!(
+        remote
+            .read_conversation_metadata(&id)
+            .unwrap()
+            .unwrap()
+            .active_development()
+            .is_some()
+    );
+    if transcript {
+        assert_eq!(id.len(), 64);
+    } else {
+        assert!(crate::conversation_store::Development::supports_conversation_id(&id));
+    }
+}
+
+#[test]
 fn independent_title_and_mode_changes_merge_without_a_message() {
     let a = Fixture::new();
     let b = Fixture::new();

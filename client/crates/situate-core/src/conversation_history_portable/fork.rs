@@ -24,11 +24,11 @@ fn fork_id(digest: ring::digest::Digest, development: bool) -> String {
     }
 }
 
-pub(crate) fn title_fork_id(metadata: &[u8], development: bool) -> String {
+pub(crate) fn title_fork_id(metadata: &[u8]) -> String {
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     hash.update(b"situate-conversation-title-v1\0");
     hash.update(metadata);
-    fork_id(hash.finish(), development)
+    fork_id(hash.finish(), true)
 }
 
 /// Adds one branch to a private, canonical copy of the local export. Neither
@@ -74,8 +74,10 @@ pub(crate) fn stage_fork(
         }
         let incoming: ConversationMetadata =
             serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-        if metadata.development != incoming.development
-            || metadata.active_development() != incoming.active_development()
+        // Each branch retains its own mode. Different plugin or origin
+        // associations are not interchangeable, even with matching history.
+        if !super::addition::compatible_mode(&metadata, &incoming, true)
+            && !super::addition::compatible_mode(&incoming, &metadata, true)
         {
             return Ok(None);
         }
@@ -86,7 +88,7 @@ pub(crate) fn stage_fork(
             } else {
                 super::addition::matches_prefix(&mut next, &mut old)?
             } {
-            title_fork_id(old.metadata.as_bytes(), metadata.development.is_some())
+            title_fork_id(old.metadata.as_bytes())
         } else {
             let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
             else {
@@ -97,7 +99,10 @@ pub(crate) fn stage_fork(
             hash.update(id.as_bytes());
             hash.update(b"\0");
             hash.update(child.as_bytes());
-            fork_id(hash.finish(), metadata.development.is_some())
+            fork_id(
+                hash.finish(),
+                metadata.development.is_some() || incoming.development.is_some(),
+            )
         };
         if ids.binary_search(&fork_id).is_ok() {
             return Ok(None);
@@ -175,22 +180,35 @@ fn divergent_child(
             _ => return Ok(None),
         }
     };
-    if common.is_empty() {
-        return Ok(None);
-    }
-    let parent = parse_entry(&common)?.id;
+    let parent = if common.is_empty() {
+        // A newly created chat may have no messages when the first two
+        // independent actions rename it or change its development mode.
+        let metadata_action = |entry: &HistoryEntry| {
+            entry.kind == "action"
+                && matches!(
+                    entry.data["action"]["type"].as_str(),
+                    Some("renameTitle" | "setDevelopmentMode")
+                )
+        };
+        if !metadata_action(&first_left) || !metadata_action(&first_right) {
+            return Ok(None);
+        }
+        None
+    } else {
+        Some(parse_entry(&common)?.id)
+    };
     let child = first_left.id.clone();
     let mut seen = std::collections::HashSet::new();
     if linear_tail(
         first_left,
         left,
-        &parent,
+        parent.as_deref(),
         old.selected_entry_id.as_deref(),
         |id| seen.insert(id.to_owned()),
     )? && linear_tail(
         first_right,
         right,
-        &parent,
+        parent.as_deref(),
         incoming.selected_entry_id.as_deref(),
         |id| !seen.contains(id),
     )? {
@@ -203,18 +221,18 @@ fn divergent_child(
 fn linear_tail(
     mut entry: HistoryEntry,
     mut lines: stream::Lines<impl Read>,
-    parent: &str,
+    parent: Option<&str>,
     tip: Option<&str>,
     mut accept: impl FnMut(&str) -> bool,
 ) -> io::Result<bool> {
-    let mut previous = parent.to_owned();
+    let mut previous = parent.map(str::to_owned);
     loop {
-        if entry.parent_id.as_deref() != Some(&previous) || !accept(&entry.id) {
+        if entry.parent_id != previous || !accept(&entry.id) {
             return Ok(false);
         }
-        previous = entry.id;
+        previous = Some(entry.id);
         let Some(line) = lines.next()? else {
-            return Ok(Some(previous.as_str()) == tip);
+            return Ok(previous.as_deref() == tip);
         };
         entry = serde_json::from_slice(line).map_err(|_| invalid())?;
     }

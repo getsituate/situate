@@ -125,12 +125,15 @@ impl ConversationMetadata {
     }
 
     pub(crate) fn can_enter_development(&self) -> bool {
-        Development::supports_conversation_id(&self.id)
-            && self.development.as_ref().is_some_and(|development| {
-                development.version == Some(2)
-                    && development.plugin_id.is_empty()
-                    && development.origin_conversation_id.is_none()
-            })
+        Development::supports_conversation_id(&self.id) && self.new_development_mode()
+    }
+
+    pub(crate) fn new_development_mode(&self) -> bool {
+        self.development.as_ref().is_some_and(|development| {
+            development.version == Some(2)
+                && development.plugin_id.is_empty()
+                && development.origin_conversation_id.is_none()
+        })
     }
 
     pub fn set_active_development(&mut self, active: Option<Development>) {
