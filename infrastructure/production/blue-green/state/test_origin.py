@@ -142,6 +142,12 @@ class OriginTests(unittest.TestCase):
         stack = self.isolated_stack('compose.yaml', {
             '/srv/situate-state/website': site, '/opt/situate': dist, '/srv/situate-state/tls/qualification': certs,
             './Caddyfile': HERE / 'Caddyfile', '18080:': ':', '24443:': ':'})
+        # The runner owns OpenSSL's 0600 key. Caddy runs as root without
+        # DAC_OVERRIDE, so the bind mount must match production ownership.
+        image = origin.run(*stack, 'config', '--images', 'website')
+        origin.run('docker', 'run', '--rm', '--pull=never', '--network=none',
+                   '--cap-drop=ALL', '--cap-add=CHOWN', '-v', f'{certs}:/certs',
+                   '--entrypoint', 'chown', image, '0:0', '/certs/key.pem')
         with patch.object(origin, 'COMPOSE', stack):
             origin.install('prepare', RULES, PRIVATE)
             origin.run(*stack, 'up', '--wait', '--wait-timeout', '20')
@@ -186,7 +192,6 @@ class OriginTests(unittest.TestCase):
             self.assertTrue(old.exists())
             active = origin.active_config()
             # Switch directory links from the Linux side of Docker Desktop's file share.
-            image = origin.run(*stack, 'config', '--images', 'website')
             origin.run('docker', 'run', '--rm', '--pull=never', '--network=none',
                        '-v', f'{site}:/site', '-v', f'{dist}:/dist', '--entrypoint', 'sh', image, '-ec',
                        'ln -s second /site/next; mv -Tf /site/next /site/current; '
