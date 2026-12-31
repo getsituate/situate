@@ -906,7 +906,7 @@ impl PendingChat {
                 images.remove(name)?;
             }
         }
-        let source = if self.relink && !verified.contains(original) {
+        let source = if self.intermediate || (self.relink && !verified.contains(original)) {
             &local.verified
         } else {
             verified

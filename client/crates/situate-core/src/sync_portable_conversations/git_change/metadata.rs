@@ -40,6 +40,18 @@ pub(super) fn merge_title(
     };
     let local_history = history(local)?;
     let remote_history = history(remote)?;
+    if local_history == remote_history {
+        let mut same = here.clone();
+        same.revision = there.revision;
+        if same == there {
+            let source = if here.revision > there.revision {
+                local
+            } else {
+                remote
+            };
+            return with_archive(repo, source, archived, None).map(Some);
+        }
+    }
     let base_history = history(base)?;
     let (rename, other, transcript) = if local_history == remote_history
         && remote_history != base_history
@@ -76,6 +88,21 @@ pub(super) fn merge_title(
             .checked_add(1)
             .ok_or_else(invalid_bundle)?;
     }
+    with_archive(
+        repo,
+        transcript,
+        archived,
+        (merged != *other).then_some(merged),
+    )
+    .map(Some)
+}
+
+fn with_archive(
+    repo: &Repository,
+    transcript: Oid,
+    archived: Oid,
+    metadata: Option<ConversationMetadata>,
+) -> io::Result<Oid> {
     let source = repo.find_tree(transcript).map_err(io::Error::other)?;
     let archive = repo.find_tree(archived).map_err(io::Error::other)?;
     let mut next = repo.treebuilder(Some(&source)).map_err(io::Error::other)?;
@@ -85,12 +112,12 @@ pub(super) fn merge_title(
     } else if source.get_name("archive.json").is_some() {
         next.remove("archive.json").map_err(io::Error::other)?;
     }
-    if merged != *other {
+    if let Some(merged) = metadata {
         let blob = repo
             .blob(&serde_json::to_vec(&merged)?)
             .map_err(io::Error::other)?;
         next.insert("metadata.json", blob, 0o100644)
             .map_err(io::Error::other)?;
     }
-    next.write().map(Some).map_err(io::Error::other)
+    next.write().map_err(io::Error::other)
 }

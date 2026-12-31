@@ -37,6 +37,41 @@ fn rename(store: &Storage, id: &str, title: &str) {
 }
 
 #[test]
+fn equivalent_renames_keep_the_higher_revision_and_independent_archive_change() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    rename(&local, "notes", "Final");
+    local.set_conversation_archived("notes", true).unwrap();
+    rename(&remote, "notes", "Draft");
+    rename(&remote, "notes", "Final");
+    let revision = remote
+        .read_conversation_metadata("notes")
+        .unwrap()
+        .unwrap()
+        .revision;
+    let here = capture(&local);
+    let there = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&here.open().unwrap()).unwrap();
+    for (store, left, right) in [(&local, &here, &there), (&remote, &there, &here)] {
+        let plan = step(left, &base, right).unwrap();
+        assert!(plan.complete && plan.copy_details().is_none());
+        plan.install(store, &ChatTrees::default()).unwrap();
+        let chat = store.read_conversation_metadata("notes").unwrap().unwrap();
+        assert_eq!(chat.revision, revision);
+        assert_eq!(chat.title, "Final");
+        assert!(store.conversation_archived_unlocked("notes").unwrap());
+    }
+    assert_eq!(capture(&local).digest(), capture(&remote).digest());
+}
+
+#[test]
 fn an_identical_rename_can_be_acknowledged_after_a_local_continuation() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -939,9 +974,27 @@ fn receive_relinked_origin(diverge: bool) {
         .unwrap()
         .install(&remote, &peer)
         .unwrap();
-    if diverge {
-        append_messages(&remote, ["remote".into()]);
-    }
+    let image = diverge.then(|| {
+        let chat = remote
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        let image = remote
+            .put_attachment("image/gif", "design.gif", IMAGE)
+            .unwrap();
+        let message = crate::conversation_history::HistoryEntry::new(
+            "remote",
+            chat.selected_entry_id,
+            "message",
+            json!({"message":{"role":"user","timestamp":1,"content":[
+                {"type":"image","mimeType":"image/gif","data":format!("attachment:{}", image.id)}
+            ]}}),
+        );
+        remote
+            .append_conversation_entries(DEVELOPMENT, chat.revision, &[message], Some("remote"))
+            .unwrap();
+        image.id
+    });
     let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     base.install(&published.open().unwrap()).unwrap();
     append_messages(&here, ["local".into()]);
@@ -953,7 +1006,11 @@ fn receive_relinked_origin(diverge: bool) {
             break;
         }
     }
-    if diverge {
+    if let Some(image) = image {
+        assert_eq!(
+            fs::read(a.marker.join(format!("attachment-{image}.bin"))).unwrap(),
+            IMAGE
+        );
         let chats = here.list_conversations_for_navigation().unwrap();
         let parent = &chats.iter().find(|c| c.title == "Preserved").unwrap().id;
         let mut tips = Vec::new();
