@@ -757,10 +757,11 @@ impl Host for NativeHost {
                         let _credentials = storage.lock_credentials()?;
                         let connection = load_conversation(&storage, &context.app, &conversation)?;
                         connection.check_renewal()?;
-                        if context.app.state::<Ai>().is_rejected(
-                            &context.scope,
-                            connection.config.connection_id.as_deref(),
-                        )? {
+                        if context
+                            .app
+                            .state::<Ai>()
+                            .is_rejected(&context.scope, &connection)?
+                        {
                             return Err(REJECTED.into());
                         }
                         let main = model::admit_conversation(&storage, &connection, &conversation)?;
@@ -3524,7 +3525,7 @@ fn model_check_choice(
     if context
         .app
         .state::<Ai>()
-        .is_rejected(&context.scope, connection.config.connection_id.as_deref())?
+        .is_rejected(&context.scope, &connection)?
     {
         return Err(REJECTED.into());
     }
@@ -3709,9 +3710,7 @@ async fn execute_transient(
                         &captured.app,
                         selection.connection_id.as_deref(),
                     )?;
-                    if state
-                        .is_rejected(&captured.scope, connection.config.connection_id.as_deref())?
-                    {
+                    if state.is_rejected(&captured.scope, &connection)? {
                         return Err(REJECTED.into());
                     }
                     (

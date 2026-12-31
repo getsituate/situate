@@ -100,12 +100,14 @@ async function discoverModels(): Promise<void> {
     );
     if (!alive || request !== revision || scope !== props.workspaceScope)
       return;
+    connectionStatusRevision.value++;
     status.value = loaded;
     await workspaceAiSettings(scope, loaded.config?.connectionId).refresh();
     if (alive && request === revision && scope === props.workspaceScope)
       await refreshWorkspaceChats(scope);
   } catch (reason) {
     if (alive && request === revision && scope === props.workspaceScope) {
+      connectionStatusRevision.value++;
       refreshError.value = reason;
       await refresh();
     }

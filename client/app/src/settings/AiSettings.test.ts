@@ -952,44 +952,49 @@ test("settings reconcile a renewal notification received while preferences load"
   ).toBeUndefined();
 });
 
-test("unconfirmed sign-in renewal blocks model settings after a manual refresh", async () => {
-  const scope = "unconfirmed-renewal";
-  const initial: Status = {
-    config: {
-      provider: "openai",
-      endpoint: null,
-      connectionId: "work",
-      auth: "oauth",
-    },
-    available: true,
-    reason: null,
-    selectedModel: null,
-    modelError: null,
-    catalog: { source: "account", models: ["gpt-4o-mini"] },
-  };
-  vi.mocked(getStatus).mockResolvedValue(initial);
-  vi.mocked(listConnections).mockResolvedValue([initial]);
-  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
-  await flushPromises();
-  const control = () => wrapper.get("[id^='settings-chat-model-']");
-  expect(control().attributes("disabled")).toBeUndefined();
-  const changed = listen.mock.calls.find(
-    ([name]) => name === "ai-models-changed",
-  )![1];
-  const reason = "native.ai.request.refreshUnconfirmed";
-  const blocked = { ...initial, available: false, reason };
-  vi.mocked(refreshModels).mockImplementationOnce(async () => {
-    vi.mocked(getStatus).mockResolvedValue(blocked);
-    vi.mocked(listConnections).mockResolvedValue([blocked]);
-    changed({ payload: scope });
-    throw reason;
-  });
-  await wrapper.get(".model-discovery button").trigger("click");
-  await flushPromises();
-  expect(wrapper.get(".connections li").text()).toContain(`⟦${reason}⟧`);
-  expect(wrapper.get("dialog[open] [role=alert]").text()).toBe(`⟦${reason}⟧`);
-  expect(control().attributes("disabled")).toBeDefined();
-});
+test.each([true, false])(
+  "manual refresh updates both settings views after failed renewal (listener: %s)",
+  async (listening) => {
+    const scope = "unconfirmed-renewal-" + listening;
+    if (!listening)
+      listen.mockRejectedValueOnce(new Error("listener unavailable"));
+    const initial: Status = {
+      config: {
+        provider: "openai",
+        endpoint: null,
+        connectionId: "work",
+        auth: "oauth",
+      },
+      available: true,
+      reason: null,
+      selectedModel: null,
+      modelError: null,
+      catalog: { source: "account", models: ["gpt-4o-mini"] },
+    };
+    vi.mocked(getStatus).mockResolvedValue(initial);
+    vi.mocked(listConnections).mockResolvedValue([initial]);
+    const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+    await flushPromises();
+    const control = () => wrapper.get("[id^='settings-chat-model-']");
+    expect(control().attributes("disabled")).toBeUndefined();
+    const changed = listen.mock.calls.find(
+      ([name]) => name === "ai-models-changed",
+    )![1];
+    const reason = "native.ai.request.refreshUnconfirmed";
+    const blocked = { ...initial, available: false, reason };
+    vi.mocked(refreshModels).mockImplementationOnce(async () => {
+      vi.mocked(getStatus).mockResolvedValue(blocked);
+      vi.mocked(listConnections).mockResolvedValue([blocked]);
+      if (listening) changed({ payload: scope });
+      throw reason;
+    });
+    await wrapper.get(".model-discovery button").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".connections li").text()).toContain(`⟦${reason}⟧`);
+    expect(wrapper.get("dialog[open] [role=alert]").text()).toBe(`⟦${reason}⟧`);
+    expect(control().attributes("disabled")).toBeDefined();
+  },
+);
 
 test("a late model refresh cannot replace another workspace's catalog", async () => {
   const initial: Status = {

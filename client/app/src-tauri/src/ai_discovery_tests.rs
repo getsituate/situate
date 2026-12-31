@@ -590,7 +590,16 @@ async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
         })
         .await;
     assert_eq!(result.err().as_deref(), Some(REJECTED));
-    assert!(!state.reject_request("garden", &id, 0).unwrap());
+    assert!(
+        !state
+            .reject_request(
+                "garden",
+                &id,
+                0,
+                workspace.load(&id).credential_fingerprint()
+            )
+            .unwrap()
+    );
     state.model_changed("garden", Some(&id)).unwrap();
     let mut loaded = workspace.load(&id);
     let queued = state
@@ -600,8 +609,8 @@ async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
         })
         .await;
     assert_eq!(queued.err().as_deref(), Some(REJECTED));
-    assert!(!state.is_rejected("other", Some(&id)).unwrap());
-    assert!(!state.is_rejected("garden", Some("personal")).unwrap());
+    assert!(!state.is_rejected("other", &loaded).unwrap());
+    assert!(!state.is_rejected("garden", &browser()).unwrap());
     loaded.oauth = browser().oauth;
     loaded.oauth.as_mut().unwrap().refresh = "recovered".into();
     workspace.save(&loaded, true);
@@ -612,13 +621,48 @@ async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
         .unwrap();
     assert!(current.available);
     assert!(current.reason.is_none());
-    assert!(!state.is_rejected("garden", Some(&id)).unwrap());
+    assert!(!state.is_rejected("garden", &restored).unwrap());
     assert!(
         state
             .renew_access("garden", &id, async { Ok(restored) })
             .await
             .is_ok()
     );
+}
+
+#[test]
+fn http_rejection_only_blocks_the_credentials_that_the_provider_rejected() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    assert!(
+        state
+            .reject_request("garden", &id, 0, connection.credential_fingerprint())
+            .unwrap()
+    );
+    assert!(state.is_rejected("garden", &workspace.load(&id)).unwrap());
+
+    // Journal recovery can publish a replacement without returning success to the login caller.
+    connection.oauth.as_mut().unwrap().refresh = "recovered".into();
+    workspace.save(&connection, true);
+    let restored = workspace.load(&id);
+    let mut current = status(&storage, &restored, false);
+    state
+        .apply_access_issue("garden", &restored, &mut current)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    assert!(!state.is_rejected("garden", &restored).unwrap());
+    assert!(
+        state
+            .reject_request("garden", &id, 0, restored.credential_fingerprint())
+            .unwrap()
+    );
+    assert!(state.is_rejected("garden", &restored).unwrap());
 }
 
 #[test]
@@ -630,7 +674,11 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
     let mut connection = browser();
     let id = connection.config.connection_id.clone().unwrap();
     workspace.save(&connection, false);
-    assert!(state.reject_request("garden", &id, 0).unwrap());
+    assert!(
+        state
+            .reject_request("garden", &id, 0, connection.credential_fingerprint())
+            .unwrap()
+    );
     connection.oauth.as_mut().unwrap().refresh = "replacement".into();
     let fail = &workspace.keys.fail_write;
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -645,7 +693,7 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
         )
         .is_err()
     );
-    assert!(state.is_rejected("garden", Some(&id)).unwrap());
+    assert!(state.is_rejected("garden", &workspace.load(&id)).unwrap());
     fail.store(false, std::sync::atomic::Ordering::SeqCst);
     connections::save(
         &storage,
@@ -667,7 +715,14 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
         .is_err()
     );
     assert_eq!(workspace.load(&id).oauth.unwrap().refresh, "replacement");
-    assert!(!state.is_rejected("garden", Some(&id)).unwrap());
+    assert!(!state.is_rejected("garden", &connection).unwrap());
+    assert!(
+        state
+            .access_state("garden", Some(&id))
+            .unwrap()
+            .issue
+            .is_none()
+    );
 }
 
 #[test]
@@ -806,7 +861,16 @@ async fn recovered_renewal_clears_the_warning_and_accepts_new_authentication_res
     assert!(current.available);
     assert!(current.reason.is_none());
     let generation = state.access_state("garden", Some(&id)).unwrap().generation;
-    assert!(state.reject_request("garden", &id, generation).unwrap());
+    assert!(
+        state
+            .reject_request(
+                "garden",
+                &id,
+                generation,
+                recovered.credential_fingerprint()
+            )
+            .unwrap()
+    );
 }
 
 #[tokio::test]

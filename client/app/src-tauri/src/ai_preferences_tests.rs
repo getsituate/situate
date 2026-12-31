@@ -491,28 +491,29 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     storage.select_connection(b_id).unwrap();
     let state = Ai::default();
     state
-        .reject_request("scope", a_id, 0)
+        .reject_request("scope", a_id, 0, a.credential_fingerprint())
         .unwrap();
-    assert!(!state.is_rejected("scope", Some(b_id)).unwrap());
-    assert!(!state.is_rejected("other", Some(a_id)).unwrap());
+    assert!(!state.is_rejected("scope", &b).unwrap());
+    assert!(!state.is_rejected("other", &a).unwrap());
     assert!(
         discovery::status(
             &storage,
             &b,
-            state.is_rejected("scope", Some(b_id)).unwrap()
+            state.is_rejected("scope", &b).unwrap()
         )
         .available
     );
     let effective = effective_record(&storage, Some("one")).unwrap().unwrap();
-    assert!(state.is_rejected("scope", Some(&effective.id)).unwrap());
+    assert_eq!(effective.id, a_id);
+    assert!(state.is_rejected("scope", &a).unwrap());
     let mut status = discovery::status(&storage, &a, false);
     state.apply_access_issue("scope", &a, &mut status).unwrap();
     assert!(!status.available);
     assert_eq!(status.reason.as_deref(), Some(REJECTED));
     state.clear_rejected("scope", Some(b_id)).unwrap();
-    assert!(state.is_rejected("scope", Some(a_id)).unwrap());
+    assert!(state.is_rejected("scope", &a).unwrap());
     state.model_changed("scope", Some(a_id)).unwrap();
-    assert!(!state.is_rejected("scope", Some(a_id)).unwrap());
+    assert!(!state.is_rejected("scope", &a).unwrap());
 }
 #[test]
 fn recommendations_follow_observation_but_explicit_choices_never_fall_back() {

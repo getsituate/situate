@@ -129,6 +129,19 @@ struct Connection {
     oauth: Option<crate::openai_oauth::Credential>,
 }
 impl Connection {
+    // Journal recovery may replace the credentials without changing the connection ID.
+    fn credential_fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        if let Some(grant) = &self.oauth {
+            hash.update(grant.access.len().to_le_bytes());
+            hash.update(&grant.access);
+            hash.update(&grant.refresh);
+        } else {
+            hash.update(&self.key);
+        }
+        hash.finalize().into()
+    }
     fn check_renewal(&self) -> Result<(), String> {
         use crate::openai_oauth::RefreshBlock;
         match self.oauth.as_ref().and_then(|grant| grant.refresh_block) {
@@ -285,7 +298,7 @@ impl TurnActivity {
 
 #[derive(Clone, Copy, PartialEq)]
 enum AccessIssue {
-    RequestRejected,
+    RequestRejected([u8; 32]),
     RefreshFailed,
 }
 
@@ -296,6 +309,13 @@ struct ConnectionAccess {
     // Token rotation invalidates late HTTP responses, not a conversation continuation.
     generation: u64,
     continuation_epoch: u64,
+}
+
+impl ConnectionAccess {
+    fn rejects(&self, connection: &Connection) -> bool {
+        matches!(self.issue, Some(AccessIssue::RequestRejected(credential))
+            if credential == connection.credential_fingerprint())
+    }
 }
 
 #[derive(Default)]
@@ -882,16 +902,24 @@ impl Ai {
             .cloned()
             .unwrap_or_default())
     }
-    fn is_rejected(&self, scope: &str, connection: Option<&str>) -> Result<bool, String> {
-        Ok(self.access_state(scope, connection)?.issue == Some(AccessIssue::RequestRejected))
+    fn is_rejected(&self, scope: &str, connection: &Connection) -> Result<bool, String> {
+        let access = self.access_state(scope, connection.config.connection_id.as_deref())?;
+        Ok(access.rejects(connection))
     }
-    fn reject_request(&self, scope: &str, id: &str, generation: u64) -> Result<bool, String> {
+    fn reject_request(
+        &self,
+        scope: &str,
+        id: &str,
+        generation: u64,
+        credential: [u8; 32],
+    ) -> Result<bool, String> {
         let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
         let state = states.entry((scope.into(), id.into())).or_default();
-        if state.generation != generation || state.issue == Some(AccessIssue::RequestRejected) {
+        let rejection = AccessIssue::RequestRejected(credential);
+        if state.generation != generation || state.issue == Some(rejection) {
             return Ok(false);
         }
-        state.issue = Some(AccessIssue::RequestRejected);
+        state.issue = Some(rejection);
         Ok(true)
     }
     fn apply_access_issue(
@@ -915,24 +943,20 @@ impl Ai {
         if !status.available {
             return Ok(());
         }
-        match access.issue {
-            Some(AccessIssue::RequestRejected) => {
-                status.available = false;
-                status.reason = Some(REJECTED.into());
+        if access.rejects(connection) {
+            status.available = false;
+            status.reason = Some(REJECTED.into());
+        } else if access.issue == Some(AccessIssue::RefreshFailed) {
+            if connection
+                .oauth
+                .as_ref()
+                .is_some_and(|grant| grant.expired())
+            {
+                status.reason = Some(REFRESH_FAILED.into());
+            } else {
+                // Journal recovery can publish a rotated grant after the original write failed.
+                access.issue = None;
             }
-            Some(AccessIssue::RefreshFailed) => {
-                if connection
-                    .oauth
-                    .as_ref()
-                    .is_some_and(|grant| grant.expired())
-                {
-                    status.reason = Some(REFRESH_FAILED.into());
-                } else {
-                    // Journal recovery can publish a rotated grant after the original write failed.
-                    access.issue = None;
-                }
-            }
-            None => (),
         }
         Ok(())
     }
@@ -1021,7 +1045,7 @@ impl Ai {
             .continuation_epoch
             .checked_add(1)
             .ok_or(NETWORK_ERROR)?;
-        if state.issue == Some(AccessIssue::RequestRejected) {
+        if matches!(state.issue, Some(AccessIssue::RequestRejected(_))) {
             state.issue = None;
         }
         Ok(())
@@ -2616,23 +2640,26 @@ pub(crate) mod tests {
         let state = Ai::default();
         let access = || state.access_state("garden", Some("work")).unwrap();
         let original = access();
-        state
-            .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) })
+        let mut connection = browser_connection(u64::MAX);
+        connection.config.connection_id = Some("work".into());
+        let credential = connection.credential_fingerprint();
+        let connection = state
+            .renew_access("garden", "work", async { Ok(connection) })
             .await
             .unwrap();
         assert!(
             !state
-                .reject_request("garden", "work", original.generation)
+                .reject_request("garden", "work", original.generation, credential)
                 .unwrap()
         );
-        assert!(!state.is_rejected("garden", Some("work")).unwrap());
+        assert!(!state.is_rejected("garden", &connection).unwrap());
         assert_eq!(access().continuation_epoch, original.continuation_epoch);
         assert!(
             state
-                .reject_request("garden", "work", access().generation)
+                .reject_request("garden", "work", access().generation, credential)
                 .unwrap()
         );
-        assert!(state.is_rejected("garden", Some("work")).unwrap());
+        assert!(state.is_rejected("garden", &connection).unwrap());
     }
 
     #[tokio::test]

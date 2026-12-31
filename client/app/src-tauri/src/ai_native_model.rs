@@ -179,6 +179,7 @@ async fn execute_admitted(
         }
         None => connection,
     };
+    let credential = connection.credential_fingerprint();
     let generation = state
         .access_state(&context.scope, choice.connection.connection_id.as_deref())?
         .generation;
@@ -286,7 +287,7 @@ async fn execute_admitted(
     if let Err(error) = &result {
         if error == REJECTED
             && let Some(id) = choice.connection.connection_id.as_deref()
-            && state.reject_request(&context.scope, id, generation)?
+            && state.reject_request(&context.scope, id, generation, credential)?
         {
             access_changed(context);
         }

@@ -288,6 +288,18 @@ async fn refresh_errors_reach_reports_without_copying_oauth_responses() {
         ),
         (
             400,
+            json!({"error":"invalid_grant","code":"invalid_request_error"}),
+            "native.ai.access.rejected",
+            "invalid_grant",
+        ),
+        (
+            401,
+            json!({"error":{"type":"refresh_token_reused","code":"invalid_request_error"}}),
+            "native.ai.access.rejected",
+            "refresh_token_reused",
+        ),
+        (
+            400,
             json!({"error":"invalid_grant","detail":"PRIVATE_".repeat(2400)}),
             "native.ai.access.rejected",
             "invalid_grant",

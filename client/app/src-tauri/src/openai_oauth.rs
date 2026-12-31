@@ -568,23 +568,29 @@ async fn request_json_diagnosed(
         }
         let value = serde_json::from_slice(&bytes);
         if check_grant {
-            let code = value
-                .as_ref()
-                .ok()
-                .and_then(crate::ai_protocol::provider_error_code);
-            if let (Some(trace), Some(code)) = (trace, code) {
+            let body = value.map_err(|_| ERROR)?;
+            let rejection = crate::ai_protocol::provider_error_fields(&body).find(|code| {
+                matches!(
+                    *code,
+                    "invalid_grant"
+                        | "invalid_refresh_token"
+                        | "token_expired"
+                        | "refresh_token_expired"
+                        | "refresh_token_invalidated"
+                        | "refresh_token_reused"
+                )
+            });
+            if let Some(trace) = trace
+                && let Some(code) = rejection
+                    .and_then(situate_core::diagnostics::provider_code)
+                    .or_else(|| crate::ai_protocol::provider_error_code(&body))
+            {
                 trace.provider_failure(code);
             }
-            return Err(match code {
-                Some(
-                    "invalid_grant"
-                    | "invalid_refresh_token"
-                    | "token_expired"
-                    | "refresh_token_expired"
-                    | "refresh_token_invalidated"
-                    | "refresh_token_reused",
-                ) => crate::ai::REJECTED,
-                _ => ERROR,
+            return Err(if rejection.is_some() {
+                crate::ai::REJECTED
+            } else {
+                ERROR
             }
             .into());
         }
