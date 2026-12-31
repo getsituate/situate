@@ -122,6 +122,8 @@ interface Session {
   runtime: ConversationRuntime;
   client: NativeConversation;
   draftBase: ConversationInput;
+  writingDraft?: ConversationInput;
+  draftCopy?: { id: string; input: ConversationInput };
   draftVersion: number;
   restoringDraft: boolean;
   draftTimer?: ReturnType<typeof setTimeout>;
@@ -912,9 +914,17 @@ export function workspaceChat(
         (current.submissionInput !== undefined &&
           current.submissionVersion === current.draftVersion &&
           sameInput(local, current.submissionInput)));
+    const incoming = recordInput(record);
+    if (
+      !current.record ||
+      replaceDraft ||
+      sameInput(local, incoming) ||
+      (current.writingDraft && sameInput(current.writingDraft, incoming))
+    ) {
+      current.draftBase = incoming;
+    }
     current.record = record;
     current.runtime = presentedRuntime;
-    current.draftBase = recordInput(record);
     current.state.loadError = undefined;
     current.state.development = record.development
       ? Object.freeze({ ...record.development })
@@ -1264,6 +1274,69 @@ export function workspaceChat(
     return current.selectionCompletion;
   }
 
+  async function preserveIncomingDraft(incoming: ConversationInput) {
+    const previous = current.draftCopy;
+    const id =
+      previous && sameInput(previous.input, incoming)
+        ? previous.id
+        : crypto.randomUUID();
+    current.draftCopy = { id, input: incoming };
+    let stored: ConversationRecord;
+    try {
+      stored = readConversationRecord(
+        await invoke("ai_create_conversation", {
+          scope,
+          id,
+          title: "",
+          initial: {
+            draft: incoming.text,
+            attachments: incoming.attachments,
+            references: incoming.references,
+          },
+        }),
+        id,
+      );
+    } catch (error) {
+      try {
+        stored = readConversationRecord(
+          await invoke("ai_conversation_read", { scope, conversation: id }),
+          id,
+        );
+      } catch {
+        throw error;
+      }
+    }
+    if (!sameInput(recordInput(stored), incoming))
+      throw new Error("native.ai.conversation.conflict");
+    if (!live()) throw new Error("plugins.workspaceUnavailable");
+    updateSummary(owner, stored, true);
+    current.draftCopy = undefined;
+    current.draftBase = incoming;
+  }
+  async function writeDraft(
+    expected: ConversationInput,
+    value: ConversationInput,
+  ) {
+    if (
+      !sameInput(expected, current.draftBase) &&
+      (expected.text ||
+        expected.attachments.length ||
+        expected.references.length)
+    ) {
+      await preserveIncomingDraft(expected);
+    }
+    current.writingDraft = value;
+    try {
+      await current.client.action({
+        version: 1,
+        type: "draft",
+        expected,
+        input: value,
+      });
+    } finally {
+      current.writingDraft = undefined;
+    }
+  }
   async function saveDraft(): Promise<void> {
     clearTimeout(current.draftTimer);
     const save = current.draftWrites.then(async () => {
@@ -1278,12 +1351,7 @@ export function workspaceChat(
         const expected = nativeDraft(current);
         if (sameInput(value, expected)) return;
         const version = current.draftVersion;
-        await current.client.action({
-          version: 1,
-          type: "draft",
-          expected,
-          input: value,
-        });
+        await writeDraft(expected, value);
         if (!current.optimisticSubmit && version === current.draftVersion)
           setInput(nativeDraft(current));
       }
@@ -1575,12 +1643,7 @@ export function workspaceChat(
           throw new Error("ai.saveTheConversationBeforeClosing");
         const expected = nativeDraft(current);
         if (!sameInput(captured, expected))
-          await current.client.action({
-            version: 1,
-            type: "draft",
-            expected,
-            input: captured,
-          });
+          await writeDraft(expected, captured);
       }
       if (preparation.signal.aborted || !live()) return;
       if (kind) {

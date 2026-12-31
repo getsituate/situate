@@ -624,7 +624,7 @@ async fn exchange_bound(
         && (state.discard_unapplied_resolution(local)
             || (receive_target_known(intent.predecessor)
                 && !intent.received_postimage_matches(local)
-                && state.retry_chat(intent)))
+                && state.retry_chat(intent, local)))
     {
         cursor.save(state.clone())?;
     }
@@ -739,6 +739,7 @@ async fn exchange_bound(
             let mut intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
+            intent.kind = ResolutionKind::ConversationStep;
             intent.chat_receipt = plan.receipt()?;
             apply::install_portable(
                 &session,
@@ -1073,6 +1074,7 @@ async fn exchange_bound(
                     }
                     ResolutionKind::Files
                     | ResolutionKind::PluginChoice
+                    | ResolutionKind::ConversationStep
                     | ResolutionKind::ConversationFork(_) => unreachable!(),
                 };
                 return Ok(result);
@@ -1396,6 +1398,21 @@ fn download_error(error: DownloadError) -> ExchangeError {
         DownloadError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
         error => ExchangeError::Download(error),
     }
+}
+
+#[cfg(test)]
+pub(in crate::sync_account) fn save_legacy_chat_intent(
+    data: &Path,
+    scope: situate_core::sync_pin::PinScope,
+) {
+    let store = Store::acquire(data, scope).unwrap();
+    let mut cursor = store.load().unwrap();
+    let intent = cursor.resolution.as_mut().unwrap();
+    assert!(intent.chat_receipt.take().is_some());
+    intent.kind = ResolutionKind::ConversationAddition;
+    intent.received_chat = None;
+    cursor.completed_chats.clear();
+    store.save(cursor).unwrap();
 }
 
 #[cfg(test)]

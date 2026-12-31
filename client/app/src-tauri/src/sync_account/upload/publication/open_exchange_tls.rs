@@ -1323,7 +1323,14 @@ async fn a_retained_draft_keeps_its_physical_chat_after_an_incoming_deletion() {
     partial_receive(Interruption::RetainedDraft).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_an_ambiguous_receive_keeps_the_deletion_and_unresolved_intent() {
+    partial_receive(Interruption::LegacyDeleteUpdate).await;
+}
+
 enum Interruption {
+    LegacyDeleteUpdate,
     RetainedDraft,
     SingleRemoval,
     DeleteUpdate,
@@ -1341,7 +1348,8 @@ async fn partial_receive(interruption: Interruption) {
     let title_fork = matches!(interruption, Interruption::DeleteTitleFork);
     let draft = matches!(interruption, Interruption::RetainedDraft);
     let single = draft || matches!(interruption, Interruption::SingleRemoval);
-    let delete_update = matches!(interruption, Interruption::DeleteUpdate);
+    let legacy = matches!(interruption, Interruption::LegacyDeleteUpdate);
+    let delete_update = legacy || matches!(interruption, Interruption::DeleteUpdate);
     let removal = single || matches!(interruption, Interruption::RemoveChat);
     let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
     let before_commit = rename_copy || matches!(interruption, Interruption::BeforeCommit);
@@ -1607,6 +1615,9 @@ async fn partial_receive(interruption: Interruption) {
                     .as_deref(),
                 Some("first")
             );
+            if legacy {
+                crate::sync_account::setup::exchange::save_legacy_chat_intent(data, pin.scope);
+            }
             local.delete_conversation("planning").unwrap();
         } else if title_fork {
             let copy = local
@@ -1627,6 +1638,14 @@ async fn partial_receive(interruption: Interruption) {
             s.send_log(&mut tls, Some(&middle)).await;
             retained(&mut tls, s.scope, &middle_units, true).await;
         });
+        if legacy {
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+            assert_eq!(local.list_conversations_for_navigation().unwrap().len(), 1);
+            assert!(local.read_conversation("planning").unwrap().is_none());
+            tls.stop().await;
+            return;
+        }
         assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
         if delete_update {
             let (result, ()) = tokio::join!(run(), async {

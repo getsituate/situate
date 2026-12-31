@@ -142,10 +142,20 @@ impl Cursor {
         }
     }
 
-    pub(super) fn retry_chat(&mut self, intent: LocalResolution) -> bool {
+    pub(super) fn retry_chat(&mut self, intent: LocalResolution, local: OwnerStates) -> bool {
+        // Older clients left no installation evidence. A missing chat may have
+        // been deleted after a successful install, not before a failed one.
+        if intent.kind == ResolutionKind::ConversationAddition
+            && intent.chat_receipt.is_none()
+            && local.conversations != intent.before.conversations
+        {
+            return false;
+        }
         if !matches!(
             intent.kind,
-            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_)
+            ResolutionKind::ConversationAddition
+                | ResolutionKind::ConversationStep
+                | ResolutionKind::ConversationFork(_)
         ) {
             return false;
         }
@@ -289,9 +299,9 @@ impl LocalResolution {
             ResolutionKind::Files | ResolutionKind::PluginChoice => false,
             ResolutionKind::FileFastForward => local.files == after.files,
             ResolutionKind::Settings => local.header == after.header,
-            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_) => {
-                local.conversations == after.conversations
-            }
+            ResolutionKind::ConversationAddition
+            | ResolutionKind::ConversationStep
+            | ResolutionKind::ConversationFork(_) => local.conversations == after.conversations,
             ResolutionKind::PluginAddition => local.plugins == after.plugins,
             ResolutionKind::DraftRecovery => local.drafts == after.drafts,
         }
@@ -304,6 +314,7 @@ pub(super) enum ResolutionKind {
     #[default]
     Files,
     ConversationAddition,
+    ConversationStep,
     ConversationFork(Digest),
     Settings,
     PluginAddition,
@@ -315,7 +326,7 @@ pub(super) enum ResolutionKind {
 impl ResolutionKind {
     pub(super) fn conversation(copy: Option<&str>) -> Self {
         match copy {
-            None => Self::ConversationAddition,
+            None => Self::ConversationStep,
             Some(id) => Self::ConversationFork(Sha256::digest(id.as_bytes()).into()),
         }
     }

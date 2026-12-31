@@ -1462,6 +1462,51 @@ test("a delayed initial attachment never replaces a locally entered draft", asyn
   await chat.saveDraft();
   expect(ensure().record.draft).toBe("Entered now");
 });
+test("an incoming draft before autosave preserves both independent edits", async () => {
+  vi.useFakeTimers();
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "Local edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  await vi.advanceTimersByTimeAsync(301);
+  await saveChatDrafts("scope");
+  expect(chat.state.draft).toBe("Local edit");
+  expect(
+    [...snapshots.values()].map((item) => item.record.draft).sort(),
+  ).toEqual(["Local edit", "Remote edit"]);
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
+test("a failed draft copy cannot overwrite the incoming input", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "Local edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  mock.invoke.mockImplementation((command, args) =>
+    command === "ai_create_conversation"
+      ? Promise.reject("storage unavailable")
+      : native(command, args),
+  );
+  await expect(chat.saveDraft()).rejects.toBe("storage unavailable");
+  expect(actionCalls("draft")).toHaveLength(0);
+  expect(remote.record.draft).toBe("Remote edit");
+  expect(chat.state.draft).toBe("Local edit");
+  mock.invoke.mockImplementation(native);
+  await chat.saveDraft();
+  const ids = mock.invoke.mock.calls
+    .filter(([name]) => name === "ai_create_conversation")
+    .map(([, args]) => args.id);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+  expect(
+    [...snapshots.values()].map((item) => item.record.draft).sort(),
+  ).toEqual(["Local edit", "Remote edit"]);
+});
+
 test("typing during a draft action is saved against the newly acknowledged draft, not a stale record", async () => {
   const chat = await ready();
   chat.state.draft = "First";
@@ -1485,6 +1530,7 @@ test("typing during a draft action is saved against the newly acknowledged draft
   accept();
   await save;
   expect(actionCalls("draft")).toHaveLength(2);
+  expect(snapshots.size).toBe(1);
   expect(ensure().record.draft).toBe("Second");
   expect(chat.state.draft).toBe("Second");
 });

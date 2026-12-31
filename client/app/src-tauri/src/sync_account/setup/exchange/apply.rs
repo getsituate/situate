@@ -140,7 +140,9 @@ pub(super) fn install_portable(
         #[cfg(sync_smoke)]
         if matches!(
             resolution.kind,
-            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_)
+            ResolutionKind::ConversationAddition
+                | ResolutionKind::ConversationStep
+                | ResolutionKind::ConversationFork(_)
         ) && resolution.partial_base.is_some()
         {
             crate::native_smoke::sync::before_receive_commit();
@@ -189,7 +191,10 @@ fn conversation_result(
     storage: &Storage,
     kind: ResolutionKind,
 ) -> Result<super::Exchange, ExchangeError> {
-    if kind == ResolutionKind::ConversationAddition {
+    if matches!(
+        kind,
+        ResolutionKind::ConversationAddition | ResolutionKind::ConversationStep
+    ) {
         return Ok(super::Exchange::ConversationIntegrated);
     }
     let Some(copy) = storage
@@ -239,7 +244,9 @@ pub(super) fn resume_portable(
 ) -> Result<super::Exchange, ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
         let result = match resolution.kind {
-            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_) => {
+            ResolutionKind::ConversationAddition
+            | ResolutionKind::ConversationStep
+            | ResolutionKind::ConversationFork(_) => {
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
                 confirm_conversation_addition(
                     &storage,
