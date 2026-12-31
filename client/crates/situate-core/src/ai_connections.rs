@@ -14,6 +14,31 @@ pub const ASSOCIATION_REQUIRED: &str = "native.ai.storage.associationRequired";
 const INVALID: &str = "native.ai.storage.invalid";
 const MISSING: &str = "native.ai.access.required";
 
+pub const CONNECTION_BYTES: usize = 65_536;
+
+fn fits_secret(data: &[u8]) -> bool {
+    if data.len() <= CONNECTION_BYTES {
+        return true;
+    }
+    // A full connection from an earlier release still needs room for its renewal state.
+    if data.len() > CONNECTION_BYTES + 32 {
+        return false;
+    }
+    let Ok(mut value) = serde_json::from_slice::<Value>(data) else {
+        return false;
+    };
+    let Some(oauth) = value.get_mut("oauth").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    matches!(
+        oauth
+            .remove("refreshBlock")
+            .as_ref()
+            .and_then(Value::as_str),
+        Some("retryable" | "unconfirmed" | "rejected")
+    ) && serde_json::to_vec(&value).is_ok_and(|base| base.len() <= CONNECTION_BYTES)
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
@@ -830,7 +855,7 @@ impl Storage {
         record: &Record,
         data: &[u8],
     ) -> Result<(Envelope, Zeroizing<[u8; 32]>), String> {
-        if data.len() > 65_536 {
+        if !fits_secret(data) {
             return Err(ERROR.into());
         }
         let key = Zeroizing::new(local_secret::random::<32>().map_err(|_| ERROR)?);

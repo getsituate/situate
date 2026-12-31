@@ -376,15 +376,11 @@ impl Ai {
         id: &str,
         renew: impl Future<Output = Result<Connection, String>>,
     ) -> Result<Connection, String> {
-        // Other requests may have been admitted before the previous refresh finished.
         let key = (scope.to_owned(), id.to_owned());
         let renewal = Arc::new(());
         {
             let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
             let state = states.entry(key.clone()).or_default();
-            if state.issue == Some(AccessIssue::RefreshRejected) {
-                return Err(REJECTED.into());
-            }
             // Only a live request can distinguish its pending marker from an interrupted rotation.
             state.renewal = Arc::downgrade(&renewal);
         }
@@ -395,7 +391,8 @@ impl Ai {
         state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
         state.issue = match &result {
             Ok(_) => None,
-            Err(error) if error == REJECTED => Some(AccessIssue::RefreshRejected),
+            // Rejection belongs to the saved grant, not to a later replacement with the same ID.
+            Err(error) if error == REJECTED => None,
             Err(error) if error == "native.ai.response.stopped" => state.issue,
             Err(_) => Some(AccessIssue::RefreshFailed),
         };
@@ -408,22 +405,17 @@ impl Ai {
 
 fn rotation_bytes(connection: &mut Connection) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
-    if bytes.len() <= 65_536 {
-        return Ok(bytes);
-    }
-    // A marker or a longer grant can displace the cached catalog, never the credentials.
-    let catalog = connection.catalog.take().ok_or(KEY_ERROR)?;
-    let reduced = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
-    if matches!(
-        connection
+    if bytes.len() <= situate_core::ai_storage::connections::CONNECTION_BYTES
+        || connection
             .oauth
             .as_ref()
-            .and_then(|grant| grant.refresh_block),
-        Some(crate::openai_oauth::RefreshBlock::Unconfirmed)
-    ) {
-        connection.catalog = Some(catalog);
+            .is_some_and(|grant| grant.refresh_block.is_some())
+    {
+        return Ok(bytes);
     }
-    Ok(reduced)
+    // A longer replacement grant takes priority over the reconstructible model catalog.
+    connection.catalog.take().ok_or(KEY_ERROR)?;
+    serde_json::to_vec(connection).map_err(|_| KEY_ERROR.into())
 }
 
 pub(super) fn begin_rotation(

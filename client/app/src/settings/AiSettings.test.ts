@@ -819,6 +819,46 @@ test.each(["native.ai.storage.busy", "native.ai.catalog.connectionChanged"])(
     expect(refreshChat).not.toHaveBeenCalled();
   },
 );
+test("a renewal notification retries an initially unreadable connection", async () => {
+  const scope = "unreadable-at-open";
+  vi.mocked(getStatus).mockResolvedValue({
+    config: null,
+    available: false,
+    reason: "native.ai.storage.busy",
+    selectedModel: null,
+    modelError: null,
+  });
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+  const ready: Status = {
+    config: {
+      provider: "openai",
+      endpoint: null,
+      connectionId: "work",
+      auth: "oauth",
+    },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  vi.mocked(getStatus).mockResolvedValue(ready);
+  vi.mocked(listConnections).mockResolvedValue([ready]);
+  listen.mock.calls.find(([name]) => name === "ai-models-changed")![1]({
+    payload: scope,
+  });
+  await flushPromises();
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦ai.connections.ready⟧",
+  );
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeUndefined();
+});
+
 test("a renewal completed during listener registration is reflected in both settings views", async () => {
   let subscribed!: () => void;
   listen.mockReturnValueOnce(

@@ -6,6 +6,23 @@ mod ios_associations;
 use std::cell::{Cell, RefCell};
 
 thread_local! { pub(super) static FAIL_MANIFEST: Cell<bool> = const { Cell::new(false) }; }
+#[test]
+fn renewal_metadata_does_not_expand_the_base_credential_budget() {
+    fn encoded(extra: usize, marker: &str) -> Vec<u8> {
+        let mut value = serde_json::json!({"oauth":{"access":""}});
+        let size = CONNECTION_BYTES + extra - serde_json::to_vec(&value).unwrap().len();
+        value["oauth"]["access"] = Value::String("x".repeat(size));
+        value["oauth"]["refreshBlock"] = Value::String(marker.into());
+        serde_json::to_vec(&value).unwrap()
+    }
+    for marker in ["unconfirmed", "rejected", "retryable"] {
+        assert!(fits_secret(&encoded(0, marker)));
+        assert!(!fits_secret(&encoded(1, marker)));
+    }
+    assert!(!fits_secret(&encoded(0, "unknown")));
+    assert!(!fits_secret(&vec![b'x'; CONNECTION_BYTES + 1]));
+}
+
 struct ManifestFailure;
 impl ManifestFailure {
     fn new() -> Self {

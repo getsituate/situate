@@ -58,7 +58,14 @@ pub(crate) fn configure(
             oauth: None,
         };
         bootstrap_step("bootstrap-credential-save");
-        connections::save(&storage, app, &connection, replacing)?;
+        connections::save(
+            &storage,
+            &OsKeys(app.clone()),
+            &app.state::<Ai>(),
+            &location.id,
+            &connection,
+            replacing,
+        )?;
     }
     bootstrap_step("bootstrap-credential-read");
     let restored = load(&storage, app)?;

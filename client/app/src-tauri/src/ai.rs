@@ -286,7 +286,6 @@ impl TurnActivity {
 #[derive(Clone, Copy, PartialEq)]
 enum AccessIssue {
     RequestRejected,
-    RefreshRejected,
     RefreshFailed,
 }
 
@@ -884,20 +883,12 @@ impl Ai {
             .unwrap_or_default())
     }
     fn is_rejected(&self, scope: &str, connection: Option<&str>) -> Result<bool, String> {
-        Ok(matches!(
-            self.access_state(scope, connection)?.issue,
-            Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected)
-        ))
+        Ok(self.access_state(scope, connection)?.issue == Some(AccessIssue::RequestRejected))
     }
     fn reject_request(&self, scope: &str, id: &str, generation: u64) -> Result<bool, String> {
         let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
         let state = states.entry((scope.into(), id.into())).or_default();
-        if state.generation != generation
-            || matches!(
-                state.issue,
-                Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected)
-            )
-        {
+        if state.generation != generation || state.issue == Some(AccessIssue::RequestRejected) {
             return Ok(false);
         }
         state.issue = Some(AccessIssue::RequestRejected);
@@ -925,7 +916,7 @@ impl Ai {
             return Ok(());
         }
         match access.issue {
-            Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected) => {
+            Some(AccessIssue::RequestRejected) => {
                 status.available = false;
                 status.reason = Some(REJECTED.into());
             }
@@ -2620,31 +2611,6 @@ pub(crate) mod tests {
             }),
         }
     }
-    #[tokio::test]
-    async fn rejected_refresh_blocks_queued_requests_until_reconnect() {
-        let state = Ai::default();
-        let result = state
-            .renew_access("garden", "work", async { Err(REJECTED.into()) })
-            .await;
-        assert_eq!(result.err().as_deref(), Some(REJECTED));
-        assert!(!state.reject_request("garden", "work", 0).unwrap());
-        state.model_changed("garden", Some("work")).unwrap();
-        let queued = state
-            .renew_access("garden", "work", async { panic!("reused rejected grant") })
-            .await;
-        assert_eq!(queued.err().as_deref(), Some(REJECTED));
-
-        assert!(!state.is_rejected("other", Some("work")).unwrap());
-        assert!(!state.is_rejected("garden", Some("personal")).unwrap());
-        state.clear_rejected("garden", Some("work")).unwrap();
-        assert!(
-            state
-                .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) },)
-                .await
-                .is_ok()
-        );
-    }
-
     #[tokio::test]
     async fn late_unauthorized_response_does_not_reject_a_renewed_grant() {
         let state = Ai::default();

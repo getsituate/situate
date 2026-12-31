@@ -568,7 +568,61 @@ fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced()
 }
 
 #[tokio::test]
-async fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
+async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let state = Ai::default();
+    workspace.save(&connection, false);
+    let result = state
+        .renew_access("garden", &id, async {
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Err(REJECTED.into()),
+            )
+        })
+        .await;
+    assert_eq!(result.err().as_deref(), Some(REJECTED));
+    assert!(!state.reject_request("garden", &id, 0).unwrap());
+    state.model_changed("garden", Some(&id)).unwrap();
+    let mut loaded = workspace.load(&id);
+    let queued = state
+        .renew_access("garden", &id, async {
+            native_model::begin_rotation(&storage, &workspace.keys, &mut loaded)?;
+            panic!("reused rejected grant")
+        })
+        .await;
+    assert_eq!(queued.err().as_deref(), Some(REJECTED));
+    assert!(!state.is_rejected("other", Some(&id)).unwrap());
+    assert!(!state.is_rejected("garden", Some("personal")).unwrap());
+    loaded.oauth = browser().oauth;
+    loaded.oauth.as_mut().unwrap().refresh = "recovered".into();
+    workspace.save(&loaded, true);
+    let restored = workspace.load(&id);
+    let mut current = status(&storage, &restored, false);
+    state
+        .apply_access_issue("garden", &restored, &mut current)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    assert!(!state.is_rejected("garden", Some(&id)).unwrap());
+    assert!(
+        state
+            .renew_access("garden", &id, async { Ok(restored) })
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
+fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
     let _lease = storage.lock_credentials().unwrap();
@@ -576,10 +630,7 @@ async fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
     let mut connection = browser();
     let id = connection.config.connection_id.clone().unwrap();
     workspace.save(&connection, false);
-    let result = state
-        .renew_access("garden", &id, async { Err(REJECTED.into()) })
-        .await;
-    assert_eq!(result.err().as_deref(), Some(REJECTED));
+    assert!(state.reject_request("garden", &id, 0).unwrap());
     connection.oauth.as_mut().unwrap().refresh = "replacement".into();
     let fail = &workspace.keys.fail_write;
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -917,7 +968,24 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
     assert_eq!(result.err().as_deref(), Some("native.ai.response.stopped"));
     assert_eq!(serde_json::to_vec(&workspace.load(&id)).unwrap(), full);
     let mut retry = workspace.load(&id);
+    let catalog = retry.catalog.clone();
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        retry,
+        Err(crate::openai_oauth::ERROR.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(crate::openai_oauth::ERROR));
+    let mut retry = workspace.load(&id);
+    assert!(retry.catalog == catalog);
+    assert_eq!(
+        status(&storage, &retry, false).reason.as_deref(),
+        Some(REFRESH_FAILED)
+    );
     let mut larger = retry.oauth.clone().unwrap();
+    larger.refresh_block = None;
     larger.refresh = "longer-synthetic-refresh-token".into();
     let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
     native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(larger)).unwrap();

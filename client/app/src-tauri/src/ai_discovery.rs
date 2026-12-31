@@ -231,7 +231,7 @@ pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(
     if serde_json::to_vec(&connection)
         .map_err(|_| KEY_ERROR)?
         .len()
-        > 65_536
+        > situate_core::ai_storage::connections::CONNECTION_BYTES
     {
         connection.catalog = previous;
     }

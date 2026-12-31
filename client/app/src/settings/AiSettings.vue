@@ -77,13 +77,15 @@ const connectionStatusRevision = ref(0);
 const refreshingModels = ref(false);
 const refreshError = ref<unknown>("");
 const savingService = shallowRef<ReturnType<typeof workspaceAiSettings>>();
-const refreshBlocked = computed(
+const refreshBusy = computed(
   () =>
-    !status.value?.config ||
     savingService.value === service.value ||
     refreshingModels.value ||
     service.value?.state.saving ||
     service.value?.state.loading,
+);
+const refreshBlocked = computed(
+  () => !status.value?.config || refreshBusy.value,
 );
 async function discoverModels(): Promise<void> {
   const scope = props.workspaceScope;
@@ -138,8 +140,8 @@ let alive = true;
 const listenerReady = ref(false);
 let stopCatalogListener: (() => void) | undefined;
 let refreshPending = false;
-watch(refreshBlocked, (blocked) => {
-  if (!blocked && refreshPending) void refresh();
+watch(refreshBusy, (busy) => {
+  if (!busy && refreshPending) void refresh();
 });
 onMounted(async () => {
   const stop = await listenInWindow<string>(
@@ -147,7 +149,7 @@ onMounted(async () => {
     ({ payload }) => {
       if (payload && payload !== props.workspaceScope) return;
       if (payload) connectionStatusRevision.value++;
-      if (refreshBlocked.value) refreshPending = true;
+      if (refreshBusy.value) refreshPending = true;
       else void refresh();
     },
   ).catch(() => undefined);
