@@ -2263,6 +2263,29 @@ test.each([false, true])(
   },
 );
 
+test("a first message can exceed the portable draft size without being truncated or sent twice", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = workspaceChat("scope", id);
+  const input = "x".repeat(70 * 1024);
+  chat.state.draft = input;
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    return native(command, args);
+  });
+  const task = chat.send();
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(1);
+  expect(actionCalls("submit")[0][1].action.input.text).toBe(input);
+  finish("scope", id);
+  await task;
+  expect(ensure("scope", id).record.draft).toBe("");
+  expect(chat.state.unsaved).toBe(false);
+});
+
 test("first submission rejects a creation receipt containing existing execution history", async () => {
   const id = await workspaceConversations("scope").create();
   const chat = workspaceChat("scope", id);

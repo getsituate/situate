@@ -1863,6 +1863,41 @@ async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
 }
 
 #[tokio::test]
+async fn a_large_first_input_round_trips_in_history_without_a_metadata_draft() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let text = "a".repeat(70 * 1024);
+    owner
+        .apply(
+            "write".into(),
+            json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":text}}),
+        )
+        .await
+        .unwrap();
+    owner.submit("send".into(), text.clone(), 10).await.unwrap();
+    owner.settled().await.unwrap();
+    drop(owner);
+    let reopened = Owner::open(host.clone())
+        .await
+        .unwrap()
+        .snapshot()
+        .await
+        .unwrap();
+    assert!(reopened.record.draft.is_empty());
+    assert_eq!(reopened.record.messages[0]["content"], text);
+    situate_core::sync_portable_conversations::capture_stream(
+        &host.storage,
+        std::io::sink(),
+        1 << 22,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
 async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
     for text in ["a".repeat(70 * 1024), "\"".repeat(34 * 1024)] {
         let host = Fixture::new();

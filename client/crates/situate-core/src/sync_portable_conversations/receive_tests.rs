@@ -1026,6 +1026,58 @@ fn receive_deleted_copy(skipped: bool, edited: bool, changed_before_deletion: bo
 }
 
 #[test]
+fn independently_edited_physical_drafts_survive_an_intervening_deletion() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = c.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    let edit_draft = |store: &Storage, id: &str, text: &str| {
+        let mut meta = store.read_conversation_metadata(id).unwrap().unwrap();
+        meta.legacy_draft = Some(json!({"text":text,"attachments":[],"references":[]}));
+        store
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap();
+    };
+    edit_draft(&publisher, "retained", "Shared");
+    let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        store.delete_conversation("retained").unwrap();
+        step(&capture(store), &base, &edit)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    let id = local.list_conversations_for_navigation().unwrap()[0]
+        .id
+        .clone();
+    publisher.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    edit_draft(&local, &id, "Local");
+    edit_draft(&remote, &id, "Remote");
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    step(&capture(&local), &deleted, &published)
+        .expect("retain both physical drafts")
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    let mut drafts = local
+        .list_conversations_for_navigation()
+        .unwrap()
+        .into_iter()
+        .map(|chat| local.read_conversation(&chat.id).unwrap().unwrap().draft)
+        .collect::<Vec<_>>();
+    drafts.sort();
+    assert_eq!(drafts, ["Local", "Remote"]);
+}
+
+#[test]
 fn an_archived_physical_copy_survives_an_intervening_deletion_publication() {
     for advance in [false, true] {
         let a = Fixture::new();

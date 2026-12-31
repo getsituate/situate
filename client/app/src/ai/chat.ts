@@ -1399,6 +1399,7 @@ export function workspaceChat(
     input?: ConversationInput,
     canStart = live,
     initialTitle?: string,
+    submitting = false,
   ): Promise<void> {
     if (!current.state.ephemeral && !current.initialConversation) return;
     try {
@@ -1472,6 +1473,15 @@ export function workspaceChat(
             if (error === "native.ai.conversation.tooLargeToSave") {
               // Size validation precedes creation, so a retry can use the edited input.
               current.creationAttempted = undefined;
+              if (submitting && input && canStart()) {
+                // A message can fit in history even when it cannot fit in metadata.
+                current.initialConversation = {
+                  ...current.initialConversation,
+                  draft: "",
+                  runtime: emptyRuntime(),
+                };
+                return startConversation(input, canStart, initialTitle);
+              }
               current.initialInput = undefined;
               current.initialConversation = undefined;
               throw error;
@@ -1632,6 +1642,8 @@ export function workspaceChat(
         await startConversation(
           captured,
           () => live() && !preparation.signal.aborted,
+          undefined,
+          true,
         );
       if (preparation.signal.aborted || !live()) return;
       await load();

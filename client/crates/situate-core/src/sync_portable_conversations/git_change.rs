@@ -674,16 +674,15 @@ fn next_chat(
             .and_then(|tree| entry(tree, id))
             .or_else(|| copy_bases.get(id).copied());
         let previous = snapshot.identities.physical(id);
+        let mut installed = None;
         if old.is_none()
             && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
             && current != Some(there)
         {
             let predecessor = snapshot.identities.predecessor(id);
-            let installed = if current.is_some() {
-                snapshot.installed_copy(id)?
-            } else {
-                None
-            };
+            if current.is_some() {
+                installed = snapshot.installed_copy(id)?;
+            }
             if installed.is_some() && installed == verified.chat_digest(id) {
                 old = Some(there);
             } else if installed.is_some() && installed == snapshot.verified.chat_digest(id) {
@@ -748,7 +747,7 @@ fn next_chat(
                 if here != there && metadata::different_inputs(repo, here, there)? =>
             {
                 // With a deleted base, revision order cannot establish title ancestry.
-                competing_titles = previous != id;
+                competing_titles = previous != id || installed.is_some();
                 Some(there)
             }
             (None, Some(here), Some(there))
