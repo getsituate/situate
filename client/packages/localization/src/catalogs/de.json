@@ -106,8 +106,6 @@
   "localization.readOnly": "Dieser Arbeitsbereich ist schreibgeschützt. Seine Einstellungen lassen sich hier nicht ändern.",
   "localization.saved": "Einstellungen gespeichert.",
   "localization.retry": "Erneut versuchen",
-  "settings.formats.symbol": "Aa",
-  "settings.aiAccess.symbol": "✦",
   "settings.title": "Einstellungen",
   "userGuide.title": "Handbuch",
   "userGuide.allGuides": "Alle Anleitungen",

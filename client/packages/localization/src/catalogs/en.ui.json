@@ -154,7 +154,6 @@
   "sounds.saveFailed": "Couldn’t save this sound setting on this device.",
   "sounds.playFailed": "Couldn’t play the sound. Check your audio output.",
   "settings.appearance.title": "Appearance",
-  "settings.appearance.symbol": "◐",
   "settings.appearance.accentColor": "Accent color",
   "settings.appearance.theme": "Theme",
   "settings.appearance.themeInfo": "About plugin themes",
