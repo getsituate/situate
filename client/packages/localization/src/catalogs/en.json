@@ -85,6 +85,7 @@
   "ai.connections.empty": "Connect a provider to use AI. Your notes and chats are still here.",
   "ai.connections.selected": "Selected for this workspace",
   "ai.connections.ready": "Connected",
+  "ai.connections.unverified": "Couldn’t check the connection status.",
   "ai.connections.signInNeeded": "Sign in on this device to use this connection.",
   "ai.connections.select": "Use connection",
   "ai.connections.reconnect": "Reconnect",

@@ -239,6 +239,10 @@ pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(
 }
 pub(super) fn status(storage: &Storage, connection: &Connection, rejected: bool) -> Status {
     let mut status = model::status(storage, &connection.config, rejected);
+    if let Err(reason) = connection.check_renewal() {
+        status.available = false;
+        status.reason = Some(reason);
+    }
     status.catalog = catalog(connection);
     model::resolve_status(storage, &connection.config, status)
 }
@@ -389,7 +393,7 @@ fn refresh_catalog(
     let gate = || tauri::async_runtime::block_on(state.credential_guard(scope, &token));
     let snapshot = {
         let _gate = gate()?;
-        let (storage, _lock, mut connection) =
+        let (storage, lock, connection) =
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
                 let lock = storage.lock_credentials()?;
@@ -404,7 +408,7 @@ fn refresh_catalog(
             return Ok(None);
         }
         let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;
-        if expired {
+        let renewed = if expired {
             let context = conversations::Context::new(
                 app.clone(),
                 window.into(),
@@ -428,17 +432,26 @@ fn refresh_catalog(
             if let Some(operation) = diagnostic {
                 operation.result(&result);
             }
-            connection = result?;
+            result
         } else {
             // A second iOS workspace write claim waits for the first one to end.
             drop(storage);
+            Ok(connection)
+        };
+        let snapshot = renewed.and_then(|connection| {
+            with_authorization_session(app, window, session, |location| {
+                let storage = unrecovered_storage(app, location)?;
+                let record = capture_record(&storage, &connection)?;
+                let fingerprint = catalog_fingerprint(&storage, &keys, &id)?;
+                Ok((record, fingerprint, connection))
+            })
+        });
+        if expired {
+            native_model::publish_renewal(lock, || {
+                let _ = app.emit_to(window, "ai-models-changed", scope);
+            });
         }
-        with_authorization_session(app, window, session, |location| {
-            let storage = unrecovered_storage(app, location)?;
-            let record = capture_record(&storage, &connection)?;
-            let fingerprint = catalog_fingerprint(&storage, &keys, &id)?;
-            Ok((record, fingerprint, connection))
-        })?
+        snapshot?
     };
     let (record, fingerprint, mut connection) = snapshot;
     let observed = fetch_for_app(app, &connection);

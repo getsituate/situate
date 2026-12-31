@@ -491,7 +491,7 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     storage.select_connection(b_id).unwrap();
     let state = Ai::default();
     state
-        .set_access_issue("scope", a_id, Some(AccessIssue::RequestRejected))
+        .reject_request("scope", a_id, 0)
         .unwrap();
     assert!(!state.is_rejected("scope", Some(b_id)).unwrap());
     assert!(!state.is_rejected("other", Some(a_id)).unwrap());

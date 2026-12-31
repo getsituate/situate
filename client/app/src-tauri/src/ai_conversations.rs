@@ -756,6 +756,7 @@ impl Host for NativeHost {
                         let storage = storage(&context.app, location)?;
                         let _credentials = storage.lock_credentials()?;
                         let connection = load_conversation(&storage, &context.app, &conversation)?;
+                        connection.check_renewal()?;
                         if context.app.state::<Ai>().is_rejected(
                             &context.scope,
                             connection.config.connection_id.as_deref(),
@@ -3519,6 +3520,7 @@ fn model_check_choice(
     storage: &Storage,
 ) -> Result<(model::Choice, String), String> {
     let connection = load(storage, &context.app)?;
+    connection.check_renewal()?;
     if context
         .app
         .state::<Ai>()

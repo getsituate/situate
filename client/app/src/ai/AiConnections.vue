@@ -86,18 +86,26 @@ async function refresh(): Promise<void> {
   const request = ++revision;
   loading.value = true;
   error.value = "";
-  try {
-    const [items, status] = await Promise.all([
-      listConnections(props.scope),
-      getStatus(props.scope),
-    ]);
-    if (request !== revision) return;
-    connections.value = items;
-    selected.value = status.config?.connectionId;
-  } catch (reason) {
-    if (request === revision) error.value = reason;
-  } finally {
-    if (request === revision) loading.value = false;
+  const [items, status] = await Promise.allSettled([
+    listConnections(props.scope),
+    getStatus(props.scope),
+  ]);
+  if (request !== revision) return;
+  loading.value = false;
+  selected.value =
+    status.status === "fulfilled"
+      ? status.value.config?.connectionId
+      : undefined;
+  if (items.status === "fulfilled") {
+    connections.value = items.value;
+    if (status.status === "rejected") error.value = status.reason;
+  } else {
+    connections.value = connections.value.map((item) => ({
+      ...item,
+      available: false,
+      reason: "ai.connections.unverified",
+    }));
+    error.value = items.reason;
   }
 }
 watch(

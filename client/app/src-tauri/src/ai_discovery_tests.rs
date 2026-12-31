@@ -503,9 +503,188 @@ fn browser() -> Connection {
             client_id: "synthetic-client".into(),
             subject: "synthetic-subject".into(),
             scopes: vec!["chatgpt.tokens.use.direct".into()],
+            refresh_block: None,
         }),
     }
 }
+#[test]
+fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let config = config("openai", AuthKind::Oauth);
+    let id = config.connection_id.as_deref().unwrap();
+    let legacy = json!({
+        "config": config, "key": "",
+        "oauth": {
+            "access":"synthetic-access","refresh":"synthetic-refresh","expires":1,
+            "clientId":"synthetic-client","subject":"synthetic-subject",
+            "scopes":["chatgpt.tokens.use.direct"]
+        }
+    });
+    storage
+        .save_connection(
+            &workspace.keys,
+            id,
+            legacy["config"].clone(),
+            &serde_json::to_vec(&legacy).unwrap(),
+            false,
+        )
+        .unwrap();
+    let mut connection = workspace.load(id);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(REJECTED.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(REJECTED));
+    storage
+        .rename_connection(&workspace.keys, id, "Renamed")
+        .unwrap();
+    drop(_lease);
+    let reopened = workspace.storage();
+    let _lease = reopened.lock_credentials().unwrap();
+    let mut connection = workspace.load(id);
+    let unavailable = status(&reopened, &connection, false);
+    assert!(!unavailable.available);
+    assert_eq!(unavailable.reason.as_deref(), Some(REJECTED));
+    assert_eq!(
+        native_model::begin_rotation(&reopened, &workspace.keys, &mut connection)
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
+    let old = connection.oauth.as_ref().unwrap();
+    assert_eq!(old.client_id, "synthetic-client");
+    assert_eq!(old.subject, "synthetic-subject");
+    connection.oauth = browser().oauth;
+    connection.oauth.as_mut().unwrap().refresh = "replacement".into();
+    workspace.save(&connection, true);
+    assert!(status(&reopened, &workspace.load(id), false).available);
+}
+
+#[test]
+fn interrupted_rotation_and_failed_replacement_never_replay_the_old_grant() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.refresh = "rotated".into();
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        native_model::finish_rotation(
+            &storage,
+            &workspace.keys,
+            snapshot,
+            connection,
+            Ok(replacement)
+        )
+        .is_err()
+    );
+    drop(_lease);
+    workspace
+        .keys
+        .fail_write
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let reopened = workspace.storage();
+    recover_storage(&reopened, &workspace.keys).unwrap();
+    let _lease = reopened.lock_credentials().unwrap();
+    let mut retained = workspace.load(&id);
+    assert_eq!(
+        retained.oauth.as_ref().unwrap().refresh,
+        "synthetic-refresh"
+    );
+    let unavailable = status(&reopened, &retained, false);
+    assert!(!unavailable.available);
+    assert_eq!(unavailable.reason.as_deref(), Some(REFRESH_UNCONFIRMED));
+    assert_eq!(
+        native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
+            .err()
+            .as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+}
+
+#[test]
+fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(REFRESH_UNCONFIRMED.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(REFRESH_UNCONFIRMED));
+    let mut notified = false;
+    native_model::publish_renewal(lock, || {
+        let reopened = workspace.storage();
+        let _lease = reopened.lock_credentials().unwrap();
+        let mut retained = workspace.load(&id);
+        assert_eq!(
+            native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
+                .err()
+                .as_deref(),
+            Some(REFRESH_UNCONFIRMED)
+        );
+        notified = true;
+    });
+    assert!(notified);
+}
+
+#[test]
+fn retryable_failure_releases_the_grant_and_success_replaces_it() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.refresh = "rotated".into();
+    replacement.expires = u64::MAX;
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(crate::openai_oauth::ERROR.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(crate::openai_oauth::ERROR));
+    let mut retry = workspace.load(&id);
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(replacement))
+        .unwrap();
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    assert_eq!(saved.oauth.unwrap().refresh, "rotated");
+}
+
 #[tokio::test]
 async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_transport() {
     let workspace = Workspace::new();

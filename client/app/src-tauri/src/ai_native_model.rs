@@ -173,11 +173,16 @@ async fn execute_admitted(
         })
         .await?;
     let connection = match rotation {
-        Some((_lock, storage)) => {
-            refresh(context, storage, connection, token.clone(), diagnostic).await?
+        Some((lock, storage)) => {
+            let result = refresh(context, storage, connection, token.clone(), diagnostic).await;
+            publish_renewal(lock, || access_changed(context));
+            result?
         }
         None => connection,
     };
+    let generation = state
+        .access_state(&context.scope, choice.connection.connection_id.as_deref())?
+        .generation;
     drop(gate);
     context.validate()?;
     if token.is_cancelled() {
@@ -282,7 +287,7 @@ async fn execute_admitted(
     if let Err(error) = &result {
         if error == REJECTED
             && let Some(id) = choice.connection.connection_id.as_deref()
-            && state.set_access_issue(&context.scope, id, Some(AccessIssue::RequestRejected))?
+            && state.reject_request(&context.scope, id, generation)?
         {
             access_changed(context);
         }
@@ -353,16 +358,21 @@ fn access_changed(context: &Context) {
         .emit_to(&context.window, "ai-models-changed", &context.scope);
 }
 
+pub(super) fn publish_renewal(lock: situate_core::ai_storage::StorageLock, notify: impl FnOnce()) {
+    // A settings read may need the same lock to recover a pending credential publication.
+    drop(lock);
+    notify();
+}
+
 impl Ai {
     pub(super) async fn renew_access(
         &self,
         scope: &str,
         id: &str,
         renew: impl Future<Output = Result<Connection, String>>,
-        changed: impl FnOnce(),
     ) -> Result<Connection, String> {
         // Other requests may have been admitted before the previous refresh finished.
-        if self.access_issue(scope, Some(id))? == Some(AccessIssue::RefreshRejected) {
+        if self.access_state(scope, Some(id))?.issue == Some(AccessIssue::RefreshRejected) {
             return Err(REJECTED.into());
         }
         let result = renew.await;
@@ -370,16 +380,58 @@ impl Ai {
             Ok(_) => None,
             Err(error) if error == REJECTED => Some(AccessIssue::RefreshRejected),
             Err(error) if error == crate::openai_oauth::ERROR => Some(AccessIssue::RefreshFailed),
-            Err(_) => return result,
+            Err(_) => None,
         };
-        if self.set_access_issue(scope, id, issue)? {
-            changed();
+        {
+            let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+            let state = states.entry((scope.into(), id.into())).or_default();
+            state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
+            state.issue = issue;
         }
         if issue == Some(AccessIssue::RefreshFailed) {
             return Err(REFRESH_FAILED.into());
         }
         result
     }
+}
+
+pub(super) fn begin_rotation(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    connection: &mut Connection,
+) -> Result<Option<CredentialSnapshot>, String> {
+    connection.check_renewal()?;
+    let snapshot = credential_snapshot(storage, connection, keys)?;
+    // A provider can consume the old grant even if the app stops before saving its replacement.
+    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
+        Some(crate::openai_oauth::RefreshBlock::Unconfirmed);
+    let bytes = serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?;
+    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
+    Ok(snapshot)
+}
+
+pub(super) fn finish_rotation(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    snapshot: Option<CredentialSnapshot>,
+    mut connection: Connection,
+    result: Result<crate::openai_oauth::Credential, String>,
+) -> Result<Connection, String> {
+    let outcome = match result {
+        Ok(grant) => {
+            connection.oauth = Some(grant);
+            Ok(())
+        }
+        Err(error) if error == REFRESH_UNCONFIRMED => return Err(error),
+        Err(error) => {
+            connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
+                (error == REJECTED).then_some(crate::openai_oauth::RefreshBlock::Rejected);
+            Err(error)
+        }
+    };
+    let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
+    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
+    outcome.map(|()| connection)
 }
 
 pub(super) async fn refresh(
@@ -399,35 +451,34 @@ pub(super) async fn refresh(
         }
         let keys = OsKeys(context.app.clone());
         let prepared_context = context.clone();
-        let (storage, authenticated, keys, expected) = context
+        let (storage, connection, keys, expected) = context
             .blocking(move || {
-                prepared_context.validate()?;
-                let expected = credential_snapshot(&storage, &connection, &keys)?;
-                Ok((storage, connection, keys, expected))
+                prepared_context.with_location(|_| {
+                    let expected = begin_rotation(&storage, &keys, &mut connection)?;
+                    Ok((storage, connection, keys, expected))
+                })
             })
             .await?;
-        connection = authenticated;
-        context.validate()?;
-        if token.is_cancelled() {
-            return Err("native.ai.response.stopped".into());
-        }
         // Rotating credentials must be retained even when Stop arrives after dispatch.
-        connection.oauth =
-            Some(crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await?);
-        let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
+        let result = if token.is_cancelled() {
+            Err("native.ai.response.stopped".into())
+        } else {
+            context.validate()?;
+            crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await
+        };
         let save_context = context.clone();
         context
             .blocking(move || {
-                save_context
-                    .with_location(|_| save_rotated_credentials(&storage, &keys, expected, &bytes))
+                save_context.with_location(|_| {
+                    finish_rotation(&storage, &keys, expected, connection, result)
+                })
             })
-            .await?;
-        Ok(connection)
+            .await
     };
     context
         .app
         .state::<Ai>()
-        .renew_access(&context.scope, &id, renew, || access_changed(context))
+        .renew_access(&context.scope, &id, renew)
         .await
 }
 

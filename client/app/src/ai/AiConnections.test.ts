@@ -218,6 +218,36 @@ test("a fresh device offers ordinary setup without move, copy or association act
     button(wrapper, "ai.connections.add").attributes("disabled"),
   ).toBeUndefined();
 });
+test("partial reload failures never leave a stale connection marked as ready", async () => {
+  const wrapper = mount(AiConnections, {
+    props: { scope: "garden", statusRevision: 0 },
+  });
+  await flushPromises();
+  const work = () => wrapper.findAll("li")[1].text();
+  expect(work()).toContain("⟦ai.connections.ready⟧");
+  vi.mocked(listConnections).mockRejectedValueOnce("native.ai.storage.busy");
+  await wrapper.setProps({ statusRevision: 1 });
+  await flushPromises();
+  expect(work()).not.toContain("⟦ai.connections.ready⟧");
+  expect(work()).toContain("⟦ai.connections.unverified⟧");
+
+  vi.mocked(listConnections).mockResolvedValueOnce([
+    first,
+    { ...second, available: false, reason: "native.ai.access.rejected" },
+  ]);
+  vi.mocked(getStatus).mockRejectedValueOnce("native.ai.storage.busy");
+  await wrapper.setProps({ statusRevision: 2 });
+  await flushPromises();
+  expect(work()).toContain("⟦native.ai.access.rejected⟧");
+  expect(wrapper.text()).not.toContain("⟦ai.connections.selected⟧");
+  expect(wrapper.get("[role=alert]").text()).toContain(
+    "⟦native.ai.storage.busy⟧",
+  );
+  await wrapper.get(".connection-retry").trigger("click");
+  await flushPromises();
+  expect(work()).toContain("⟦ai.connections.ready⟧");
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+});
 test("a connection list error still lets the user open setup", async () => {
   vi.mocked(listConnections).mockRejectedValue("native.ai.storage.busy");
   const wrapper = mount(AiConnections, { props: { scope: "garden" } });

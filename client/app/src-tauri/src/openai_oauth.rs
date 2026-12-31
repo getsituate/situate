@@ -69,6 +69,13 @@ pub(super) fn diagnostic_error(
     ERROR.into()
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefreshBlock {
+    Unconfirmed,
+    Rejected,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Credential {
@@ -78,6 +85,8 @@ pub struct Credential {
     pub client_id: String,
     pub subject: String,
     pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_block: Option<RefreshBlock>,
 }
 impl Credential {
     pub fn expired(&self) -> bool {
@@ -465,6 +474,7 @@ fn credential_diagnosed(
         client_id,
         subject,
         scopes,
+        refresh_block: None,
     })
 }
 async fn request_json_diagnosed(
@@ -475,6 +485,14 @@ async fn request_json_diagnosed(
     stage: &'static str,
 ) -> Result<Value, String> {
     checkpoint(trace, stage);
+    let unreadable = |reason| {
+        let error = diagnostic_error(trace, stage, reason);
+        if stage == "token_refresh" {
+            crate::ai::REFRESH_UNCONFIRMED.into()
+        } else {
+            error
+        }
+    };
     let operation = async {
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -492,15 +510,16 @@ async fn request_json_diagnosed(
             .send()
             .await
             .map_err(|error| {
-                diagnostic_error(
-                    trace,
-                    stage,
-                    if error.is_timeout() {
-                        "timeout"
-                    } else {
-                        "transport"
-                    },
-                )
+                let reason = if error.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport"
+                };
+                if error.is_connect() || error.is_builder() {
+                    diagnostic_error(trace, stage, reason)
+                } else {
+                    unreadable(reason)
+                }
             })?;
         let status = response.status();
         if let Some(trace) = trace {
@@ -539,23 +558,18 @@ async fn request_json_diagnosed(
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| {
-                diagnostic_error(
-                    trace,
-                    stage,
-                    if error.is_timeout() {
-                        "timeout"
-                    } else {
-                        "transport"
-                    },
-                )
+                unreadable(if error.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport"
+                })
             })?;
             if bytes.len() + chunk.len() > 65_536 {
-                return Err(diagnostic_error(trace, stage, "response_too_large"));
+                return Err(unreadable("response_too_large"));
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| diagnostic_error(trace, stage, "response_invalid"))
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("response_invalid"))
     };
     tokio::select! { biased; _ = cancel.cancelled() => Err(CANCELLED.into()), result = operation => result }
 }
@@ -599,6 +613,7 @@ async fn refresh_at(
         now(),
         trace,
     )
+    .map_err(|_| crate::ai::REFRESH_UNCONFIRMED.to_owned())
 }
 
 #[cfg(test)]
@@ -731,6 +746,13 @@ mod tests {
         status: u16,
         body: String,
     ) -> (String, tokio::task::JoinHandle<String>) {
+        let reply = format!(
+            "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        raw_server(reply).await
+    }
+    async fn raw_server(reply: String) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/token", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -755,10 +777,6 @@ mod tests {
                 .unwrap();
             let mut bytes = vec![0; size];
             socket.read_exact(&mut bytes).await.unwrap();
-            let reply = format!(
-                "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
             socket.write_all(reply.as_bytes()).await.unwrap();
             String::from_utf8(bytes).unwrap()
         });
@@ -823,12 +841,30 @@ mod tests {
         assert!(!body.contains("client_secret"));
     }
     #[tokio::test]
+    async fn losing_the_response_after_dispatch_leaves_the_rotation_unconfirmed() {
+        let old = credential(&tokens(), "client".into(), "subject".into(), now()).unwrap();
+        for reply in ["", "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{"] {
+            let (url, task) = raw_server(reply.into()).await;
+            let result = refresh_at(&url, &old, &CancellationToken::new(), None).await;
+            assert!(task.await.unwrap().contains("grant_type=refresh_token"));
+            assert_eq!(
+                result.err().as_deref(),
+                Some(crate::ai::REFRESH_UNCONFIRMED)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn http_errors_and_invalid_grants_are_sanitized_and_cancellation_ends_exchange() {
-        for (status, body) in [
-            (400, "provider-private-body".into()),
-            (302, "redirect-private-body".into()),
-            (200, "private-invalid-json".into()),
-            (200, "{}".into()),
+        for (status, body, expected) in [
+            (400, "provider-private-body".into(), ERROR),
+            (302, "redirect-private-body".into(), ERROR),
+            (
+                200,
+                "private-invalid-json".into(),
+                crate::ai::REFRESH_UNCONFIRMED,
+            ),
+            (200, "{}".into(), crate::ai::REFRESH_UNCONFIRMED),
         ] {
             let (url, task) = server(status, body).await;
             let error = refresh_at(
@@ -847,7 +883,7 @@ mod tests {
             .err()
             .unwrap();
             task.await.unwrap();
-            assert_eq!(error, ERROR);
+            assert_eq!(error, expected);
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/token", listener.local_addr().unwrap());

@@ -43,6 +43,7 @@ mod storage_releases;
 const NETWORK_ERROR: &str = "native.ai.request.failed";
 pub(crate) const REJECTED: &str = "native.ai.access.rejected";
 const REFRESH_FAILED: &str = "native.ai.request.refreshFailed";
+pub(crate) const REFRESH_UNCONFIRMED: &str = "native.ai.request.refreshUnconfirmed";
 const KEY_ERROR: &str = "native.ai.access.keyStorage";
 #[cfg(any(test, feature = "native-smoke"))]
 const CATALOG: &str = include_str!("../../src/ai/catalog.generated.json");
@@ -126,6 +127,16 @@ struct Connection {
     key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<crate::openai_oauth::Credential>,
+}
+impl Connection {
+    fn check_renewal(&self) -> Result<(), String> {
+        use crate::openai_oauth::RefreshBlock;
+        match self.oauth.as_ref().and_then(|grant| grant.refresh_block) {
+            Some(RefreshBlock::Unconfirmed) => Err(REFRESH_UNCONFIRMED.into()),
+            Some(RefreshBlock::Rejected) => Err(REJECTED.into()),
+            None => Ok(()),
+        }
+    }
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,12 +290,19 @@ enum AccessIssue {
     RefreshFailed,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ConnectionAccess {
+    issue: Option<AccessIssue>,
+    // Token rotation invalidates late HTTP responses, not a conversation continuation.
+    generation: u64,
+    continuation_epoch: u64,
+}
+
 #[derive(Default)]
 pub struct Ai {
     active: ActiveRuns,
     closing: Mutex<HashSet<String>>,
-    access_issues: Mutex<HashMap<(String, String), AccessIssue>>,
-    credential_epochs: Mutex<HashMap<(String, String), u64>>,
+    access: Mutex<HashMap<(String, String), ConnectionAccess>>,
     catalog_refreshes: Mutex<HashSet<(String, String)>>,
     storage_releases: Mutex<HashMap<String, std::sync::Arc<storage_releases::Releases>>>,
     logins: Mutex<HashMap<String, std::sync::Arc<login::Login>>>,
@@ -837,7 +855,9 @@ fn load_connection_for_use(
     id: Option<&str>,
 ) -> Result<Connection, String> {
     storage.upgrade_connection_for_use(&OsKeys(app.clone()), id)?;
-    load_connection_id(storage, app, id)
+    let connection = load_connection_id(storage, app, id)?;
+    connection.check_renewal()?;
+    Ok(connection)
 }
 fn load_conversation(
     storage: &Storage,
@@ -849,46 +869,39 @@ fn load_conversation(
     load_connection_id(storage, app, Some(&record.id))
 }
 impl Ai {
-    fn access_issue(
+    fn access_state(
         &self,
         scope: &str,
         connection: Option<&str>,
-    ) -> Result<Option<AccessIssue>, String> {
+    ) -> Result<ConnectionAccess, String> {
         Ok(self
-            .access_issues
+            .access
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .get(&(scope.into(), connection.unwrap_or_default().into()))
-            .copied())
+            .copied()
+            .unwrap_or_default())
     }
     fn is_rejected(&self, scope: &str, connection: Option<&str>) -> Result<bool, String> {
         Ok(matches!(
-            self.access_issue(scope, connection)?,
+            self.access_state(scope, connection)?.issue,
             Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected)
         ))
     }
-    fn set_access_issue(
-        &self,
-        scope: &str,
-        id: &str,
-        issue: Option<AccessIssue>,
-    ) -> Result<bool, String> {
-        let mut issues = self.access_issues.lock().map_err(|_| NETWORK_ERROR)?;
-        let key = (scope.to_owned(), id.to_owned());
-        // A late model response cannot make a rejected refresh token usable again.
-        if issue == Some(AccessIssue::RequestRejected)
-            && issues.get(&key) == Some(&AccessIssue::RefreshRejected)
-        {
+    fn reject_request(&self, scope: &str, id: &str, generation: u64) -> Result<bool, String> {
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states.entry((scope.into(), id.into())).or_default();
+        if state.generation != generation || state.issue.is_some() {
             return Ok(false);
         }
-        let previous = match issue {
-            Some(issue) => issues.insert(key, issue),
-            None => issues.remove(&key),
-        };
-        Ok(previous != issue)
+        state.issue = Some(AccessIssue::RequestRejected);
+        Ok(true)
     }
     fn apply_access_issue(&self, scope: &str, id: &str, status: &mut Status) -> Result<(), String> {
-        match self.access_issue(scope, Some(id))? {
+        if !status.available {
+            return Ok(());
+        }
+        match self.access_state(scope, Some(id))?.issue {
             Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected) => {
                 status.available = false;
                 status.reason = Some(REJECTED.into());
@@ -951,53 +964,40 @@ impl Ai {
         releases.track_failed(access, error);
     }
     pub(crate) fn relocate_setup(&self, old: &str, new: &str) {
-        let mut epochs = self
-            .credential_epochs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut issues = self.access_issues.lock().unwrap_or_else(|e| e.into_inner());
-        epochs.retain(|(scope, _), _| scope != new);
-        issues.retain(|(scope, _), _| scope != new);
-        for ((scope, id), epoch) in std::mem::take(&mut *epochs) {
-            epochs.insert((if scope == old { new.into() } else { scope }, id), epoch);
-        }
-        for ((scope, id), issue) in std::mem::take(&mut *issues) {
-            issues.insert((if scope == old { new.into() } else { scope }, id), issue);
+        let mut states = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        states.retain(|(scope, _), _| scope != new);
+        for ((scope, id), access) in std::mem::take(&mut *states) {
+            states.insert((if scope == old { new.into() } else { scope }, id), access);
         }
     }
 
     fn continuation_epoch(&self, scope: &str, connection: Option<&str>) -> Result<u64, String> {
-        Ok(self
-            .credential_epochs
-            .lock()
-            .map_err(|_| NETWORK_ERROR)?
-            .get(&(scope.into(), connection.unwrap_or_default().into()))
-            .copied()
-            .unwrap_or(0))
-    }
-    fn advance_credential_epoch(
-        &self,
-        scope: &str,
-        connection: Option<&str>,
-    ) -> Result<(), String> {
-        let mut epochs = self.credential_epochs.lock().map_err(|_| NETWORK_ERROR)?;
-        let epoch = epochs
-            .entry((scope.into(), connection.unwrap_or_default().into()))
-            .or_default();
-        *epoch = epoch.checked_add(1).ok_or(NETWORK_ERROR)?;
-        Ok(())
+        Ok(self.access_state(scope, connection)?.continuation_epoch)
     }
     fn clear_rejected(&self, scope: &str, connection: Option<&str>) -> Result<(), String> {
-        self.advance_credential_epoch(scope, connection)?;
-        self.set_access_issue(scope, connection.unwrap_or_default(), None)?;
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states
+            .entry((scope.into(), connection.unwrap_or_default().into()))
+            .or_default();
+        state.continuation_epoch = state
+            .continuation_epoch
+            .checked_add(1)
+            .ok_or(NETWORK_ERROR)?;
+        state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
+        state.issue = None;
         Ok(())
     }
     fn model_changed(&self, scope: &str, connection: Option<&str>) -> Result<(), String> {
-        self.advance_credential_epoch(scope, connection)?;
-        let key = (scope.to_owned(), connection.unwrap_or_default().to_owned());
-        let mut issues = self.access_issues.lock().map_err(|_| NETWORK_ERROR)?;
-        if issues.get(&key) == Some(&AccessIssue::RequestRejected) {
-            issues.remove(&key);
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states
+            .entry((scope.into(), connection.unwrap_or_default().into()))
+            .or_default();
+        state.continuation_epoch = state
+            .continuation_epoch
+            .checked_add(1)
+            .ok_or(NETWORK_ERROR)?;
+        if state.issue == Some(AccessIssue::RequestRejected) {
+            state.issue = None;
         }
         Ok(())
     }
@@ -1966,7 +1966,7 @@ async fn prepare_refresh<K: KeyStore + Send + 'static>(
 fn save_rotated_credentials(
     storage: &Storage,
     keys: &impl KeyStore,
-    expected: Option<CredentialSnapshot>,
+    expected: Option<&CredentialSnapshot>,
     bytes: &[u8],
 ) -> Result<(), String> {
     #[cfg(test)]
@@ -2006,7 +2006,7 @@ where
             let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
             // A successful refresh may rotate the refresh token even if the chat was stopped.
             tauri::async_runtime::spawn_blocking(move || {
-                save_rotated_credentials(&storage, &keys, expected, &bytes)
+                save_rotated_credentials(&storage, &keys, expected.as_ref(), &bytes)
             })
             .await
             .map_err(|_| KEY_ERROR)??;
@@ -2204,6 +2204,7 @@ pub(crate) fn model_error_code(error: &str) -> &'static str {
         "native.ai.response.interrupted" => "interrupted",
         "native.ai.login.failed" | REFRESH_FAILED => "token_refresh_failed",
         "native.ai.access.keyStorage"
+        | REFRESH_UNCONFIRMED
         | "native.ai.access.required"
         | "native.ai.access.invalidReconnect" => "credential_unavailable",
         "native.ai.access.rejected" => "permission_denied",
@@ -2578,56 +2579,62 @@ pub(crate) mod tests {
                 client_id: "issued-client".into(),
                 subject: "synthetic-subject".into(),
                 scopes: vec!["chatgpt.tokens.use.direct".into()],
+                refresh_block: None,
             }),
         }
     }
     #[tokio::test]
     async fn rejected_refresh_blocks_queued_requests_until_reconnect() {
         let state = Ai::default();
-        let mut changes = 0;
         let result = state
-            .renew_access("garden", "work", async { Err(REJECTED.into()) }, || {
-                changes += 1
-            })
+            .renew_access("garden", "work", async { Err(REJECTED.into()) })
             .await;
         assert_eq!(result.err().as_deref(), Some(REJECTED));
-        assert!(
-            !state
-                .set_access_issue("garden", "work", Some(AccessIssue::RequestRejected))
-                .unwrap()
-        );
+        assert!(!state.reject_request("garden", "work", 0).unwrap());
         state.model_changed("garden", Some("work")).unwrap();
         let queued = state
-            .renew_access(
-                "garden",
-                "work",
-                async { panic!("reused rejected grant") },
-                || changes += 1,
-            )
+            .renew_access("garden", "work", async { panic!("reused rejected grant") })
             .await;
         assert_eq!(queued.err().as_deref(), Some(REJECTED));
-        assert_eq!(changes, 1);
+
         assert!(!state.is_rejected("other", Some("work")).unwrap());
         assert!(!state.is_rejected("garden", Some("personal")).unwrap());
         state.clear_rejected("garden", Some("work")).unwrap();
         assert!(
             state
-                .renew_access(
-                    "garden",
-                    "work",
-                    async { Ok(browser_connection(u64::MAX)) },
-                    || {}
-                )
+                .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) },)
                 .await
                 .is_ok()
         );
     }
 
     #[tokio::test]
+    async fn late_unauthorized_response_does_not_reject_a_renewed_grant() {
+        let state = Ai::default();
+        let access = || state.access_state("garden", Some("work")).unwrap();
+        let original = access();
+        state
+            .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) })
+            .await
+            .unwrap();
+        assert!(
+            !state
+                .reject_request("garden", "work", original.generation)
+                .unwrap()
+        );
+        assert!(!state.is_rejected("garden", Some("work")).unwrap());
+        assert_eq!(access().continuation_epoch, original.continuation_epoch);
+        assert!(
+            state
+                .reject_request("garden", "work", access().generation)
+                .unwrap()
+        );
+        assert!(state.is_rejected("garden", Some("work")).unwrap());
+    }
+
+    #[tokio::test]
     async fn failed_refresh_is_visible_and_retryable_until_the_next_success() {
         let state = Ai::default();
-        let mut changes = 0;
-        let mut changed = || changes += 1;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".situate")).unwrap();
         let storage = Storage::open(&dir.path().canonicalize().unwrap(), "garden").unwrap();
@@ -2641,28 +2648,19 @@ pub(crate) mod tests {
             status
         };
         let result = state
-            .renew_access(
-                "garden",
-                "work",
-                async { Err(crate::openai_oauth::ERROR.into()) },
-                &mut changed,
-            )
+            .renew_access("garden", "work", async {
+                Err(crate::openai_oauth::ERROR.into())
+            })
             .await;
         assert_eq!(result.err().as_deref(), Some(REFRESH_FAILED));
         assert!(status().available);
         assert_eq!(status().reason.as_deref(), Some(REFRESH_FAILED));
         state
-            .renew_access(
-                "garden",
-                "work",
-                async { Ok(browser_connection(u64::MAX)) },
-                &mut changed,
-            )
+            .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) })
             .await
             .unwrap();
         assert!(status().available);
         assert!(status().reason.is_none());
-        assert_eq!(changes, 2);
     }
 
     #[test]
