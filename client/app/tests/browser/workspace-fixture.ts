@@ -2863,6 +2863,15 @@ export async function workspaceFixture(
                   };
                 }
               } else {
+                const expected = args.expected as {
+                  connectionId: string;
+                  model: string;
+                };
+                if (
+                  expected.connectionId !== current.config?.connectionId ||
+                  expected.model !== current.selectedModel
+                )
+                  throw "native.ai.model.selectionChanged";
                 const key = `${current.config?.connectionId}/${current.selectedModel}`;
                 if (args.thinking === null) delete preferences.thinking[key];
                 else preferences.thinking[key] = String(args.thinking);

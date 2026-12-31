@@ -1723,6 +1723,80 @@ test("model changes are device-local commands independent of conversation conten
   );
   expect(actionCalls()).toEqual([]);
 });
+test.each(["high", null])(
+  "thinking edit %s uses the model and connection shown at selection",
+  async (thinking) => {
+    const chat = await ready();
+    await chat.selectThinking(thinking);
+    expect(mock.invoke).toHaveBeenCalledWith(
+      "ai_select_conversation_thinking",
+      {
+        scope: "scope",
+        conversation: "chat",
+        thinking,
+        expected: { connectionId: "connection", model: "chosen" },
+      },
+    );
+  },
+);
+
+test("renewal notifications during model selection reconcile the status once after the response", async () => {
+  const chat = await ready();
+  const response = deferred<unknown>();
+  const pending = {
+    ...status,
+    available: false,
+    reason: "native.ai.request.refreshing",
+  };
+  mock.invoke
+    .mockClear()
+    .mockImplementation((command, args) =>
+      command === "ai_select_conversation_model"
+        ? response.promise
+        : native(command, args),
+    );
+  const saving = chat.selectModel("chosen");
+  await refreshWorkspaceChats("scope");
+  await refreshWorkspaceChats("scope");
+  expect(chat.state.selectingModel).toBe(true);
+  expect(
+    mock.invoke.mock.calls.filter(([command]) => command === "ai_status"),
+  ).toHaveLength(0);
+  response.resolve(pending);
+  await saving;
+  expect(
+    mock.invoke.mock.calls.filter(([command]) => command === "ai_status"),
+  ).toHaveLength(1);
+  expect(chat.state.status).toMatchObject({
+    available: true,
+    reason: null,
+    selectedModel: "chosen",
+  });
+});
+
+test("a draft thinking override is not saved for a different recommendation", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = await ready("scope", id);
+  await chat.selectThinking("high");
+  mock.invoke.mockImplementation((command, args) =>
+    command === "ai_preview_conversation_status"
+      ? Promise.resolve({ ...status, selectedModel: "new-choice" })
+      : native(command, args),
+  );
+  await chat.refresh();
+  chat.state.draft = "Keep this draft";
+  const send = chat.send();
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(1);
+  finish("scope", id);
+  await send;
+  expect(
+    mock.invoke.mock.calls.filter(
+      ([command]) => command === "ai_select_conversation_thinking",
+    ),
+  ).toHaveLength(0);
+});
+
 test("stale status refresh cannot overwrite a newer chosen model", async () => {
   let statusReply!: (value: unknown) => void;
   mock.invoke.mockImplementation((command, args) =>

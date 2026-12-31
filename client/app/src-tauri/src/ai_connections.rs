@@ -98,6 +98,7 @@ pub async fn ai_preview_conversation_status(
     scope: String,
     model: Option<String>,
     thinking: Option<String>,
+    expected: Option<model::ModelOverride>,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
@@ -114,7 +115,11 @@ pub async fn ai_preview_conversation_status(
             let config: Config =
                 serde_json::from_value(record.config).map_err(|_| "native.ai.storage.invalid")?;
             Ok(model::preview_conversation_status(
-                &storage, &config, status, model, thinking,
+                &storage,
+                &config,
+                status,
+                model,
+                thinking.zip(expected),
             ))
         })
     })
@@ -340,6 +345,7 @@ pub async fn ai_select_conversation_thinking(
     scope: String,
     conversation: String,
     thinking: Option<String>,
+    expected: model::ModelOverride,
 ) -> Result<Status, String> {
     let authorization =
         crate::workspaces::storage_authorization_session(&app, window.label(), &scope)?;
@@ -347,7 +353,13 @@ pub async fn ai_select_conversation_thinking(
         persist_conversation_preferences(&app, window.label(), &authorization, |storage| {
             require_conversation(storage, &conversation)?;
             let connection = load_conversation(storage, &app, &conversation)?;
-            model::select_conversation_thinking(storage, &connection, &conversation, thinking)?;
+            model::select_conversation_thinking(
+                storage,
+                &connection,
+                &conversation,
+                thinking,
+                &expected,
+            )?;
             conversation_status(storage, &app, &scope, &conversation)
         })
     })

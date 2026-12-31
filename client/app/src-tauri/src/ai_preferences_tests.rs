@@ -144,7 +144,7 @@ fn preview_overrides_use_the_conversation_policy_without_writing_files() {
             &connection.config,
             discovery::status(&storage, &connection, ConnectionAccess::default()),
             model.map(str::to_owned),
-            thinking.map(str::to_owned),
+            thinking.map(|level| (level.to_owned(), target(&connection, "gpt-6.1-sol"))),
         )
     };
     let status = preview(Some("gpt-4o-mini"), None);
@@ -154,6 +154,10 @@ fn preview_overrides_use_the_conversation_policy_without_writing_files() {
     assert!(!status.model_inherited);
     assert!(status.thinking_inherited);
     assert_eq!(status.thinking_level.as_deref(), Some("off"));
+
+    let other = preview(Some("gpt-4o-mini"), Some("low"));
+    assert!(other.thinking_inherited);
+    assert_eq!(other.thinking_level.as_deref(), Some("off"));
 
     let status = preview(None, Some("low"));
     assert!(status.model_error.is_none());
@@ -262,6 +266,41 @@ fn account_bound_overrides_survive_default_changes_and_orphans_can_restore_inher
         .unwrap();
     assert!(storage.selected_connection().unwrap().is_none());
 }
+fn target(connection: &Connection, model: &str) -> ModelOverride {
+    ModelOverride {
+        connection_id: connection.config.connection_id.clone().unwrap(),
+        model: model.into(),
+    }
+}
+
+#[test]
+fn stale_thinking_writes_and_resets_cannot_change_another_model_or_account() {
+    let fixture = Fixture::new();
+    let storage = fixture.storage();
+    let mut connection = fixture.connect();
+    let other = fixture.connect();
+    storage.create_conversation("one", "").unwrap();
+    let initial = target(&connection, "gpt-6.1-sol");
+    let other_account = target(&other, "gpt-4o-mini");
+    connection.catalog = Some(discovery::Catalog {
+        source: discovery::Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Default::default()
+    });
+    let actual = target(&connection, "gpt-4o-mini");
+    select_conversation_thinking(&storage, &connection, "one", Some("off".into()), &actual).unwrap();
+    let before = storage.read_conversation_preferences("one").unwrap();
+    for stale in [initial, other_account] {
+        for level in [Some("recommended".into()), None] {
+            assert_eq!(
+                select_conversation_thinking(&storage, &connection, "one", level, &stale).err().as_deref(),
+                Some("native.ai.model.selectionChanged")
+            );
+            assert_eq!(storage.read_conversation_preferences("one").unwrap(), before);
+        }
+    }
+}
+
 #[test]
 fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_inheritance() {
     let fixture = Fixture::new();
@@ -280,7 +319,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
             .thinking,
         "high"
     );
-    select_conversation_thinking(&storage, &connection, "one", Some("recommended".into())).unwrap();
+    select_conversation_thinking(&storage, &connection, "one", Some("recommended".into()), &target(&connection, "gpt-6.1-sol")).unwrap();
     assert_eq!(
         admit_conversation(&storage, &connection, "one")
             .unwrap()
@@ -301,7 +340,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
     let serialized = serde_json::to_value(&status).unwrap();
     assert_eq!(serialized["inheritedThinkingLevel"], "high");
     assert_eq!(serialized["recommendedThinkingLevel"], "medium");
-    select_conversation_thinking(&storage, &connection, "one", Some("low".into())).unwrap();
+    select_conversation_thinking(&storage, &connection, "one", Some("low".into()), &target(&connection, "gpt-6.1-sol")).unwrap();
     let snapshot = admit_conversation(&storage, &connection, "one").unwrap();
     select_conversation_model(
         &storage,
@@ -329,7 +368,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
             .thinking,
         "low"
     );
-    select_conversation_thinking(&storage, &connection, "one", None).unwrap();
+    select_conversation_thinking(&storage, &connection, "one", None, &target(&connection, "gpt-6.1-sol")).unwrap();
     assert_eq!(
         admit_conversation(&storage, &connection, "one")
             .unwrap()
@@ -377,7 +416,7 @@ fn an_unavailable_saved_thinking_level_can_restore_inheritance() {
     );
     assert!(!status.thinking_inherited);
     assert_eq!(status.thinking_preference.as_deref(), Some("retired-level"));
-    select_conversation_thinking(&storage, &connection, "one", None).unwrap();
+    select_conversation_thinking(&storage, &connection, "one", None, &target(&connection, "gpt-6.1-sol")).unwrap();
     assert_eq!(
         admit_conversation(&storage, &connection, "one")
             .unwrap()

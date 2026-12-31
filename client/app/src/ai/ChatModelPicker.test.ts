@@ -411,6 +411,25 @@ test.each([
     expect(wrapper.emitted("retry")).toBeUndefined();
   },
 );
+test("a failed thinking choice cannot be retried against a different model", async () => {
+  const wrapper = mount(ChatModelPicker, {
+    attachTo: document.body,
+    props: { ...props(), status: { ...status, selectedModel: "gpt-6.1-sol" } },
+  });
+  selectThinking.mockImplementationOnce(async () => {
+    await wrapper.setProps({
+      selectionError: new Error("selection changed"),
+      status: { ...status, selectedModel: "gpt-4o-mini" },
+    });
+    return false;
+  });
+  await flushPromises();
+  await choose(wrapper, "high", 1);
+  await wrapper.get(".model-error button").trigger("click");
+  expect(selectThinking).toHaveBeenCalledTimes(1);
+  expect(wrapper.emitted("retry")).toHaveLength(1);
+});
+
 test("an uncertain failed save requires readback before retrying the retained choice", async () => {
   const wrapper = mount(ChatModelPicker, {
     attachTo: document.body,

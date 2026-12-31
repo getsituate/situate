@@ -68,12 +68,22 @@ export const selectConversationModel = (
   model: string | null,
 ): Promise<Status> =>
   invoke("ai_select_conversation_model", { scope, conversation, model });
+export interface ConversationModel {
+  connectionId: string;
+  model: string;
+}
 export const selectConversationThinking = (
   scope: string,
   conversation: string,
   thinking: string | null,
+  expected: ConversationModel,
 ): Promise<Status> =>
-  invoke("ai_select_conversation_thinking", { scope, conversation, thinking });
+  invoke("ai_select_conversation_thinking", {
+    scope,
+    conversation,
+    thinking,
+    expected,
+  });
 
 export const selectChatModel = (
   scope: string,

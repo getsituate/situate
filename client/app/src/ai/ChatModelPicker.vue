@@ -273,6 +273,7 @@ const committing = ref(false),
 const pending = ref<{
   kind: "model" | "thinking";
   value: string | null;
+  model: string;
 } | null>(null);
 const discoveryError = ref<unknown>("");
 watch(
@@ -283,7 +284,12 @@ watch(
     () => props.selectionUncertain,
   ],
   ([choice, status, error, uncertain]) => {
-    if (!choice || !status || error || uncertain) return;
+    if (!choice || !status) return;
+    if (choice.kind === "thinking" && choice.model !== status.selectedModel) {
+      pending.value = null;
+      return;
+    }
+    if (error || uncertain) return;
     const preference =
       choice.kind === "model"
         ? status.modelPreference
@@ -361,6 +367,7 @@ async function choose(
   )
     return;
   const request = revision;
+  const choice = { kind, value, model: selected.value };
   committing.value = true;
   dialog.value?.close();
   emit("focus-draft");
@@ -369,10 +376,9 @@ async function choose(
       kind === "model"
         ? await props.selectModel(value)
         : await props.selectThinking?.(value);
-    if (alive && request === revision)
-      pending.value = saved ? null : { kind, value };
+    if (alive && request === revision) pending.value = saved ? null : choice;
   } catch {
-    if (alive && request === revision) pending.value = { kind, value };
+    if (alive && request === revision) pending.value = choice;
   } finally {
     if (alive) committing.value = false;
   }
