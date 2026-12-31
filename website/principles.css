@@ -13,7 +13,9 @@ body {
   font: 1rem/1.65 var(--situate-font-body);
 }
 .principles {
-  width: min(72rem, calc(100% - clamp(2.5rem, 9vw, 7rem)));
+  container-type: inline-size;
+  width: min(72rem, calc(100% - clamp(40px, 9vw, 7rem)));
+  overflow-wrap: anywhere;
   margin-inline: auto;
   padding-bottom: clamp(3rem, 7vw, 6rem);
 }
@@ -26,7 +28,6 @@ body {
   margin: 0;
   font-family: var(--situate-font-display);
   font-weight: var(--situate-weight-display);
-  overflow-wrap: anywhere;
 }
 .principles a {
   color: var(--situate-violet-deep);
@@ -177,7 +178,6 @@ body {
   margin: 1.25rem 0 0.5rem;
   font: 0.9375rem/1.6 var(--situate-font-mono);
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .principles-note code {
   font-family: var(--situate-font-mono);
@@ -280,7 +280,7 @@ body {
   grid-area: 1 / 1;
   margin: 0;
 }
-@media (max-width: 48rem) {
+@container (width < 44rem) {
   .principles-intro,
   .principle,
   .principles-open {
@@ -308,5 +308,30 @@ body {
   }
   .principles-sync {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (width < 17rem) {
+  .principles-nav ul,
+  .principles-ai-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .principles-nav li + li {
+    border-inline-start: 0;
+    border-top: 1px solid var(--situate-line);
+  }
+  .principles-ai-option {
+    min-height: auto;
+  }
+  .principles-note-stage,
+  .principles-note,
+  .principles-open,
+  .principles-sync {
+    padding-inline: 5%;
+  }
+  .principles-open-sources {
+    display: block;
+  }
+  .principles-open-sources img {
+    display: none;
   }
 }

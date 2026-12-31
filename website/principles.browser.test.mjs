@@ -2,9 +2,25 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
+async function checkTextReflow(page, width) {
+  for (const scale of [150, 200]) {
+    const overflow = await page.evaluate((percent) => {
+      const root = document.documentElement;
+      root.style.fontSize = percent + "%";
+      const boxes = document.querySelectorAll(
+        ".principles-nav a, .principles-ai-option, .principles-note, .principle-links",
+      );
+      return [root, ...boxes]
+        .filter((box) => box.scrollWidth > box.clientWidth + 1)
+        .map((box) => box.className || box.tagName);
+    }, scale);
+    assert.deepEqual(overflow, [], `Principles at ${width}px, ${scale}% text`);
+  }
+}
+
 export function checkPrinciples(browser, origin, inspect) {
   return test("Principles page and example note", async () => {
-    for (const width of [1280, 768, 390, 320]) {
+    for (const width of [1280, 820, 768, 390, 320]) {
       const context = await browser.newContext({
         viewport: { width, height: 850 },
         javaScriptEnabled: width !== 320,
@@ -118,6 +134,7 @@ export function checkPrinciples(browser, origin, inspect) {
           await readFile(await download.path(), "utf8"),
           (await page.locator(".principles-note pre").textContent()) + "\n",
         );
+        await checkTextReflow(page, width);
         await page.goto(origin);
         await page
           .locator('.hero-choices a[href$="#open-development"]')
