@@ -1661,6 +1661,18 @@ impl ConversationLifecycle {
         }
         Ok(self.actions.retain())
     }
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn begin_sync_removal(self: &Arc<Self>) -> std::io::Result<Box<dyn FnOnce()>> {
+        let deletion = self
+            .delete()
+            .map_err(std::io::Error::other)?
+            .ok_or(std::io::ErrorKind::WouldBlock)?;
+        if self.actions.active.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Box::new(move || deletion.commit()))
+    }
+
     fn delete(self: &Arc<Self>) -> Result<Option<Deletion>, String> {
         let mut status = self.status.lock().map_err(|_| NETWORK_ERROR)?;
         match *status {
@@ -1716,6 +1728,10 @@ struct Entry {
 }
 #[cfg(any(target_vendor = "apple", windows))]
 impl situate_core::sync_portable_conversations::RetainedChat for Entry {
+    fn begin_removal(&self) -> std::io::Result<Box<dyn FnOnce()>> {
+        self.lifecycle.begin_sync_removal()
+    }
+
     fn has_draft(&self) -> std::io::Result<bool> {
         if self.pending.load(Ordering::SeqCst) != 0 || self.starting.load(Ordering::SeqCst) != 0 {
             return Err(std::io::ErrorKind::WouldBlock.into());

@@ -1150,7 +1150,7 @@ fn receive_relinked_origin(diverge: bool) {
         .unwrap()
         .install(&remote, &peer)
         .unwrap();
-    let image = diverge.then(|| {
+    let append_image = |remote: &Storage, tip: &str| {
         let chat = remote
             .read_conversation_metadata(DEVELOPMENT)
             .unwrap()
@@ -1159,7 +1159,7 @@ fn receive_relinked_origin(diverge: bool) {
             .put_attachment("image/gif", "design.gif", IMAGE)
             .unwrap();
         let message = crate::conversation_history::HistoryEntry::new(
-            "remote",
+            tip,
             chat.selected_entry_id,
             "message",
             json!({"message":{"role":"user","timestamp":1,"content":[
@@ -1167,13 +1167,22 @@ fn receive_relinked_origin(diverge: bool) {
             ]}}),
         );
         remote
-            .append_conversation_entries(DEVELOPMENT, chat.revision, &[message], Some("remote"))
+            .append_conversation_entries(DEVELOPMENT, chat.revision, &[message], Some(tip))
             .unwrap();
         image.id
-    });
+    };
+    let image = diverge.then(|| append_image(&remote, "remote"));
+    if !diverge {
+        remote.set_conversation_archived(DEVELOPMENT, true).unwrap();
+    }
     let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     base.install(&published.open().unwrap()).unwrap();
-    append_messages(&here, ["local".into()]);
+    let local_image = if diverge {
+        Some(append_image(&here, "local"))
+    } else {
+        append_messages(&here, ["local".into()]);
+        None
+    };
     for _ in 0..4 {
         let change = step(&capture(&here), &base, &published).expect("retain the local message");
         let done = change.complete;
@@ -1183,6 +1192,12 @@ fn receive_relinked_origin(diverge: bool) {
         }
     }
     if let Some(image) = image {
+        let local_image = local_image.unwrap();
+        assert_ne!(image, local_image);
+        assert_eq!(
+            fs::read(a.marker.join(format!("attachment-{local_image}.bin"))).unwrap(),
+            IMAGE
+        );
         assert_eq!(
             fs::read(a.marker.join(format!("attachment-{image}.bin"))).unwrap(),
             IMAGE
@@ -1210,6 +1225,7 @@ fn receive_relinked_origin(diverge: bool) {
         tips.sort();
         assert_eq!(tips, ["local", "remote"]);
     } else {
+        assert!(here.conversation_archived_unlocked(DEVELOPMENT).unwrap());
         append_messages(&remote, ["local".into()]);
         assert_eq!(capture(&here).digest(), capture(&remote).digest());
     }

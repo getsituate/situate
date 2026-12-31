@@ -19,6 +19,11 @@ type Retained = Arc<Mutex<BTreeMap<String, std::sync::Weak<dyn RetainedChat>>>>;
 
 pub trait RetainedChat: Send + Sync {
     fn has_draft(&self) -> io::Result<bool>;
+
+    /// Block new actions until the caller confirms removal or drops the guard.
+    fn begin_removal(&self) -> io::Result<Box<dyn FnOnce()>> {
+        Ok(Box::new(|| ()))
+    }
 }
 
 struct Index {
@@ -492,14 +497,18 @@ impl ChatTrees {
 }
 
 impl ChatSnapshot {
-    pub(crate) fn has_draft(&self, wire: &str) -> io::Result<bool> {
-        let owner = self
+    pub(crate) fn retained_chat(&self, wire: &str) -> io::Result<Option<Arc<dyn RetainedChat>>> {
+        Ok(self
             .retained
             .lock()
             .map_err(|_| invalid())?
             .get(self.identities.physical(wire))
-            .and_then(std::sync::Weak::upgrade);
-        owner.map_or(Ok(false), |chat| chat.has_draft())
+            .and_then(std::sync::Weak::upgrade))
+    }
+
+    pub(crate) fn has_draft(&self, wire: &str) -> io::Result<bool> {
+        self.retained_chat(wire)?
+            .map_or(Ok(false), |chat| chat.has_draft())
     }
 
     pub fn digest(&self) -> [u8; 32] {

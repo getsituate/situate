@@ -59,7 +59,11 @@ function createWorkspaceUi(workspaceId: string) {
   );
   let current = true;
   async function loadTitle(conversation: string): Promise<void> {
-    const pending = { status: "loading" } as const;
+    const previous = retainedTitles.get(conversation);
+    const pending =
+      previous?.status === "ready"
+        ? { ...previous }
+        : ({ status: "loading" } as const);
     retainedTitles.set(conversation, pending);
     const live = () => current && retainedTitles.get(conversation) === pending;
     try {
@@ -140,10 +144,13 @@ function createWorkspaceUi(workspaceId: string) {
   let previous = new Set<string>();
   const abandoned = new Set<string>();
   const dictationDetours = new Set<string>();
+  let lastInventory = inventory.state.conversations;
   const chatEffects = effectScope(true);
   chatEffects.run(() => watchEffect(syncChats));
   function syncChats() {
     const { conversations, deletedConversationIds } = inventory.state;
+    const refreshed = lastInventory !== conversations;
+    lastInventory = conversations;
     session.forgetConversations(deletedConversationIds);
     const durable = new Set(conversations.map((item) => item.id));
     const layout = session.state.document?.layout;
@@ -168,8 +175,8 @@ function createWorkspaceUi(workspaceId: string) {
       for (const id of retained) {
         if (deletedConversationIds.has(id)) continue;
         const lookup = retainedTitles.get(id);
+        if (!durable.has(id) && (!lookup || refreshed)) void loadTitle(id);
         if (lookup?.status === "ready") durable.add(id);
-        else if (!lookup && !durable.has(id)) void loadTitle(id);
       }
     }
     const currentIds = new Set(

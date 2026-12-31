@@ -120,23 +120,28 @@ pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>>
 
 pub(super) fn local_origin_update(
     repo: &Repository,
-    base: Oid,
+    base: &mut Oid,
     here: Oid,
     there: Oid,
     target: &git2::Tree<'_>,
 ) -> io::Result<Option<(Oid, bool)>> {
-    if !translated_origin(repo, base, there, target)? {
+    if !translated_origin(repo, *base, there, target)? {
         return Ok(None);
     }
-    let old = origin(repo, base)?.ok_or_else(invalid_bundle)?;
+    let old = origin(repo, *base)?.ok_or_else(invalid_bundle)?;
     let new = origin(repo, there)?.ok_or_else(invalid_bundle)?;
-    let only_origin = reidentify(repo, base, &old, &new)?.0 == there;
+    let translated = reidentify(repo, *base, &old, &new)?.0;
+    let only_origin = translated == there;
     match origin(repo, here)? {
         Some(id) if id == old => {
             let linked = reidentify(repo, here, &old, &new)?.0;
             Ok(Some((linked, !only_origin && linked != there)))
         }
-        Some(id) if id == new && only_origin => Ok(Some((here, false))),
+        Some(id) if id == new => {
+            // Compare subsequent edits in the same identity space as both branches.
+            *base = translated;
+            Ok(only_origin.then_some((here, false)))
+        }
         _ => Ok(None),
     }
 }
@@ -369,6 +374,10 @@ pub(super) fn install(
         sync_directory(&aliases)?;
     } else {
         let files = before_files.ok_or_else(invalid_bundle)?;
+        let commit = snapshot
+            .retained_chat(wire)?
+            .map(|chat| chat.begin_removal())
+            .transpose()?;
         storage
             .delete_conversation_unlocked(physical, |dir, retired| {
                 // A rename changes the directory stamp but not the contained files.
@@ -378,6 +387,9 @@ pub(super) fn install(
                 Ok(())
             })
             .map_err(io::Error::other)?;
+        if let Some(commit) = commit {
+            commit();
+        }
     }
     if trees.check_destination(storage, limit, wire)?.digest() != after {
         return Err(io::ErrorKind::WouldBlock.into());

@@ -723,10 +723,10 @@ fn next_chat(
                 confirm = true;
                 continue;
             }
-            (Some(base), Some(here), Some(there)) if here != base && here != there => {
+            (Some(mut base), Some(here), Some(there)) if here != base && here != there => {
                 if let Some((linked, follow_up)) = deletion::local_origin_update(
                     repo,
-                    base,
+                    &mut base,
                     here,
                     there,
                     right.as_ref().ok_or_else(invalid_bundle)?,
@@ -735,6 +735,7 @@ fn next_chat(
                     intermediate = follow_up;
                     Some(linked)
                 } else {
+                    old = Some(base);
                     let Some(next) =
                         merge_archive(repo, base, here, there).map_err(io::Error::other)?
                     else {
@@ -925,12 +926,22 @@ impl PendingChat {
         }
         let local_images = subtree("attachments")?;
         let mut images = repo.treebuilder(local_images.as_ref())?;
-        if self.next.is_none() {
+        let history = |oid| {
+            repo.find_tree(oid)
+                .map(|chat| chat.get_name("history").map(|entry| entry.id()))
+        };
+        let keeps_local = match (self.current, self.next) {
+            (Some(here), Some(next)) => history(here)? == history(next)?,
+            _ => false,
+        };
+        // A fork is planned against a projection of the remote transcript.
+        // Its staging tree must not contain images unique to the local branch.
+        if !keeps_local {
             for name in local.verified.exclusive_attachments(original) {
                 images.remove(name)?;
             }
         }
-        let source = if self.intermediate || (self.relink && !verified.contains(original)) {
+        let source = if keeps_local {
             &local.verified
         } else {
             verified

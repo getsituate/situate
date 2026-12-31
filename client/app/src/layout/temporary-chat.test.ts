@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { nextTick, reactive } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { workspaceUi, retainWorkspaceUi } from "./runtime";
 import { currentEntry } from "./navigation";
 
@@ -69,6 +70,19 @@ function temporary(id: string) {
   );
   return { kind: "new-conversation", conversationId: id } as const;
 }
+
+it("rechecks a retained title when a refreshed page no longer contains the chat", async () => {
+  const ui = await setup();
+  const target = { kind: "conversation", conversationId: "older" } as const;
+  chats.summaries.loaded = true;
+  await ui.coordinator.open(target);
+  await vi.waitFor(() => expect(ui.titleFor(target)).toBe("Garden"));
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  chats.summaries.conversations = [];
+  await vi.waitFor(() =>
+    expect(ui.titleFor(target)).toBe("⟦layoutHost.newTab⟧"),
+  );
+});
 
 it("resolves retained conversations independently of the visible list", async () => {
   const ui = await setup();
