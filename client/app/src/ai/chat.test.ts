@@ -879,24 +879,26 @@ test("failure readback remains part of the shared deletion before another caller
     ),
   ).toHaveLength(1);
 });
-test("a stale listing cannot restore a deleted conversation", async () => {
+test("deleting one matching title during refresh keeps the other chat and ignores the deleted reply", async () => {
   const chat = await ready();
   const inventory = workspaceConversations("scope");
   await inventory.refresh();
-  let complete!: (value: unknown) => void;
-  const stale = copy(inventory.state.conversations);
-  mock.invoke.mockImplementation((command, args) =>
-    command === "ai_conversations"
-      ? new Promise((resolve) => {
-          complete = resolve;
-        })
-      : native(command, args),
-  );
+  const stale = [
+    { id: "chat", title: "Chat", revision: 1, replyEntryId: "deleted-reply" },
+    { id: "other", title: "Chat", revision: 1 },
+  ];
+  const pending = deferred<unknown[]>();
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_conversations") return pending.promise;
+    if (command === "ai_read_replies") return Promise.resolve([]);
+    return native(command, args);
+  });
   const refresh = inventory.refresh();
   await chat.deleteConversation();
-  complete(stale);
+  pending.resolve(stale);
   await refresh;
-  expect(inventory.state.conversations).toEqual([]);
+  expect(inventory.state.conversations).toEqual([stale[1]]);
+  expect(inventory.unread("chat")).toBe(false);
 });
 
 test("archiving survives an in-flight listing and later conversation updates", async () => {
@@ -1144,6 +1146,73 @@ test("the first local chat survives a pending conversation list refresh", async 
   expect(id).toEqual(expect.any(String));
   expect(list.isLocalDraft(id!)).toBe(true);
   expect(list.state.conversations).toEqual([]);
+});
+
+test.each([false, true])(
+  "a first send during initial listing keeps earlier conversations (creation rejected: %s)",
+  async (rejected) => {
+    const title = "Review the garden plan";
+    ensure().record.title = title;
+    const list = workspaceConversations("scope");
+    const id = (await list.create())!;
+    const chat = workspaceChat("scope", id);
+    chat.state.draft = title;
+    const pending = deferred<unknown[]>();
+    mock.invoke.mockImplementation((command, args) => {
+      if (command === "ai_conversations") return pending.promise;
+      if (rejected && command === "ai_create_conversation")
+        return Promise.reject(new Error("Storage unavailable"));
+      return native(command, args);
+    });
+    const refresh = list.refresh();
+    const send = chat.send();
+    if (rejected) {
+      await send;
+      expect(chat.state.unsaved).toBe(true);
+    } else {
+      await started(send);
+      expect(list.visibleConversations).toMatchObject([{ id, title }]);
+      finish("scope", id);
+      await send;
+    }
+    pending.resolve([{ id: "chat", title, revision: 0 }]);
+    await refresh;
+    expect(list.visibleConversations.map((item) => item.id)).toEqual(
+      rejected ? ["chat"] : [id, "chat"],
+    );
+    expect(list.state.loaded).toBe(true);
+  },
+);
+
+test("parallel identical prompts keep their own responses and late title updates", async () => {
+  const list = workspaceConversations("scope");
+  const first = (await list.create())!;
+  const second = (await list.create())!;
+  const a = workspaceChat("scope", first);
+  const b = workspaceChat("scope", second);
+  a.state.draft = b.state.draft = "Review the garden plan";
+  const sends = Promise.all([a.send(), b.send()]);
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(2);
+  expect(list.visibleConversations.map((item) => item.title)).toEqual([
+    "Review the garden plan",
+    "Review the garden plan",
+  ]);
+  const update = ensure("scope", second);
+  update.record.title = "Planting calendar";
+  publish(update);
+  finish("scope", second, "Second reply");
+  finish("scope", first, "First reply");
+  await sends;
+  await list.refresh();
+  expect(list.visibleConversations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: first, title: "Review the garden plan" }),
+      expect.objectContaining({ id: second, title: "Planting calendar" }),
+    ]),
+  );
+  expect(a.state.messages.at(-1)?.text).toBe("First reply");
+  expect(b.state.messages.at(-1)?.text).toBe("Second reply");
 });
 
 test("list failures open general recovery, retain known conversations and allow a new chat", async () => {

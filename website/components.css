@@ -81,7 +81,7 @@
   text-decoration-thickness: 2px;
   border-radius: 4px;
 }
-.site-links a[aria-current="page"],
+.site-links a[aria-current],
 .site-links a:hover {
   color: var(--situate-violet-deep);
   text-decoration-line: underline;

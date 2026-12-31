@@ -511,10 +511,7 @@ export async function startProvider(
       }
       if (request.method === "GET" && request.url === "/v1/models") {
         modelLists++;
-        if (
-          modelLists !== { onboarding: 1, guided: 2, exercise: 3 }[phase] ||
-          (phase === "guided" && onboardingRequests !== 2)
-        ) {
+        if (modelLists !== { onboarding: 1, exercise: 2 }[phase]) {
           response.writeHead(400).end();
           return;
         }
@@ -583,20 +580,19 @@ export async function startProvider(
       if (!Object.hasOwn(dispatchCounts, kind))
         fail("The native request kind is missing.");
       if (setup) {
-        const guided = phase === "guided";
         if (
-          modelLists !== (guided ? 2 : 1) ||
-          onboardingRequests > (guided ? 14 : phase === "resume" ? 2 : 1) ||
-          (!guided &&
-            (kind !== "main" ||
-              tools.length ||
-              input.length !== 2 ||
-              input[0].content !==
-                "Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work." ||
-              input[1].role !== "user" ||
-              input[1].content?.length !== 1 ||
-              input[1].content[0].text !==
-                "Reply briefly to confirm that this connection can answer."))
+          phase === "guided" ||
+          modelLists !== 1 ||
+          onboardingRequests > (phase === "resume" ? 2 : 1) ||
+          kind !== "main" ||
+          tools.length ||
+          input.length !== 2 ||
+          input[0].content !==
+            "Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work." ||
+          input[1].role !== "user" ||
+          input[1].content?.length !== 1 ||
+          input[1].content[0].text !==
+            "Reply briefly to confirm that this connection can answer."
         )
           fail("Unexpected iOS onboarding provider request.");
         const { item } = fixtureTurn(body, kind);
@@ -968,9 +964,6 @@ export function nativeFailureStage(stage) {
     "onboarding-guided",
     "onboarding-connect",
     "onboarding-check",
-    "onboarding-method",
-    "onboarding-confirm",
-    "onboarding-finish",
     "onboarding-reopen",
     "onboarding-working-method",
     "onboarding-draft",
@@ -1029,6 +1022,7 @@ export function nativeFailureStage(stage) {
     "schedule-background-ran",
     "schedule-manual",
     "schedule-retained",
+    "worker-platform-probe",
     "worker-sign-in",
     "worker-enter",
     "worker-stop",
@@ -2092,10 +2086,8 @@ export async function nativeIos(
       );
       if (
         onboarding.providerRequests !== 0 ||
-        onboarding.modelLists !== (phase === "guided" ? 2 : 1) ||
-        (phase === "guided"
-          ? onboarding.onboardingRequests < 5
-          : onboarding.onboardingRequests !== (phase === "resume" ? 2 : 1))
+        onboarding.modelLists !== 1 ||
+        onboarding.onboardingRequests !== (phase === "onboarding" ? 1 : 2)
       )
         rejectPhaseEvidence(phase, onboarding);
     }

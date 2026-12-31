@@ -246,8 +246,8 @@ fn layout_change_schema() -> Value {
 
 pub(crate) fn allowed(role: Option<&str>, name: &str) -> bool {
     match role {
-        Some("check") => false,
-        Some("inspect" | "method" | "support") => {
+        Some("check" | "legacy") => false,
+        Some("support") => {
             matches!(
                 name,
                 "ask_question"
@@ -260,10 +260,10 @@ pub(crate) fn allowed(role: Option<&str>, name: &str) -> bool {
                     | "read_revision"
                     | "list_conversations"
                     | "read_conversation"
-            ) || role == Some("inspect") && name == "shell"
-                || role == Some("support")
-                    && matches!(name, "write" | "edit" | "start_plugin_development")
-                || matches!(role, Some("inspect" | "method")) && name == "propose_working_method"
+                    | "write"
+                    | "edit"
+                    | "start_plugin_development"
+            )
         }
         Some("import") => !matches!(
             name,
@@ -326,7 +326,7 @@ mod tests {
             assert_eq!(tool["parameters"]["additionalProperties"], false);
             assert!(!is_file(name));
             assert!(allowed(Some("import"), name));
-            for role in ["check", "inspect", "method", "support"] {
+            for role in ["check", "legacy", "support"] {
                 assert!(!allowed(Some(role), name));
             }
         }
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(tool["parameters"]["properties"], json!({}));
         assert_eq!(tool["parameters"]["additionalProperties"], false);
         assert!(offered(false, None).is_none());
-        for role in ["inspect", "method", "import", "support", "check"] {
+        for role in ["legacy", "import", "support", "check"] {
             assert!(offered(true, Some(role)).is_none());
             assert!(!allowed(Some(role), "load_copy_import_skill"));
         }
@@ -425,7 +425,7 @@ mod tests {
             assert_eq!(tool["parameters"]["additionalProperties"], false);
             assert!(is_file(name));
             assert!(allowed(None, name));
-            for role in ["inspect", "method", "support", "check"] {
+            for role in ["legacy", "support", "check"] {
                 assert!(!allowed(Some(role), name));
             }
             assert!(
@@ -459,28 +459,12 @@ mod tests {
     }
 
     #[test]
-    fn method_review_never_advertises_mutations_or_external_plugin_tools() {
+    fn unfinished_legacy_method_setup_offers_no_tools() {
         let all =
             json!({"writable":true,"history":true,"conversations":true,"shell":{"available":true}});
-        let names: Vec<_> = definitions(&all, Some("method"))
-            .into_iter()
-            .map(|d| d["name"].as_str().unwrap().to_owned())
-            .collect();
-        assert!(names.iter().any(|n| n == "ask_question"));
-        assert!(names.iter().any(|n| n == "read"));
-        for name in [
-            "write",
-            "edit",
-            "create_batch",
-            "shell",
-            "open_view",
-            "start_plugin_development",
-        ] {
-            assert!(!names.iter().any(|n| n == name));
-        }
-        assert!(allowed(Some("inspect"), "shell"));
+        assert!(definitions(&all, Some("legacy")).is_empty());
         assert!(allowed(Some("support"), "start_plugin_development"));
-        for role in ["inspect", "method", "import", "support"] {
+        for role in ["legacy", "import", "support"] {
             assert!(!allowed(Some(role), "enter_plugin_development"));
         }
     }

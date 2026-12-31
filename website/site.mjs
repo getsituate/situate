@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { compileUserGuide } from "../client/scripts/user-guide.mjs";
 import { guideIndex, renderGuides } from "./guides/render.mjs";
+import { blogIndex, renderBlog } from "./blog/render.mjs";
 import { canonicalUrl, sitemap } from "./sitemap.mjs";
 
 import {
@@ -255,6 +256,27 @@ async function buildGuides() {
   return renderGuides(manual, JSON.parse(catalog));
 }
 
+async function buildBlog() {
+  const directory = resolve(website, "blog");
+  async function read(file) {
+    const bytes = await readPublicFile(directory, file, website);
+    if (!bytes) throw new Error(`Invalid blog file: ${file}`);
+    return bytes.toString("utf8");
+  }
+  const [catalog, shared, styles] = await Promise.all([
+    read("catalog.en.json"),
+    readPublicFile(website, "messages.en.json"),
+    read("styles.css"),
+  ]);
+  const blog = await renderBlog(JSON.parse(catalog), JSON.parse(shared), (id) =>
+    read(`posts/${id}.en.html`),
+  );
+  blog.files.set("blog/styles.css", styles);
+  return blog;
+}
+
+const sectionIndexes = [guideIndex, blogIndex];
+
 export function createPreviewServer({
   legalDirectory = defaultLegalDirectory,
 } = {}) {
@@ -280,14 +302,20 @@ export function createPreviewServer({
         );
         return;
       }
-      if (pathname === "/guides" || pathname.startsWith(guideIndex)) {
-        const { files } = await loadGuides();
-        if (pathname === "/guides") {
-          response.writeHead(308, { Location: guideIndex }).end();
+      const section = sectionIndexes.find(
+        (index) =>
+          pathname === index.slice(0, -1) || pathname.startsWith(index),
+      );
+      if (section) {
+        if (pathname === section.slice(0, -1)) {
+          response.writeHead(308, { Location: section }).end();
           return;
         }
+        const { files } = await (section === guideIndex
+          ? loadGuides()
+          : buildBlog());
         const file =
-          pathname === guideIndex ? "guides/index.html" : pathname.slice(1);
+          pathname.slice(1) + (pathname === section ? "index.html" : "");
         const content = files.get(file);
         if (content === undefined) {
           response.writeHead(404).end();
@@ -386,19 +414,20 @@ export function createBuildServer(directory) {
         response.writeHead(308, { Location: "/" }).end();
         return;
       }
+      const section = sectionIndexes.find(
+        (index) => pathname === index.slice(0, -1),
+      );
       if (
-        pathname === "/guides" &&
-        (await readPublicFile(root, "guides/index.html"))
+        section &&
+        (await readPublicFile(root, section.slice(1) + "index.html"))
       ) {
-        response.writeHead(308, { Location: guideIndex }).end();
+        response.writeHead(308, { Location: section }).end();
         return;
       }
       const file =
-        pathname === "/"
-          ? "index.html"
-          : pathname === guideIndex
-            ? "guides/index.html"
-            : parts.join("/");
+        pathname === "/" || sectionIndexes.includes(pathname)
+          ? pathname.slice(1) + "index.html"
+          : parts.join("/");
       const extension = extname(file);
       if (
         !parts.every(publicSegment) ||
@@ -471,7 +500,8 @@ async function installBuild(staging, destination) {
   const files = [];
   async function check(source, target) {
     for (const entry of await readdir(source, { withFileTypes: true })) {
-      if (source === staging && entry.name === "guides") continue;
+      if (source === staging && sectionIndexes.includes(`/${entry.name}/`))
+        continue;
       const from = resolve(source, entry.name);
       const to = resolve(target, entry.name);
       const existing = await lstat(to).catch((error) => {
@@ -489,31 +519,31 @@ async function installBuild(staging, destination) {
       }
     }
   }
-  const guideDirectory = resolve(destination, "guides");
-  const stagedGuides = resolve(staging, "guides");
-  const oldGuides = resolve(staging, ".old-guides");
-  const stat = (path) =>
-    lstat(path).catch((error) => {
+  const sections = [];
+  for (const index of sectionIndexes) {
+    const name = index.slice(1, -1);
+    const target = resolve(destination, name);
+    const current = await lstat(target).catch((error) => {
       if (error.code !== "ENOENT") throw error;
     });
-  const [current, next] = await Promise.all([
-    stat(guideDirectory),
-    stat(stagedGuides),
-  ]);
-  if (current && !current.isDirectory())
-    throw new Error(
-      `Build output requires a real directory: ${guideDirectory}`,
-    );
+    if (current && !current.isDirectory())
+      throw new Error(`Build output requires a real directory: ${target}`);
+    sections.push({ name, target, current });
+  }
   await check(staging, destination);
   for (const directory of directories) await mkdir(directory);
   // Replace directory entries, not file contents that may be hard-linked elsewhere.
   for (const [from, to] of files) await rename(from, to);
-  if (current) await rename(guideDirectory, oldGuides);
-  try {
-    if (next) await rename(stagedGuides, guideDirectory);
-  } catch (error) {
-    if (current) await rename(oldGuides, guideDirectory);
-    throw error;
+  // Replace generated sections as a whole so removed pages do not survive a rebuild.
+  for (const { name, target, current } of sections) {
+    const backup = resolve(staging, `.old-${name}`);
+    if (current) await rename(target, backup);
+    try {
+      await rename(resolve(staging, name), target);
+    } catch (error) {
+      if (current) await rename(backup, target);
+      throw error;
+    }
   }
   for (const legacy of ["system", "retrieve", "momentum", "hub.css"])
     await rm(resolve(destination, legacy), { recursive: true, force: true });
@@ -547,6 +577,7 @@ export async function build(
 
 async function renderBuild(destination, analyticsToken) {
   const { files: guides, paths: guidePaths } = await buildGuides();
+  const blog = await buildBlog();
   const sitePages = ["index.html", "principles.html"];
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
@@ -607,7 +638,7 @@ async function renderBuild(destination, analyticsToken) {
       renderLegalPage(page, messages),
     );
   }
-  for (const [file, content] of guides) {
+  for (const [file, content] of [...guides, ...blog.files]) {
     const path = resolve(destination, file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, content);
@@ -618,6 +649,7 @@ async function renderBuild(destination, analyticsToken) {
       ...sitePages.map(pagePath),
       ...legalLinks.map(({ href }) => href),
       ...guidePaths,
+      ...blog.paths,
     ]),
   );
   await tree(resolve(website, "media"), resolve(destination, "media"));

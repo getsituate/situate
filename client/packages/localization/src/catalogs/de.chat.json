@@ -21,6 +21,7 @@
   "chat.deleting": "Wird gelöscht…",
   "chat.deleteFailed": "Das Löschen konnte nicht bestätigt werden. Laufende Arbeit wurde möglicherweise bereits abgebrochen. Versuche es erneut.",
   "chat.conversationTitle": "Gesprächstitel",
+  "chat.numberedTitle": "{index} · {title}",
   "chat.conversationActions": "Gesprächsoptionen: {title}",
   "chat.renameConversation": "Gespräch umbenennen",
   "chat.cancelRename": "Umbenennen abbrechen",

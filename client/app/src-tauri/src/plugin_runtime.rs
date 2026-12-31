@@ -89,10 +89,6 @@ pub enum Reply {
         #[serde(flatten)]
         listing: Listing,
         platform: &'static str,
-        #[serde(rename = "bundledGmailAvailable")]
-        bundled_gmail_available: Option<bool>,
-        #[serde(rename = "bundledGoogleAvailable")]
-        bundled_google_available: Option<bool>,
     },
     Load(Box<Sources>),
     Check {
@@ -280,16 +276,6 @@ fn listing_reply(root: &std::path::Path, listing: Listing) -> Reply {
     Reply::List {
         offers,
         trusted: device_setup::trusted(root).unwrap_or(false),
-        bundled_gmail_available: crate::gmail::installation::bundled_platform_override(
-            crate::gmail::Connection::Gmail,
-            root,
-            &listing,
-        ),
-        bundled_google_available: crate::gmail::installation::bundled_platform_override(
-            crate::gmail::Connection::Google,
-            root,
-            &listing,
-        ),
         listing,
         platform: std::env::consts::OS,
     }

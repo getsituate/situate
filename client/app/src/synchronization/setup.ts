@@ -50,6 +50,7 @@ type SetupReply =
 
 export type UploadProgress = { uploaded: number; total: number };
 export type Transfer =
+  | { state: "waitingForReplies" }
   | { state: "working"; progress: UploadProgress | null }
   | { state: "attention"; progress: UploadProgress | null; capacity: boolean };
 export type TransferEvent = { scope: string; transfer: Transfer | null };

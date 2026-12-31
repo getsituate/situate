@@ -152,11 +152,9 @@ pub(crate) struct SyncCaptureStamp {
     pub(crate) files: super::files::FileCaptureStamp,
 }
 
-#[cfg(any(target_vendor = "apple", windows))]
 #[derive(Clone)]
 pub(crate) struct SessionGeneration(std::sync::Weak<Mutex<u64>>);
 
-#[cfg(any(target_vendor = "apple", windows))]
 impl PartialEq for SessionGeneration {
     fn eq(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
@@ -169,7 +167,6 @@ impl AuthorizationSession {
         &self.0.chat_trees
     }
 
-    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn generation(&self) -> SessionGeneration {
         SessionGeneration(Arc::downgrade(&self.0.operations))
     }
@@ -287,6 +284,15 @@ impl AuthorizationSession {
 
 #[cfg(test)]
 impl AuthorizationSession {
+    #[cfg(desktop)]
+    pub(crate) fn with_preparation(
+        mut self,
+        preparation: crate::workspace_preparation::PreparedWorkspace,
+    ) -> Self {
+        self.0.preparation = Some(Arc::new(preparation));
+        self
+    }
+
     pub(crate) fn for_test() -> Self {
         Self(Session {
             location: Location {
@@ -630,6 +636,37 @@ impl Workspaces {
         Ok(lease)
     }
 
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) async fn prepare_after_replies<F>(
+        &self,
+        scope: &str,
+        authorize: impl Fn() -> Result<(), String>,
+        mut waiting: impl FnMut(bool),
+        mut prepare: impl FnMut() -> F,
+    ) -> Result<PreparedRevision, PrepareError>
+    where
+        F: Future<Output = Result<PreparedRevision, PrepareError>>,
+    {
+        loop {
+            if self.turns.has_live_reply(scope) == Some(true) {
+                waiting(true);
+                while self.turns.has_live_reply(scope) == Some(true) {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    authorize().map_err(PrepareError::Session)?;
+                }
+                waiting(false);
+            }
+            let result = prepare().await;
+            // A reply may start during capture. Only retry the local snapshot,
+            // never account setup or publication.
+            if !matches!(result, Err(PrepareError::SourceBusy))
+                || self.turns.has_live_reply(scope) != Some(true)
+            {
+                return result;
+            }
+        }
+    }
+
     #[cfg(any(desktop, target_os = "ios"))]
     pub(crate) fn checkpoint_stamp(
         &self,
@@ -641,7 +678,7 @@ impl Workspaces {
         // A running turn saves several recoverable journal prefixes. A peer
         // opening one would treat it as an interrupted local execution.
         #[cfg(any(target_vendor = "apple", windows))]
-        if !self.turns.idle(authorization.workspace_id()) {
+        if self.turns.has_live_reply(authorization.workspace_id()) != Some(false) {
             return Err(PrepareError::SourceBusy);
         }
         Ok(stamp)
@@ -1665,14 +1702,11 @@ fn onboarding_flow(
 
 fn snapshot_onboarding(
     flow: Result<Option<OnboardingFlow>, String>,
-    mobile: bool,
 ) -> (bool, Option<OnboardingFlow>) {
-    let required = flow.as_ref().map_or(true, Option::is_some);
-    let visible = flow
-        .ok()
-        .flatten()
-        .filter(|flow| !mobile || *flow == OnboardingFlow::FirstDay);
-    (required, visible)
+    (
+        flow.as_ref().map_or(true, Option::is_some),
+        flow.ok().flatten(),
+    )
 }
 
 fn onboarding_incomplete(app: &tauri::AppHandle, location: &Location) -> Result<bool, String> {
@@ -1739,7 +1773,7 @@ pub async fn workspace_snapshot(
             inner.sessions.iter().find(|s| s.window == window.label())
         };
         let flow = current.map_or(Ok(None), |session| onboarding_flow(&app, &session.location));
-        let (onboarding, onboarding_flow) = snapshot_onboarding(flow, cfg!(mobile));
+        let (onboarding, onboarding_flow) = snapshot_onboarding(flow);
         #[cfg(all(feature = "native-smoke", desktop))]
         let onboarding_flow = onboarding_flow.filter(|flow| {
             *flow != OnboardingFlow::Legacy
@@ -1905,6 +1939,32 @@ pub async fn workspace_preflight(
     .map_err(|_| "native.workspace.create.checkFailed".to_owned())?
 }
 
+fn listed_workspace(inner: &Inner, id: &str) -> Result<Location, String> {
+    inner
+        .sessions
+        .iter()
+        .map(|s| &s.location)
+        .chain(&inner.registry.known)
+        .chain(&inner.registry.restore)
+        .find(|l| l.id == id)
+        .cloned()
+        .ok_or("native.workspace.notListed".into())
+}
+
+#[cfg(desktop)]
+fn recovery_folder(location: &Location) -> Result<PathBuf, String> {
+    let path = Path::new(&location.handle);
+    if location.kind != "path" || !path.is_absolute() {
+        return Err("native.workspace.folder.unavailable".into());
+    }
+    // Access to local files must not depend on writable, readable workspace metadata.
+    let current = situate_core::workspaces::location(path)?;
+    if current.id != location.id || current.handle != location.handle {
+        return Err("native.workspace.location.mismatch".into());
+    }
+    Ok(current.handle.into())
+}
+
 #[tauri::command]
 pub async fn workspace_action(
     app: tauri::AppHandle,
@@ -1916,6 +1976,21 @@ pub async fn workspace_action(
     close_with_pending_sync: Option<bool>,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(desktop)]
+        if action == "showFolder" {
+            crate::recovery::local_window(&window)?;
+            let location = {
+                let state = app.state::<Workspaces>();
+                let inner = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "native.workspace.state.unavailable")?;
+                listed_workspace(&inner, id.as_deref().ok_or("native.workspace.choose")?)?
+            };
+            situate_host::external::reveal(&recovery_folder(&location)?)
+                .map_err(|_| "native.workspace.open.showFolderFailed")?;
+            return Ok(true);
+        }
         if action == "quit" {
             {
                 let state = app.state::<Workspaces>();
@@ -2078,15 +2153,7 @@ fn act(
         }
         "open" => {
             let id = id.ok_or("native.workspace.choose")?;
-            let location = inner
-                .sessions
-                .iter()
-                .map(|s| &s.location)
-                .chain(inner.registry.known.iter())
-                .chain(inner.registry.restore.iter())
-                .find(|l| l.id == id)
-                .cloned()
-                .ok_or("native.workspace.notListed")?;
+            let location = listed_workspace(inner, id)?;
             let checked = inspect(app, &location)?;
             open(inner, app, checked, false, Some(window))
         }
@@ -3050,7 +3117,7 @@ mod scope_tests {
 
     #[cfg(any(desktop, target_os = "ios"))]
     #[test]
-    fn mobile_only_names_first_day_and_keeps_unfinished_beta_setup_required() {
+    fn unfinished_beta_setup_offers_replacement_without_changing_progress() {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().canonicalize().unwrap();
         let marker = root.join(".situate");
@@ -3058,7 +3125,7 @@ mod scope_tests {
         let scope = "ios-documents:Garden";
         let snapshot = || {
             let stored = stored_onboarding_flow(&root, scope).unwrap();
-            let (required, flow) = snapshot_onboarding(Ok(stored), true);
+            let (required, flow) = snapshot_onboarding(Ok(stored));
             (required, serde_json::to_value(flow).unwrap())
         };
         assert_eq!(snapshot(), (false, serde_json::Value::Null));
@@ -3069,7 +3136,7 @@ mod scope_tests {
         beta["record"]["description"] = serde_json::json!("Organize the garden");
         let progress = serde_json::to_vec(&beta).unwrap();
         std::fs::write(&native, &progress).unwrap();
-        assert_eq!(snapshot(), (true, serde_json::Value::Null));
+        assert_eq!(snapshot(), (true, serde_json::json!("legacy")));
         assert_eq!(std::fs::read(&native).unwrap(), progress);
         assert!(!marker.join("first-day.json").exists());
         beta["record"]["step"] = serde_json::json!("complete");
@@ -3085,7 +3152,7 @@ mod scope_tests {
         .unwrap();
         assert_eq!(snapshot(), (true, serde_json::json!("firstDay")));
         std::fs::write(first_day, "invalid").unwrap();
-        let (required, flow) = snapshot_onboarding(stored_onboarding_flow(&root, scope), true);
+        let (required, flow) = snapshot_onboarding(stored_onboarding_flow(&root, scope));
         assert!(required && flow.is_none());
     }
 
@@ -3115,6 +3182,30 @@ mod scope_tests {
             preparation: None,
         }
     }
+    #[cfg(desktop)]
+    #[test]
+    fn recovery_uses_only_the_listed_directory_without_initializing_or_repairing_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let location = situate_core::workspaces::location(&path).unwrap();
+        let state = test_workspaces(&[]);
+        let mut inner = state.inner.lock().unwrap();
+        assert!(listed_workspace(&inner, &location.id).is_err());
+        inner.registry.known.push(location.clone());
+        let mut listed = listed_workspace(&inner, &location.id).unwrap();
+        assert_eq!(recovery_folder(&listed).unwrap(), path);
+        assert!(!path.join(".situate").exists());
+
+        let marker = path.join(".situate");
+        std::fs::write(&marker, b"unreadable metadata").unwrap();
+        assert_eq!(recovery_folder(&listed).unwrap(), path);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"unreadable metadata");
+        listed.handle = marker.to_str().unwrap().into();
+        assert!(recovery_folder(&listed).is_err());
+        listed.handle = path.parent().unwrap().to_str().unwrap().into();
+        assert!(recovery_folder(&listed).is_err());
+    }
+
     #[test]
     fn failed_restore_is_reported_once_and_skipped_until_manually_opened() {
         let (_root, state) = workspaces();

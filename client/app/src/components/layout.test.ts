@@ -17,8 +17,6 @@ import type { FilesRequest } from "../files/api";
 import { SituateIconButton, SituateTooltip } from "@situate/ui";
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
-import SettingsView from "../settings/SettingsView.vue";
-import { defaultAiSettings } from "../ai/settings";
 import { emptyRuntime } from "../ai/queue-runtime";
 import type { ConversationRecord } from "../ai/conversation-record";
 import { updates } from "../updates/runtime";
@@ -171,6 +169,7 @@ describe("workspace view host", () => {
           data: LayoutDocument;
           request: FilesRequest;
         };
+        if (command === "mail_migration") return null;
         if (command === "layout_load")
           return structuredClone(
             stored.get(input.workspaceId) ?? { revision: null, data: null },
@@ -977,166 +976,152 @@ describe("workspace view host", () => {
       ).toHaveLength(1);
     },
   );
-  it.each(["ready", "disconnected", "unselected", "unavailable"] as const)(
-    "starts a migration chat using the selected model, or keeps a draft (%s)",
-    async (model) => {
-      const assignment = "Migrate the inbox plugin to Google.";
-      const invokeNormally = vi.mocked(invoke).getMockImplementation()!;
-      let record: ConversationRecord | undefined;
-      vi.mocked(invoke).mockImplementation(async (command, args) => {
-        const request = args as Record<string, unknown> | undefined;
-        if (command === "ai_preview_conversation_status")
-          return {
-            config:
-              model === "disconnected"
-                ? null
-                : { connectionId: "migration-ai" },
-            available: model !== "disconnected",
-            selectedModel: model === "unselected" ? null : "fixture-model",
-            modelError:
-              model === "unavailable"
-                ? "native.ai.model.savedUnavailable"
-                : null,
-          };
-        if (command === "ai_settings_load") return defaultAiSettings();
-        if (command === "ai_create_conversation") {
-          const input = args as {
-            id: string;
-            title: string;
-            initial: {
-              draft: string;
-              development?: ConversationRecord["development"];
-            };
-          };
-          record = {
-            version: 2,
-            id: input.id,
-            title: input.title,
-            revision: 0,
-            messages: [],
-            draft: input.initial.draft,
-            development: input.initial.development,
-            runtime: emptyRuntime(),
-          };
-          return structuredClone(record);
-        }
-        if (
-          command === "ai_conversation_subscribe" &&
-          record &&
-          record.id === request?.conversation
-        )
-          return {
-            version: 1,
-            generation: "migration",
-            position: 0,
-            record: structuredClone(record),
-            phase: "idle",
-            taskActive: false,
-            error: null,
-          };
-        if (
-          command === "ai_conversation_action" &&
-          record &&
-          record.id === request?.conversation
-        ) {
-          const action = request?.action as {
-            input: { text: string };
-            timestamp: number;
-          };
-          record.draft = "";
-          record.messages = [
-            {
-              role: "user",
-              content: action.input.text,
-              timestamp: action.timestamp,
-            },
-          ];
-          return {
-            version: 1,
-            generation: "migration",
-            position: 1,
-            record: structuredClone(record),
-            phase: "idle",
-            taskActive: false,
-            error: null,
-          };
-        }
-        return invokeNormally(command, args);
-      });
-      const wrapper = await mountHost();
-      await workspaceUi("garden").coordinator.open({
-        kind: "view",
-        viewId: "settings",
-      });
-      await settleViews();
-      await wrapper.getComponent(SettingsView).props("onMigrateGmail")!(
-        assignment,
-      );
-      await settleViews();
-      const id = wrapper.getComponent(ChatPane).props("conversationId")!;
-      const chat = workspaceChat("garden", id);
-      expect(chat.state.development).toEqual({ version: 2 });
-      const submits = vi
-        .mocked(invoke)
-        .mock.calls.filter(
-          ([command, args]) =>
-            command === "ai_conversation_action" &&
-            (args as { action?: { type: string } } | undefined)?.action
-              ?.type === "submit",
-        );
-      if (model === "ready") {
-        expect(submits, String(chat.state.error)).toHaveLength(1);
-        expect(record?.messages[0]?.content).toBe(assignment);
-      } else {
-        expect(submits).toHaveLength(0);
-        expect(record).toBeUndefined();
-        expect(chat.state.draft).toBe(assignment);
-      }
-    },
-  );
-
-  it("does not send the migration assignment after switching workspaces during model lookup", async () => {
-    const invokeNormally = vi.mocked(invoke).getMockImplementation()!;
-    let finish!: (status: unknown) => void;
+  it("opens a plugin development draft for every affected mail plugin without sending it", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
     vi.mocked(invoke).mockImplementation(async (command, args) => {
-      if (
-        command === "ai_preview_conversation_status" &&
-        (args as { scope?: string } | undefined)?.scope === "garden"
-      )
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-      return invokeNormally(command, args);
+      if (command === "mail_migration") return { kind: "removed" };
+      return normal(command, args);
     });
     const wrapper = await mountHost();
-    await workspaceUi("garden").coordinator.open({
-      kind: "view",
-      viewId: "settings",
+    const dialog = wrapper.get("dialog[open]");
+    expect(dialog.text()).toContain("automatically removed");
+    expect(dialog.text()).toContain("Google Calendar");
+    await hostButton(wrapper, "Adapt plugins in chat").trigger("click");
+    await settleViews();
+    const id = wrapper.getComponent(ChatPane).props("conversationId")!;
+    const chat = workspaceChat("garden", id);
+    expect(chat.state.development).toEqual({ version: 2 });
+    expect(chat.state.draft).toContain("situate-google");
+    expect(chat.state.draft).toContain("situate-gmail");
+    expect(chat.state.draft).toContain("IMAP");
+    expect(chat.state.draft).toContain("SMTP");
+    expect(chat.state.draft).toContain("disabled plugins");
+    expect(invoke).toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
     });
-    await settleViews();
-    const starting = wrapper
-      .getComponent(SettingsView)
-      .props("onMigrateGmail")!("Migrate the inbox plugin to Google.");
-    await settleViews();
-    expect(finish).toBeDefined();
-    await wrapper.setProps({ currentWorkspaceId: "notes" });
-    finish({
-      available: true,
-      selectedModel: "fixture-model",
-      modelError: null,
-    });
-    await starting;
-    await settleViews();
-    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
     expect(
       vi
         .mocked(invoke)
         .mock.calls.some(
           ([command]) =>
-            command === "ai_create_conversation" ||
-            command === "ai_conversation_action",
+            command === "ai_conversation_action" ||
+            command === "ai_create_conversation",
         ),
     ).toBe(false);
+  });
+
+  it("keeps the migration offer available when the draft cannot open", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration") return { kind: "removed" };
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    vi.spyOn(workspaceUi("garden").coordinator, "open").mockResolvedValueOnce(
+      false,
+    );
+    await hostButton(wrapper, "Adapt plugins in chat").trigger("click");
+    await settleViews();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "The plugin draft could not be loaded",
+    );
+    expect(
+      hostButton(wrapper, "Adapt plugins in chat").attributes("disabled"),
+    ).toBeUndefined();
+    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
+  });
+
+  it("reports an unreadable migration notice without opening a draft", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration")
+        throw new Error("native.plugins.stateInvalid");
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "The saved plugin status is invalid or unreadable",
+    );
+    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
+  });
+
+  it("still offers the migration chat if local credential cleanup fails", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration")
+        return {
+          kind: "removed",
+          cleanupError: "native.plugins.mailCleanupFailed",
+        };
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "Google sign-in data",
+    );
+    expect(hostButton(wrapper, "Adapt plugins in chat").exists()).toBe(true);
+  });
+
+  it("dismisses a missing connection without claiming removal or starting a chat", async () => {
+    vi.stubGlobal("__SITUATE_LOCALIZATION_KEYS__", false);
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "mail_migration") return { kind: "missing" };
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    const dialog = wrapper.get("dialog[open]");
+    expect(dialog.text()).not.toContain("automatically removed");
+    await dialog.get("button").trigger("click");
+    await settleViews();
+    expect(wrapper.find("dialog[open]").exists()).toBe(false);
+    expect(wrapper.findComponent(ChatPane).exists()).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
+  });
+
+  it("ignores an old mail notice after switching workspaces", async () => {
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    let finish!: (notice: { kind: string }) => void;
+    const pending = new Promise<{ kind: string }>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (
+        command === "mail_migration" &&
+        (args as { scope: string }).scope === "garden"
+      )
+        return pending;
+      return normal(command, args);
+    });
+    const wrapper = await mountHost();
+    expect(invoke).toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: false,
+    });
+    await wrapper.setProps({ currentWorkspaceId: "notes" });
+    finish({ kind: "removed" });
+    await settleViews();
+    expect(wrapper.find("dialog[open]").exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("mail_migration", {
+      scope: "garden",
+      dismiss: true,
+    });
   });
 
   it("keeps the deep-linked Settings page and reuses the overview when returning from a category", async () => {

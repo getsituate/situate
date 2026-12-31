@@ -115,6 +115,9 @@ impl DeviceActivation {
         sync_directory(&stores).map_err(|_| UNCERTAIN)?;
         sync_directory(&profile_dir).map_err(|_| UNCERTAIN)?;
         migrate(&store, &marker, upgrade)?;
+        if !upgrade {
+            mail_retirement::retire(&store.root, &marker, &store.activation)?;
+        }
         if upgrade {
             store
                 .activation

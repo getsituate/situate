@@ -76,7 +76,7 @@ impl ConversationDevice {
         }
         let mut open = OPEN.lock().map_err(|_| STORAGE)?;
         if open.contains_key(&registration.root) {
-            return Err(CONFLICT.into());
+            return Err("native.workspace.open.inUse".into());
         }
         open.insert(registration.root.clone(), Arc::downgrade(&registration));
         Ok(Self(registration))

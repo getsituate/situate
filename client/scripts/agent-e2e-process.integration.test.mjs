@@ -3,7 +3,7 @@ import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -209,10 +209,7 @@ for (const [lastStage, output] of [
     `build deadline retains only the last observed stage: ${lastStage}`,
     { timeout: 10000 },
     async (t) => {
-      const root = await mkdtemp(join(tmpdir(), "situate-build-deadline-"));
-      const ready = join(root, "ready");
-      const completedOutput = "diagnostic-fixture-output-complete";
-      let outputObserved = false;
+      const ready = Promise.withResolvers();
       const originalSpawn = childProcess.spawn;
       const spawnMock = t.mock.method(childProcess, "spawn", (...args) => {
         const child = originalSpawn(...args);
@@ -220,7 +217,9 @@ for (const [lastStage, output] of [
           let tail = "";
           stream?.on("data", (chunk) => {
             tail = (tail + chunk.toString()).slice(-1024);
-            if (tail.includes(completedOutput)) outputObserved = true;
+            const marker =
+              /diagnostic-fixture-output-complete:([1-9]\d*)\n/.exec(tail);
+            if (marker) ready.resolve(marker[1]);
           });
         }
         return child;
@@ -241,9 +240,7 @@ ${lastStage === "unknown" ? "" : 'output.write("   Compiling earlier v1.0.0\\n")
 output.write("synthetic-secret /private/home --token=secret\\n".repeat(10000));
 output.write(${JSON.stringify(output.slice(0, 8))});
 output.write(${JSON.stringify(output.slice(8) + "\n")});
-output.write("unclassified stderr sk-synthetic-secret --token=secret\\n" + ${JSON.stringify(completedOutput + "\n")}, () => {
-  require('node:fs').writeFileSync(${JSON.stringify(ready)}, String(process.pid));
-});
+output.write("unclassified stderr sk-synthetic-secret --token=secret\\ndiagnostic-fixture-output-complete:" + process.pid + "\\n");
 setInterval(() => {}, 1000);
 `,
         ],
@@ -268,29 +265,17 @@ setInterval(() => {}, 1000);
         return true;
       });
       try {
-        const deadline = performance.now() + 5000;
-        while (true) {
-          try {
-            await access(ready);
-            // A child-side write can finish before the supervisor forwards the pipe.
-            if (outputObserved) break;
-          } catch (error) {
-            assert.equal(error.code, "ENOENT");
-          }
-          assert.ok(
-            performance.now() < deadline,
-            "Child did not produce output",
-          );
-          await new Promise(setImmediate);
-        }
-        await new Promise(setImmediate);
+        const pid = await Promise.race([
+          ready.promise,
+          delay(5000, null, { ref: false }),
+        ]);
+        assert.ok(pid, "Child did not report its PID after the build output");
         t.mock.timers.tick(900000);
         t.mock.timers.tick(1000);
         await rejected;
-        const pid = Number(await readFile(ready, "utf8"));
         const cleanupDeadline = performance.now() + 3000;
         while (true) {
-          const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+          const result = spawnSync("ps", ["-o", "stat=", "-p", pid], {
             encoding: "utf8",
           });
           if (result.error) throw result.error;
@@ -317,7 +302,6 @@ setInterval(() => {}, 1000);
           await rejected;
         } finally {
           t.mock.timers.reset();
-          await rm(root, { recursive: true, force: true });
         }
       }
     },

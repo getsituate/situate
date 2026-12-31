@@ -17,6 +17,7 @@ import type { ConversationSummary } from "../ai/conversation-record";
 
 const props = defineProps<{
   item: ConversationSummary;
+  displayTitle?: string;
   scope: string;
   selected: boolean;
   running: boolean;
@@ -28,7 +29,9 @@ const emit = defineEmits<{
   openInNewTab: [];
   archive: [archived: boolean];
 }>();
-const title = computed(() => props.item.title || t("navigation.newChat"));
+const title = computed(
+  () => props.displayTitle || props.item.title || t("navigation.newChat"),
+);
 const interruptsWork = computed(
   () => props.running || ownsDictation(props.scope, props.item.id),
 );

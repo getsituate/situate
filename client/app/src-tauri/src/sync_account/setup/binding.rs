@@ -1076,6 +1076,55 @@ mod tests {
     }
 
     #[test]
+    fn switching_accounts_after_key_dismissal_preserves_the_original_reservation() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let root = workspace(&data.join("workspace"));
+        let first = owner();
+        let second = owner();
+        let reopen = || {
+            BindingStore::new(
+                &data,
+                "path:test",
+                Source::read(&root).unwrap(),
+                first.service,
+            )
+            .unwrap()
+        };
+        let original = reopen().create(first, [3; 32]).unwrap();
+        let journal = MutationJournal::open(&data, original.id()).unwrap();
+        let request = first.request([3; 32]);
+        let intent =
+            PendingMutation::new(original.id(), first.key([3; 32]), request.encode()).unwrap();
+        journal.prepare_reservation(&intent).unwrap();
+        let store = reopen();
+        let switch = || store.switch_unconfirmed_account(&data, &root, &original, second, [4; 32]);
+        assert!(switch().unwrap().is_none());
+        let receipt = ReservationResponse::Receipt(ReservationReceipt::Committed { copy: v4() })
+            .encode(request)
+            .unwrap();
+        journal
+            .record_reservation_receipt(&intent, &receipt)
+            .unwrap();
+
+        let dispatch = store.dispatch_lease().unwrap();
+        assert_eq!(switch().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(reopen().load().unwrap().as_ref(), Some(&original));
+        drop(dispatch);
+
+        let (replacement, lease) = switch().unwrap().unwrap();
+        drop(lease);
+        assert_ne!(replacement.id(), original.id());
+        assert_eq!(replacement.owner().unwrap().identity, second.identity);
+        assert_eq!(replacement.reservation().unwrap(), [4; 32]);
+        assert!(matches!(replacement.phase(&data), Ok(Phase::Reserve)));
+        assert!(store.is_retired(&original).unwrap());
+        assert!(matches!(original.phase(&data), Ok(Phase::ShowKey(_))));
+        assert!(switch().is_err());
+        assert_eq!(reopen().load().unwrap(), Some(replacement));
+    }
+
+    #[test]
     fn publication_is_not_complete_while_its_original_request_is_pending() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().canonicalize().unwrap();
@@ -1121,6 +1170,28 @@ mod tests {
         assert!(
             matches!(binding.phase(dir.path()), Ok(Phase::Genesis(_, operation)) if operation == [4; 32])
         );
+        let store = BindingStore::new(
+            &data,
+            "path:first",
+            Source::read(&source).unwrap(),
+            owner.service,
+        )
+        .unwrap();
+        let other = ReservationOwner {
+            identity: SessionIdentity {
+                account: v4(),
+                device: v4(),
+            },
+            ..owner
+        };
+        assert!(
+            store
+                .switch_unconfirmed_account(&data, &source, &binding, other, [8; 32])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.load().unwrap().as_ref(), Some(&binding));
+        assert_eq!(journal.pending().unwrap().unwrap().body(), genesis.body());
         let pins = PinStore::open(dir.path(), scope).unwrap();
         let signing = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
         let pin = Pin {

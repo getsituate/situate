@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "retire-google-connection",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "retire-google-connection",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Use Gmail over IMAP and SMTP",
+          "paragraphs": [
+            "Situate removes the experimental Google and Gmail connections when you open a workspace. The other plugins stay in place. Open a chat from the notice to adapt their mail features to IMAP and SMTP. These protocols don’t support Google Calendar."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "retire-google-connection",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Gmail über IMAP und SMTP nutzen",
+          "paragraphs": [
+            "Beim Öffnen eines Arbeitsbereichs entfernt Situate die experimentellen Google- und Gmail-Verbindungen. Deine anderen Plugins bleiben erhalten. Über den Hinweis kannst du einen Chat öffnen und ihre E-Mail-Funktionen auf IMAP und SMTP umstellen lassen. Google Kalender lässt sich damit nicht nutzen."
+          ]
+        }
+      ]
+    }
+  }
+}

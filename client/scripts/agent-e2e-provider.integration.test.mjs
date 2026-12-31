@@ -332,7 +332,6 @@ test("onboarding and navigation tools retain the bounded local-tool live contrac
     },
   });
   const tools = [
-    "propose_working_method",
     "show_imported_files",
     "create_batch",
     "open_view",

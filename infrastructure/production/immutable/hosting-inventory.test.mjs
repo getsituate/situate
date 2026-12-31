@@ -80,7 +80,7 @@ function cloud(withBackend = false) {
             id: firewallId,
             name: "getsituate-production",
             labels: managed,
-            applied_to: hosts.map(({ id }) => ({
+            applied_to: (data.members?.(hosts) ?? hosts).map(({ id }) => ({
               type: "server",
               server: { id },
             })),
@@ -210,19 +210,19 @@ test("read-only discovery binds both apex addresses to the protected volume and 
   assert.deepEqual(writes, []);
 });
 
-async function staged(withBackend = false) {
+async function staged(withBackend = false, delay) {
   const fixture = cloud(withBackend);
   const { api } = fixture;
   const previous = (
     await discoverProduction(api, withBackend ? "22" : undefined)
   ).host;
-  const handoff = productionHandoff(api, previous);
+  const handoff = productionHandoff(api, previous, { delay });
   const candidate = await handoff.stage(receipt);
   return { ...fixture, handoff, previous, candidate };
 }
 
-async function switched(withBackend = false) {
-  const fixture = await staged(withBackend);
+async function switched(withBackend = false, delay) {
+  const fixture = await staged(withBackend, delay);
   const { handoff, candidate } = fixture;
   await handoff.detach();
   await handoff.attach(candidate);
@@ -400,6 +400,57 @@ test("a change after removing protection stops deletion", async () => {
     /attached volume/,
   );
   assert.equal(writes.length, 7);
+});
+
+test("retirement waits for the deleted predecessor to leave the firewall without repeating writes", async () => {
+  let elapsed = 0;
+  const { data, handoff, candidate, writes } = await switched(true, (ms) => {
+    elapsed += ms;
+  });
+  data.members = (hosts) =>
+    hosts.length === 1 && elapsed < 200_000 ? [{ id: 10 }, ...hosts] : hosts;
+  const before = writes.length;
+  assert.deepEqual(await handoff.retire(candidate, () => {}), {
+    retired: true,
+  });
+  assert.equal(elapsed, 210_000);
+  assert.deepEqual(
+    writes.slice(before).map(([path]) => path),
+    ["servers/10/actions/change_protection", "DELETE servers/10"],
+  );
+});
+
+test("persistent or unrelated firewall members prevent retirement", async () => {
+  for (const [ids, waits] of [
+    [[11, 10], 20],
+    [[11, 42], 0],
+    [[10], 0],
+    [[10, 10], 0],
+    [[10, 11, 42], 0],
+  ]) {
+    let calls = 0;
+    const { handoff, candidate, data } = await switched(false, () => calls++);
+    data.members = (hosts) =>
+      hosts.length === 1 ? ids.map((id) => ({ id })) : hosts;
+    await assert.rejects(
+      handoff.retire(candidate, () => {}),
+      /firewall/,
+    );
+    assert.equal(calls, waits);
+  }
+});
+
+test("a delayed firewall release requires a fresh check of the protected volumes", async () => {
+  const { handoff, candidate, data, backend } = await switched(true, () => {
+    backend.protection.delete = false;
+    delete data.members;
+  });
+  data.members = (hosts) =>
+    hosts.length === 1 ? [...hosts, { id: 10 }] : hosts;
+  await assert.rejects(
+    handoff.retire(candidate, () => {}),
+    /protected production/,
+  );
 });
 
 test("a deletion acknowledgement alone cannot confirm retirement", async () => {

@@ -52,7 +52,7 @@ const PROVIDER_POLICY: &str = include_str!("../../src/ai/provider-policy.json");
 #[path = "../tests/support/agent_e2e_ai.rs"]
 pub(crate) mod e2e;
 
-struct OsKeys(tauri::AppHandle);
+pub(crate) struct OsKeys(pub(crate) tauri::AppHandle);
 impl KeyStore for OsKeys {
     fn get(&self, account: &str) -> Result<Vec<u8>, String> {
         #[cfg(all(feature = "native-smoke", target_os = "macos"))]
@@ -262,9 +262,9 @@ pub(crate) struct TurnActivity(ActiveRuns);
 
 #[cfg(any(target_vendor = "apple", windows))]
 impl TurnActivity {
-    pub(crate) fn idle(&self, scope: &str) -> bool {
-        self.0.try_lock().is_ok_and(|active| {
-            !active.iter().any(|(key, run)| {
+    pub(crate) fn has_live_reply(&self, scope: &str) -> Option<bool> {
+        self.0.try_lock().ok().map(|active| {
+            active.iter().any(|(key, run)| {
                 key.scope == scope && !key.title && !key.conversation.is_empty() && !run.transient
             })
         })
@@ -2451,6 +2451,45 @@ pub(crate) mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn retired_mail_removes_only_the_current_workspace_and_rejects_unknown_versions() {
+        use crate::mail_migration::forget_account;
+        use situate_core::plugins::{device_activation::DeviceActivation, mail_retirement};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let store = Storage::open(&root, "google-plugin-device-v1").unwrap();
+        let keys = TestKeys::default();
+        let old = serde_json::json!({"version":1,"workspaces":{"garden":{"incarnation":"a","accounts":{},"selections":{}},"other":{"accounts":{}, "extension":42}}});
+        store
+            .save(&keys, &serde_json::to_vec(&old).unwrap())
+            .unwrap();
+        assert!(forget_account(&store, &keys, "garden", &root).is_err());
+        let profile = tempfile::tempdir().unwrap();
+        let guard = DeviceActivation::prepare(&root, profile.path()).unwrap();
+        assert!(forget_account(&store, &keys, "garden", &root).unwrap());
+        assert!(!forget_account(&store, &keys, "garden", &root).unwrap());
+        drop(guard);
+        let _guard = DeviceActivation::prepare(&root, profile.path()).unwrap();
+        assert_eq!(
+            mail_retirement::notice(&root, false).unwrap(),
+            Some("missing")
+        );
+        mail_retirement::notice(&root, true).unwrap();
+        let retained: Value = serde_json::from_slice(&store.load(&keys).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            retained["workspaces"],
+            serde_json::json!({"other":old["workspaces"]["other"]})
+        );
+        assert!(forget_account(&store, &keys, "other", &root).unwrap());
+        assert_eq!(mail_retirement::notice(&root, false).unwrap(), None);
+        assert!(store.load(&keys).unwrap().is_none());
+        let newer = br#"{"version":2,"workspaces":{"garden":{}}}"#;
+        store.save(&keys, newer).unwrap();
+        assert!(forget_account(&store, &keys, "garden", &root).is_err());
+        assert_eq!(store.load(&keys).unwrap().unwrap().as_slice(), newer);
+    }
+
     fn browser_connection(expires: u64) -> Connection {
         Connection {
             catalog: None,

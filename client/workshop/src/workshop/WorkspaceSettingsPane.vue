@@ -16,7 +16,6 @@ const props = defineProps<{ state: Simulation; pane: Pane; active: boolean }>();
 const emit = defineEmits<{
   command: [command: Command];
   plugins: [];
-  gmailToggle: [enabled: boolean];
   openGuide: [target: GuideTarget, event: MouseEvent];
 }>();
 const target = computed(() => currentTarget(props.pane));
@@ -57,7 +56,6 @@ function navigate(page: SettingsPage | null) {
     :dictation="state.dictation"
     :updates="state.updates"
     :diagnostics="state.diagnostics"
-    :gmail-enabled="state.plugins.gmailExperiment?.enabled"
     :mobile="state.snapshot.mobile"
     :platform="state.environment.profile"
     :workspace-name="workspace.name"
@@ -75,7 +73,6 @@ function navigate(page: SettingsPage | null) {
       emit('command', { type: 'diagnostics', action: $event })
     "
     @plugins="emit('plugins')"
-    @gmail-toggle="emit('gmailToggle', $event)"
     @open-guide="(target, event) => emit('openGuide', target, event)"
   >
     <template #synchronization>

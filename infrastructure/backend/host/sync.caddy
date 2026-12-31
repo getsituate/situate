@@ -1,5 +1,21 @@
-http://sync.getsituate.com {
+http://sync.getsituate.com, http://admin.getsituate.com {
 	respond 404
+}
+
+(public_backend) {
+	reverse_proxy unix//run/sync/api.sock {
+		header_up Host {args[0]}
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up -X-Forwarded-*
+		header_up -X-Situate-Probe
+		header_up -X-Situate-Admin
+		header_up X-Situate-Source {remote_host}
+		transport http {
+			compression off
+			response_header_timeout 30s
+		}
+	}
 }
 
 https://sync.getsituate.com {
@@ -8,14 +24,33 @@ https://sync.getsituate.com {
 
 	@api path /v1/account/* /v1/sync/records /v1/sync/events
 	handle @api {
-		reverse_proxy unix//run/sync/api.sock {
-			header_up -X-Situate-Probe
-			header_up X-Situate-Source {remote_host}
-			transport http {
-				compression off
-				response_header_timeout 30s
-			}
-		}
+		import public_backend sync.getsituate.com
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		respond 503
+	}
+}
+
+https://admin.getsituate.com {
+	header Cache-Control no-store
+	header Strict-Transport-Security max-age=31536000
+
+	@portal {
+		method GET
+		path_regexp portal ^/($|assets/licenses[.]txt$|assets/[A-Za-z0-9_.-]+[.](js|css|woff2|svg|png|ico|webp)$)
+	}
+	@admin_api {
+		method POST
+		path_regexp admin_api ^/api/(code|verify|session|logout|reports|report|accounts|account)$
+	}
+	handle @portal {
+		import public_backend admin.getsituate.com
+	}
+	handle @admin_api {
+		import public_backend admin.getsituate.com
 	}
 	handle {
 		respond 404

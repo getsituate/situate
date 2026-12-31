@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-download-progress",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-download-progress",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Workspace upload and download progress",
+          "paragraphs": [
+            "Situate shows the percentage downloaded when you bring a workspace from sync. You can also see the upload percentage in synchronization settings and the sync menu."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-download-progress",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Fortschritt beim Hoch- und Herunterladen eines Arbeitsbereichs",
+          "paragraphs": [
+            "Beim Herunterladen eines synchronisierten Arbeitsbereichs siehst du den Fortschritt in Prozent. Beim Hochladen findest du die Prozentanzeige in den Synchronisierungseinstellungen und im Synchronisierungsmenü."
+          ]
+        }
+      ]
+    }
+  }
+}

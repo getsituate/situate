@@ -68,7 +68,6 @@ import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 import type { DiagnosticsState, DiagnosticsAction } from "./diagnostics";
 import { guideById, type GuideTarget } from "../user-guide/manual";
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
-import ExperimentalSettings from "./ExperimentalSettings.vue";
 import UpdateSettings from "../updates/UpdateSettings.vue";
 import AboutSituate from "../updates/AboutSituate.vue";
 import type { UpdateState, UpdateAction } from "../updates/model";
@@ -94,7 +93,6 @@ const props = defineProps<{
   navigationOpen: boolean;
   platform: PlatformId;
   mobile: boolean;
-  gmailEnabled?: boolean;
   showFirstSteps?: boolean;
 }>();
 const emit = defineEmits<{
@@ -102,7 +100,6 @@ const emit = defineEmits<{
   openNavigation: [event: MouseEvent];
   plugins: [];
   openGuide: [target: GuideTarget, event: MouseEvent];
-  gmailToggle: [enabled: boolean];
   firstStepsChange: [visible: boolean];
   workspaceContextChat: [document: WorkspaceDocument];
   navigatePage: [page: SettingsPage | null];
@@ -402,7 +399,6 @@ async function confirmShortcut() {
             (item) =>
               (item.id !== 'dictation' || dictation) &&
               (item.id !== 'workspace-context' || state.workspaceDocuments) &&
-              (item.id !== 'experimental' || gmailEnabled !== undefined) &&
               ((item.id !== 'synchronization' &&
                 item.id !== 'situate-account') ||
                 synchronizationAvailable) &&
@@ -431,12 +427,6 @@ async function confirmShortcut() {
             :name="item.icon"
             class="category-symbol"
           />
-          <span
-            v-else-if="item.id === 'experimental'"
-            class="category-symbol"
-            aria-hidden="true"
-            >⚗</span
-          >
           <span v-else class="category-symbol" aria-hidden="true">{{
             item.id === "formats"
               ? "Aa"
@@ -549,13 +539,6 @@ async function confirmShortcut() {
             v-else-if="state.page === 'dictation' && dictation"
             :state="dictation"
             @action="emit('dictationAction', $event)"
-          />
-          <ExperimentalSettings
-            v-else-if="
-              state.page === 'experimental' && gmailEnabled !== undefined
-            "
-            :enabled="gmailEnabled"
-            @change="emit('gmailToggle', $event)"
           />
           <DiagnosticsSettings
             v-else-if="state.page === 'diagnostics'"

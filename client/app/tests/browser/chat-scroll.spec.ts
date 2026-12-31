@@ -846,7 +846,7 @@ test("sending resumes following, but typing and queueing during a response do no
 });
 
 test(
-  "the live end stays visible when Working for appears and expands",
+  "the live end stays visible when expanding Working for and its tool calls",
   { tag: "@webkit-smoke" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1040, height: 760 });
@@ -884,10 +884,24 @@ test(
             type: "thinking",
             thinking: "Review the reading notes.\n\n".repeat(8),
           },
+          {
+            type: "toolCall",
+            id: "read-notes",
+            name: "read",
+            arguments: { path: "Notes.md" },
+          },
         ],
         timestamp: Date.now(),
         usage: null,
         stopReason: "toolUse",
+      });
+      record.messages.push({
+        role: "toolResult",
+        toolCallId: "read-notes",
+        toolName: "read",
+        content: [{ type: "text", text: "Chapter one." }],
+        timestamp: Date.now(),
+        isError: false,
       });
       fixture.saveRecord("garden", record, { partialMessage: null });
     });
@@ -900,6 +914,47 @@ test(
     const detail = page.locator(".history-reasoning");
     await expect(detail).toBeInViewport({ ratio: 1 });
     await atEnd(scroll(page));
+
+    await page.locator(".history-tools > summary").click();
+    const call = page.locator(".call-details > summary");
+    await expect(call).toBeVisible();
+    await atEnd(scroll(page));
+    await call.click();
+    const result = page.locator(".tool-content");
+    await expect(result).toBeVisible();
+    await expect(result).toContainText("Chapter one.");
+    await atEnd(scroll(page));
+
+    await page.evaluate(() => {
+      const fixture = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      fixture.publish("garden", "legacy", {
+        partialMessage: {
+          role: "assistant",
+          content: [{ type: "text", text: "The next chapter.\n\n".repeat(24) }],
+          timestamp: Date.now(),
+          usage: null,
+          stopReason: "pending",
+        },
+      });
+    });
+    await expect(page.locator(".message.assistant")).toContainText(
+      "The next chapter.",
+    );
+    await atEnd(scroll(page));
+
+    await call.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await settled(page);
+    await expect(page.locator(".chat-scroll-to-end")).toBeVisible();
+    const before = (await call.boundingBox())!.y;
+    await call.click();
+    await expect(result).toBeHidden();
+    await settled(page);
+    expect((await call.boundingBox())!.y).toBeCloseTo(before, 0);
   },
 );
 

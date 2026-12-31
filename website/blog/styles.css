@@ -1,0 +1,323 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  scroll-padding-top: calc(var(--header) + 1.5rem);
+}
+body {
+  margin: 0;
+  color: var(--situate-ink);
+  font: 1rem/1.6 var(--situate-font-body);
+}
+main {
+  width: min(72rem, 100% - 2 * var(--header-gutter));
+  margin: clamp(2rem, 4vw, 4rem) auto clamp(4rem, 8vw, 7rem);
+  overflow-wrap: anywhere;
+}
+main :is(h1, h2, p) {
+  margin: 0;
+}
+main :is(h1, h2) {
+  font: 600 clamp(1.75rem, 2.7vw, 2.375rem) / 1.12 var(--situate-font-display);
+  letter-spacing: var(--situate-tracking-heading);
+  text-wrap: balance;
+}
+main h1 {
+  font-weight: var(--situate-weight-display);
+  font-size: clamp(2.5rem, 5vw, 4.5rem);
+  line-height: 1.06;
+  letter-spacing: var(--situate-tracking-section);
+}
+main a {
+  color: var(--situate-violet-deep);
+  text-underline-offset: 0.18em;
+}
+main a:hover {
+  text-decoration-thickness: 2px;
+}
+main a:focus-visible {
+  outline: 3px solid var(--situate-cobalt);
+  outline-offset: 4px;
+}
+.masthead {
+  display: flex;
+  align-items: center;
+  gap: 0.2em;
+  margin-bottom: clamp(2rem, 3.5vw, 3rem);
+}
+.masthead img {
+  width: 1.32em;
+  height: auto;
+}
+.feed,
+.feed .teaser:first-child,
+.post-header,
+.archive .teaser {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(2.5rem, 5vw, 4rem) clamp(2rem, 4vw, 3.5rem);
+}
+.feed .teaser:first-child,
+.post-header,
+.archive .teaser {
+  align-items: center;
+}
+.feed .teaser:first-child {
+  grid-column: 1 / -1;
+  grid-template-columns: 1.12fr 1fr;
+}
+.teaser {
+  position: relative;
+}
+.cover {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 1.5rem;
+}
+.feed .teaser:not(:first-child) .cover {
+  margin-bottom: 1.5rem;
+}
+.feed .teaser:first-child h2 {
+  font-weight: var(--situate-weight-display);
+  font-size: clamp(2.25rem, 3.8vw, 3.25rem);
+  line-height: var(--situate-leading-heading);
+  letter-spacing: var(--situate-tracking-section);
+}
+.teaser h2 a,
+.more a {
+  color: inherit;
+  text-decoration: none;
+}
+.teaser h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.teaser h2 a:hover,
+.more a:hover {
+  color: var(--situate-violet-deep);
+  text-decoration: underline;
+  text-decoration-thickness: 0.05em;
+  text-underline-offset: 0.1em;
+}
+.teaser p,
+.profile p {
+  margin-top: 1rem;
+  font-size: 1.125rem;
+  text-wrap: pretty;
+}
+.byline,
+.byline a,
+.all-posts {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+.archive .teaser span,
+.byline {
+  margin-top: 1.25rem;
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
+}
+.archive .teaser span {
+  display: block;
+}
+.byline {
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.byline a,
+.all-posts {
+  position: relative;
+  width: fit-content;
+  min-height: var(--situate-target-min);
+  color: var(--situate-ink);
+  text-decoration: none;
+  font-weight: 650;
+}
+.byline a span:last-child {
+  text-decoration: underline var(--situate-control-line);
+  text-underline-offset: 0.18em;
+}
+.byline a:hover,
+.all-posts:hover {
+  color: var(--situate-violet-deep);
+}
+.byline a:hover span:last-child,
+.all-posts:hover {
+  text-decoration: underline;
+}
+.avatar {
+  flex-shrink: 0;
+  width: 2.125rem;
+  height: auto;
+  object-fit: cover;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--situate-lilac);
+  color: var(--situate-violet-deep);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+.all-posts span {
+  font-size: 1.25em;
+}
+.post-header,
+.profile {
+  margin-top: 1.5rem;
+  padding-bottom: clamp(2rem, 4vw, 3.5rem);
+  border-bottom: 1px solid var(--situate-line);
+}
+.post-header {
+  grid-template-columns: 1.4fr 1fr;
+}
+.post-header .byline {
+  font-size: 1rem;
+}
+.post-header .avatar {
+  width: 2.75rem;
+  font-size: 1rem;
+}
+.prose,
+.more {
+  max-width: 42rem;
+  margin: clamp(2rem, 4.5vw, 4rem) auto 0;
+}
+.prose {
+  font-size: clamp(1.125rem, 1.65vw, 1.25rem);
+  line-height: var(--situate-leading-reading);
+}
+.prose p + p {
+  margin-top: 1.1em;
+}
+.prose h2 {
+  margin: 1.6em 0 0.6em;
+}
+.more {
+  border-top: 1px solid var(--situate-line);
+  padding-top: 2rem;
+}
+.more h2 {
+  margin-bottom: 1.25rem;
+  font-size: 1.5rem;
+}
+.more a {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  margin-top: 1rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.more .cover {
+  width: 22%;
+  border-radius: 0.75rem;
+}
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+}
+.profile .avatar {
+  width: 8rem;
+  font-size: 3rem;
+}
+.profile p {
+  max-width: 35rem;
+}
+.archive .teaser {
+  grid-template-columns: 1fr 2fr;
+  margin-top: clamp(2rem, 4vw, 3.5rem);
+}
+@media (max-width: 55rem) {
+  .feed,
+  .feed .teaser:first-child,
+  .post-header,
+  .archive .teaser {
+    grid-template-columns: 1fr;
+    row-gap: 1.5rem;
+  }
+  main {
+    max-width: 42rem;
+  }
+  .feed {
+    row-gap: 3rem;
+  }
+  .teaser p,
+  .profile p {
+    margin-top: 0.75rem;
+    font-size: 1.0625rem;
+  }
+  .byline {
+    margin-top: 0.875rem;
+  }
+  .cover {
+    border-radius: 1.125rem;
+  }
+  .profile {
+    align-items: start;
+    gap: 1rem;
+  }
+  .profile .avatar {
+    width: 4rem;
+    font-size: 1.5rem;
+  }
+}
+@media (max-width: 32rem) {
+  .profile {
+    flex-direction: column;
+  }
+  .byline {
+    display: grid;
+    justify-items: start;
+    align-content: center;
+    min-height: var(--situate-target-min);
+    padding-left: 3.375rem;
+    line-height: 1.4;
+  }
+  .byline a {
+    min-height: auto;
+  }
+  .byline .avatar {
+    position: absolute;
+    left: -3.375rem;
+    top: 0;
+    width: 2.75rem;
+  }
+  .byline > span {
+    font-size: var(--situate-text-small);
+  }
+}
+@media print {
+  main {
+    margin: 0;
+    width: auto;
+  }
+  .header,
+  .site-footer,
+  .all-posts,
+  .more,
+  .cover,
+  .analytics-panel {
+    display: none;
+  }
+  .post-header,
+  .feed,
+  .feed .teaser:first-child,
+  .archive .teaser {
+    display: block;
+  }
+  .prose {
+    font-size: 12pt;
+  }
+  main h2 {
+    break-after: avoid;
+  }
+}

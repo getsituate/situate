@@ -579,10 +579,7 @@ test("the desktop CD builds Windows for the reserved version before creating the
     build,
     /TAURI_SIGNING_PRIVATE_KEY:.*secrets\.TAURI_SIGNING_PRIVATE_KEY/,
   );
-  assert.match(
-    build,
-    /run: \.\/tools\/build-windows-installer-preview\.ps1\n {8}env:\n(?: {10}[^\n]+\n)*? {10}SITUATE_GOOGLE_TEST_CLIENT_ID:.*vars\.SITUATE_GOOGLE_TEST_CLIENT_ID.*\n {10}SITUATE_GOOGLE_TEST_CLIENT_SECRET:.*secrets\.SITUATE_GOOGLE_TEST_CLIENT_SECRET/,
-  );
+  assert.doesNotMatch(build, /SITUATE_(?:GOOGLE|GMAIL)_TEST_CLIENT/);
   assert.doesNotMatch(build, /contents: write|SSH/);
   const qualification = job(workflow, "windows-qualification");
   assert.match(
@@ -798,10 +795,19 @@ test("release creation requests another Mac only after a confirmed allocation fa
   const create = job(workflow, "create");
   const gate = job(workflow, "create-runner-check");
   const retry = job(workflow, "create-retry");
-  assert.match(gate, /needs: create\n/);
+  assert.match(create, /checkout: \$\{\{ steps\.checkout\.outcome \}\}/);
   assert.match(
-    gate,
-    /!cancelled\(\) && github\.ref_protected && needs\.create\.result == 'cancelled' && needs\.create\.outputs\.release_id == ''/,
+    create,
+    /steps: &creator-steps\n +- uses: actions\/checkout@\w+\n +id: checkout/,
+  );
+  assert.match(gate, /needs: \[plan, required, hosting-ready, create\]/);
+  const condition = create.match(/^ {4}if: .+$/m)[0];
+  assert.equal(
+    gate.match(/^ {4}if: .+$/m)[0],
+    condition.replace(
+      "!cancelled()",
+      "always() && github.ref_protected && needs.create.outputs.checkout == '' && needs.create.outputs.release_id == ''",
+    ),
   );
   assert.match(gate, /attempt: \$\{\{ github\.run_attempt \}\}/);
   assert.match(gate, /actions: read\n +checks: read\n +contents: read/);
@@ -816,7 +822,6 @@ test("release creation requests another Mac only after a confirmed allocation fa
       .trim()
       .split(/,\s*/);
   assert.deepEqual(inputs(retry), ["create-runner-check", ...inputs(create)]);
-  const condition = create.match(/^ {4}if: .+$/m)[0];
   assert.equal(
     retry.match(/^ {4}if: .+$/m)[0],
     condition.replace(
@@ -1185,7 +1190,10 @@ test("Slack notifications skip message composition and delivery without a webhoo
     notifier,
     /id: message\s+if: steps\.webhook\.outputs\.configured == 'true'/,
   );
-  assert.match(notifier, /id: post\s+if: steps\.message\.outcome == 'success'/);
+  assert.match(
+    notifier,
+    /id: post\s+if: steps\.message\.outcome == 'success' && steps\.message\.outputs\.recovered != 'true'/,
+  );
 });
 
 test("Slack identifies failed workflows and macOS runner shortages", (t) => {
@@ -1248,7 +1256,32 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
       },
     ],
   }));
+  const published = [
+    creator,
+    { name: "create-runner-check", conclusion: "success" },
+    { ...retry, runner_id: 7, conclusion: "success" },
+    { name: "publish", conclusion: "success" },
+    { name: "notify-release / send", conclusion: "success" },
+    { name: "docker-integration", conclusion: "skipped" },
+  ];
   const cases = [
+    { jobs: published, recovered: true },
+    { jobs: [...published, failed], expected: "failed on main" },
+    {
+      jobs: [{ ...creator, runner_id: 7 }, ...published.slice(1)],
+      expected: "failed on main",
+    },
+    {
+      jobs: published,
+      total: published.length + 1,
+      expected: "failed on main",
+    },
+    { jobs: published, workflow: "Publish macOS", expected: "failed on main" },
+    ...published.slice(0, 5).map((missing) => ({
+      jobs: published.filter((job) => job !== missing),
+      annotations: null,
+      expected: "failed on main",
+    })),
     {
       jobs: [creator, ...windows],
       heading: "Release macOS: GitHub runner unavailable",
@@ -1325,6 +1358,8 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
   ];
   for (const {
     jobs,
+    total = jobs?.length,
+    recovered = false,
     annotations = [[], [annotation]],
     workflow = "Release macOS",
     runTitle = "",
@@ -1333,7 +1368,11 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
     expected,
   } of cases) {
     const request = join(root, "jobs-requested");
+    const output = join(root, "github-output");
+    const message = join(root, "slack-message.json");
     rmSync(request, { force: true });
+    rmSync(message, { force: true });
+    writeFileSync(output, "");
     const result = spawnSync(
       "bash",
       ["-eo", "pipefail", "-c", `${gh}\n${script}`],
@@ -1349,16 +1388,29 @@ test("Slack identifies failed workflows and macOS runner shortages", (t) => {
           RUNNER_TEMP: root,
           GITHUB_REPOSITORY: "example/app",
           GITHUB_SERVER_URL: "https://github.com",
-          JOBS: (jobs && JSON.stringify([{ jobs: [] }, { jobs }])) || "",
+          GITHUB_OUTPUT: output,
+          JOBS:
+            (jobs &&
+              JSON.stringify([
+                { total_count: total, jobs: jobs.slice(0, 1) },
+                { total_count: total, jobs: jobs.slice(1) },
+              ])) ||
+            "",
           ANNOTATIONS: (annotations && JSON.stringify(annotations)) || "",
         },
       },
     );
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    const payload = JSON.parse(
-      readFileSync(join(root, "slack-message.json"), "utf8"),
+    assert.equal(
+      readFileSync(output, "utf8"),
+      recovered ? "recovered=true\n" : "",
     );
+    if (recovered) {
+      assert.equal(existsSync(message), false);
+      continue;
+    }
+    const payload = JSON.parse(readFileSync(message, "utf8"));
     assert.equal(payload.blocks[0].text.text, heading);
     assert.equal(payload.blocks[1].text.text, context);
     assert.ok(payload.text.startsWith(`${heading}\n${context}`), payload.text);
@@ -1614,18 +1666,6 @@ test("creator and publisher have gated execution paths with signing scoped to bu
   );
   assert.match(build, /APPLE_API_PRIVATE_KEY/);
   assert.match(build, /TAURI_SIGNING_PRIVATE_KEY/);
-  for (const service of ["GOOGLE", "GMAIL"]) {
-    const prefix = `SITUATE_${service}_TEST_CLIENT`;
-    assert.match(build, new RegExp(`${prefix}_ID:.*vars\\.${prefix}_ID`));
-    assert.match(
-      build,
-      new RegExp(`${prefix}_SECRET:.*secrets\\.${prefix}_SECRET`),
-    );
-    assert.equal(
-      (creator.match(new RegExp(`${prefix}_SECRET:`, "g")) ?? []).length,
-      1,
-    );
-  }
   assert.match(
     build,
     /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.SITUATE_POSTHOG_TOKEN \}\}/,

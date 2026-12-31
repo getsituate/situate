@@ -386,13 +386,20 @@ test("ordinary reconciliation capability does not imply a confirmed working meth
   );
 });
 
-test("method proposals use the review tool without writing instructions", () => {
-  const calls = conversation("[e2e:onboarding-method] Review each Friday.");
-  assert.deepEqual(
-    calls.map((call) => call.name),
-    ["propose_working_method"],
-  );
-  assert.equal(calls[0].arguments.markdown, workingMethod);
+test("working methods use the settings document in ordinary chat", () => {
+  const calls = conversation("[e2e:onboarding-method] Review each Friday.", [
+    { name: "write" },
+  ]);
+  assert.deepEqual(calls, [
+    {
+      name: "write",
+      arguments: {
+        path: ".situate/working-method.md",
+        text: workingMethod,
+        expectedRevision: null,
+      },
+    },
+  ]);
 });
 
 test("import publishes one prepared batch and recommends support in the same turn", () => {
@@ -481,18 +488,7 @@ test("question turns expose direct suggestions without a proposal or write", () 
   );
 });
 
-test("resumed answers use current tools rather than requiring another scenario marker", () => {
-  for (const answer of [
-    "Each Friday",
-    "Keep my current review, but on Friday.",
-  ]) {
-    const calls = conversation(answer, [{ name: "propose_working_method" }]);
-    assert.deepEqual(
-      calls.map((call) => call.name),
-      ["propose_working_method"],
-    );
-    assert.match(calls[0].arguments.markdown, /Friday/);
-  }
+test("confirmation alone does not start an import", () => {
   assert.deepEqual(
     conversation("Confirm method and import", [{ name: "create_batch" }]),
     [],

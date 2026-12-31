@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-working-method",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-working-method",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Set your working method in chat",
+          "paragraphs": [
+            "When you asked Situate to set your working method, it could save the rules in a separate note. You can check the saved rules in Settings under Workspace context → Working method."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-working-method",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Arbeitsweise im Chat festlegen",
+          "paragraphs": [
+            "Wenn du deine Arbeitsweise im Chat festgelegt hast, hat Situate die Regeln manchmal in einer eigenen Notiz gespeichert. In den Einstellungen unter Arbeitsbereichskontext → Arbeitsweise kannst du die gespeicherten Regeln prüfen."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -4,20 +4,10 @@ use tauri::{Manager, plugin::PluginHandle};
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_provider_platform);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthBrowserExit {
     Cancelled,
     Failed,
-    Callback(String),
-}
-impl std::fmt::Debug for AuthBrowserExit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Cancelled => "Cancelled",
-            Self::Failed => "Failed",
-            Self::Callback(_) => "Callback(..)",
-        })
-    }
 }
 
 #[cfg(target_os = "android")]

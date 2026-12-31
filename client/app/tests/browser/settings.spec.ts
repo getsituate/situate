@@ -162,6 +162,58 @@ test("read-only settings stay visible without issuing writes", async ({
   ).toEqual([]);
 });
 
+for (const language of ["en", "de"] as const) {
+  const german = language === "de";
+  test.describe(`Retired mail connection (${language})`, () => {
+    test.use({ localizationMode: "real", locale: german ? "de-DE" : "en-US" });
+    test(
+      "opens a draft to adapt Gmail plugins over IMAP and SMTP",
+      { tag: ["@visual-desktop", "@visual-mobile"] },
+      async ({ page, visual }) => {
+        await workspaceFixture(page, shellState, {
+          mailMigration: "removed",
+          localization: {
+            language,
+            formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+            writable: true,
+          },
+          aiConnection: {
+            provider: "custom",
+            endpoint: "http://localhost:8888/v1",
+          },
+          aiModel: "test-model",
+        });
+        await page.goto("/");
+        const dialog = page.getByRole("dialog", {
+          name: german
+            ? /experimentelle Google-Verbindung/
+            : /experimental Google connection/,
+        });
+        await expect(dialog).toContainText(
+          german ? "automatisch" : "automatically removed",
+        );
+        await expect(dialog).toContainText(
+          german ? "deaktiviert" : "now disabled",
+        );
+        await visual.capture("plugins.mail-migration");
+        await dialog
+          .getByRole("button", {
+            name: german ? "Plugins im Chat anpassen" : "Adapt plugins in chat",
+          })
+          .click();
+        await expect(page.locator(".plugin-development")).toBeVisible();
+        await expect(
+          page.getByRole("textbox", {
+            name: german ? "Nachricht" : "Message",
+            exact: true,
+          }),
+        ).toHaveValue(/IMAP.*SMTP/u);
+        await expect(dialog).not.toBeVisible();
+      },
+    );
+  });
+}
+
 test.describe("Sound settings", () => {
   test.use({ localizationMode: "real" });
 
@@ -335,55 +387,6 @@ test.describe("Privacy and troubleshooting settings", () => {
   );
 });
 
-test("Google stays off until the test notice is accepted and can be paused", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await workspaceFixture(page, shellState);
-  await page.goto("/");
-  const openExperiment = async () => {
-    await page
-      .getByRole("button", {
-        name: keyLabel("navigation.settings"),
-        exact: true,
-      })
-      .click();
-    await page
-      .getByRole("button", { name: keyLabel("settings.experimental.title") })
-      .click();
-  };
-  await openExperiment();
-  const toggle = page.getByRole("switch", {
-    name: keyLabel("settings.experimental.google"),
-  });
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: keyLabel("settings.experimental.cancel") })
-    .click();
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", {
-      name: keyLabel("settings.experimental.enableGoogle"),
-    })
-    .click();
-  await expect(toggle).toBeChecked();
-  await expect(
-    page.getByRole("heading", {
-      name: keyLabel("settings.experimental.title"),
-    }),
-  ).toBeVisible();
-  await expect(page.locator(".settings-content a")).toHaveCount(0);
-  await page.reload();
-  await openExperiment();
-  await expect(toggle).toBeChecked();
-  await toggle.click();
-  await expect(toggle).not.toBeChecked();
-});
-
 test.describe("German settings layout", () => {
   test.use({ localizationMode: "real", locale: "de-DE" });
   for (const width of [320, 375, 768, 1440]) {
@@ -498,23 +501,6 @@ test.describe("German settings layout", () => {
           "de",
         );
         await expect(page.locator("html")).toHaveAttribute("lang", "de");
-        if (width <= 760) await page.locator(".settings-back").click();
-        await page
-          .getByRole("button", { name: "Experimentelle Funktionen" })
-          .click();
-        await expect(
-          page.getByRole("switch", { name: "Google" }),
-        ).not.toBeChecked();
-        await visual.capture("settings.experimental-off");
-        await page.getByRole("switch", { name: "Google" }).click();
-        await expect(
-          page.getByRole("dialog", { name: "Google aktivieren?" }),
-        ).toBeVisible();
-        await visual.capture("settings.experimental-notice");
-        await page
-          .getByRole("dialog")
-          .getByRole("button", { name: "Abbrechen" })
-          .click();
       },
     );
   }

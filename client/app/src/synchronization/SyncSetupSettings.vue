@@ -41,7 +41,6 @@ const step = ref<"signIn" | "prepare" | "key" | "resume" | "upload">();
 const error = ref<MessageKey>();
 const key = ref("");
 const saved = ref(false);
-const working = computed(() => props.transfer?.state === "working");
 const interrupted = computed(() => props.transfer?.state === "attention");
 const email = ref("");
 let attemptId = "";
@@ -212,14 +211,17 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
     >
       {{ t("syncSetup.preparing") }}
     </p>
-    <template v-else-if="working">
-      <SyncUploadProgress :progress="transfer?.progress" />
+    <p v-else-if="transfer?.state === 'waitingForReplies'" role="status">
+      {{ t("syncSetup.uploadAfterReplies") }}
+    </p>
+    <template v-else-if="transfer?.state === 'working'">
+      <SyncUploadProgress :progress="transfer.progress" />
       <p>{{ t("syncSetup.uploadingHelp") }}</p>
     </template>
     <p v-else-if="status === 'published'">{{ t("syncSetup.publishedHelp") }}</p>
     <template v-else-if="status !== 'linked'">
       <SyncUploadProgress
-        v-if="interrupted && transfer?.progress"
+        v-if="transfer?.state === 'attention' && transfer.progress"
         :progress="transfer.progress"
         paused
       />
@@ -255,6 +257,7 @@ defineExpose({ focusStatus: () => heading.value?.focus() });
   <SyncSignIn
     v-if="step === 'signIn'"
     setup
+    :choose="!transfer"
     @close="close"
     @continue="prepare"
   />

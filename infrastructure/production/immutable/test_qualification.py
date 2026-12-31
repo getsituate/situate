@@ -295,6 +295,27 @@ class QualificationTest(unittest.TestCase):
                          [('GET', 'firewalls/7'), ('GET', 'firewalls/7'), ('DELETE', 'firewalls/7')])
         self.assertEqual(sleep.call_count, 2)
 
+    def test_deleted_servers_can_remain_on_the_firewall_for_several_minutes(self):
+        cloud, fw = self.firewall_fixture()
+        attached = [{'type': 'server', 'server': {'id': sid}} for sid in (41, 42)]
+        elapsed = 0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def observe(method, path, **kwargs):
+            self.assertEqual((method, path), ('GET', 'firewalls/7'))
+            return {'firewall': {**fw, 'applied_to': attached if elapsed < 200 else []}}
+
+        with patch.object(rehearsal.time, 'sleep', side_effect=advance), \
+                patch.object(cloud, 'call', side_effect=observe) as reads, \
+                patch.object(cloud, 'list', return_value=[]), patch.object(cloud, 'drop') as drop:
+            cloud.drop_firewall(fw)
+        self.assertGreaterEqual(elapsed, 200)
+        self.assertLessEqual(reads.call_count, 21)
+        drop.assert_called_once_with('firewalls', 7)
+
     def test_busy_firewall_rechecks_identity_before_another_delete(self):
         for status, code in ((400, 'resource_in_use'), (409, 'conflict'), (423, 'locked')):
             cloud, fw = self.firewall_fixture()

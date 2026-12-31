@@ -668,14 +668,6 @@ function plugins(): Event[] {
 }
 
 function questions(complete: boolean): Event[] {
-  const markdown =
-    "# Working method\n\nKeep one outline for the workshop. Keep materials and the room setup in a separate preparation note.";
-  const scope = {
-    sourceDescription: "Workshop notes",
-    fresh: false,
-    intent: "keep",
-    description: "Keep the outline and preparation note separate.",
-  };
   const prompt = "Which note should hold the materials list?";
   const suggestions = [
     { id: "outline", label: "Use the workshop outline" },
@@ -690,18 +682,6 @@ function questions(complete: boolean): Event[] {
     message(
       "proposal",
       "Keep one outline for the workshop. Use a separate preparation note for materials and setup.",
-    ),
-    call(
-      "propose_working_method",
-      { markdown, openPoints: ["Choose where to list materials."], scope },
-      {
-        proposed: true,
-        savedAsInstructions: false,
-        proposedMarkdown: markdown,
-        proposedScope: scope,
-        instructionBase: null,
-        openPoints: ["Choose where to list materials."],
-      },
     ),
     call(
       "ask_question",

@@ -46,7 +46,6 @@ Use `agent-tools` for the native tools offered in the current chat, or `read_plu
 - `context.websocket`: `context.websocket.connect`
 - `context.network`: `context.network.request`, `context.network.connectTcp`, `context.network.connectTls`
 - `context.dependencies`: `context.dependencies.invoke`
-- `context.gmail`: `context.gmail.invoke`
 - `context.preview`: `context.preview.open`, `context.preview.step`, `context.preview.close`
 
 ## Plugin check SDK (`sdk-check`)

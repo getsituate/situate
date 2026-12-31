@@ -9,7 +9,7 @@ pub(crate) mod smoke;
 
 pub struct Login {
     id: String,
-    session: crate::workspaces::AuthorizationSession,
+    generation: crate::workspaces::SessionGeneration,
     cancel: CancellationToken,
     result: watch::Sender<Option<Result<Status, String>>>,
     // Cancellation and the start of the durable write have one ordering point.
@@ -17,6 +17,31 @@ pub struct Login {
     browser_url: Mutex<Option<String>>,
 }
 impl Login {
+    fn new(session: &crate::workspaces::AuthorizationSession) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            generation: session.generation(),
+            cancel: CancellationToken::new(),
+            result: watch::channel(None).0,
+            committing: Mutex::new(false),
+            browser_url: Mutex::new(None),
+        }
+    }
+
+    fn with_session<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        window: &str,
+        scope: &str,
+        action: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let session = crate::workspaces::control_authorization_session(app, window, scope)?;
+        if session.generation() != self.generation {
+            return Err("native.workspace.session.inactive".into());
+        }
+        crate::workspaces::with_authorization_session(app, window, &session, |_| action())
+    }
+
     fn pending(&self) -> bool {
         self.result.borrow().is_none()
     }
@@ -137,7 +162,7 @@ fn scoped(
         .filter(|login| login.id == id)
         .cloned();
     if let Some(login) = &login {
-        crate::workspaces::with_authorization_session(app, window, &login.session, |_| Ok(()))?;
+        login.with_session(app, window, scope, || Ok(()))?;
     }
     Ok(login)
 }
@@ -158,14 +183,7 @@ fn begin(
         {
             return Err("native.ai.login.closing".into());
         }
-        let login = Arc::new(Login {
-            id: uuid::Uuid::new_v4().to_string(),
-            session: session.clone(),
-            cancel: CancellationToken::new(),
-            result: watch::channel(None).0,
-            committing: Mutex::new(false),
-            browser_url: Mutex::new(None),
-        });
+        let login = Arc::new(Login::new(&session));
         state
             .logins
             .lock()
@@ -296,9 +314,7 @@ async fn browser_closed(
     match exit {
         Some(exit) => match exit.await {
             Ok(AuthBrowserExit::Cancelled) => oauth::CANCELLED.into(),
-            Ok(AuthBrowserExit::Failed | AuthBrowserExit::Callback(_)) | Err(_) => {
-                "native.ai.browser.openFailed".into()
-            }
+            Ok(AuthBrowserExit::Failed) | Err(_) => "native.ai.browser.openFailed".into(),
         },
         None => std::future::pending().await,
     }
@@ -380,7 +396,7 @@ async fn run(
         result = tokio::time::timeout_at(deadline, operation) => result.map_err(|_| "native.ai.login.timeout".to_owned())??,
     };
     // Mark the save non-cancellable under the session lease; close waits for the login to settle.
-    crate::workspaces::with_authorization_session(app, window, &login.session, |_| {
+    login.with_session(app, window, scope, || {
         if app
             .state::<Ai>()
             .closing
@@ -501,15 +517,50 @@ fn device_id(directory: &Path) -> Result<uuid::Uuid, String> {
 mod tests {
     use super::*;
     fn login() -> Login {
-        Login {
-            id: "test-attempt".into(),
-            session: crate::workspaces::AuthorizationSession::for_test(),
-            cancel: CancellationToken::new(),
-            result: watch::channel(None).0,
-            committing: Mutex::new(false),
-            browser_url: Mutex::new(None),
-        }
+        Login::new(&crate::workspaces::AuthorizationSession::for_test())
     }
+
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn cached_login_result_does_not_block_reopening_the_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let prepare =
+            || crate::workspace_preparation::prepare_device_fixture(&root, profile.path());
+        let session = crate::workspaces::AuthorizationSession::for_test()
+            .with_preparation(prepare().unwrap());
+        let login = Login::new(&session);
+        finish_login(&login, Err(oauth::CANCELLED.into()), async { Ok(()) }, None).await;
+        drop(session);
+
+        let _reopened = prepare().unwrap();
+        assert_eq!(login.wait().await.err().as_deref(), Some(oauth::CANCELLED));
+    }
+
+    #[test]
+    fn login_only_authorizes_the_original_workspace_session() {
+        let session = crate::workspaces::AuthorizationSession::for_test();
+        let location = session.file_context().0;
+        let scope = location.id.clone();
+        let app = tauri::test::mock_app();
+        app.manage(crate::workspaces::test_workspaces(&[("main", location)]));
+        let current =
+            crate::workspaces::control_authorization_session(app.handle(), "main", &scope).unwrap();
+        Login::new(&current)
+            .with_session(app.handle(), "main", &scope, || Ok(()))
+            .unwrap();
+        assert_eq!(
+            Login::new(&session)
+                .with_session(app.handle(), "main", &scope, || panic!(
+                    "stale login admitted"
+                ))
+                .unwrap_err(),
+            "native.workspace.session.inactive"
+        );
+    }
+
     #[tokio::test]
     async fn login_supervisor_releases_waiters_after_worker_panic_or_abort() {
         const CHILD: &str = "SITUATE_LOGIN_OBSERVER_CHILD";

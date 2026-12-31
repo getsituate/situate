@@ -50,7 +50,18 @@ for (const mobile of [false, true]) {
       name: keyLabel("errorRecovery.dismiss"),
       exact: true,
     });
-    await expect(dialog.getByRole("button")).toHaveCount(1);
+    const retry = dialog.getByRole("button", {
+      name: keyLabel("navigation.retry"),
+    });
+    await expect(retry).toBeVisible();
+    const folder = dialog.getByRole("button", {
+      name: keyLabel("workspace.showFolder"),
+    });
+    if (mobile) await expect(folder).toHaveCount(0);
+    else {
+      await expect(folder).toBeVisible();
+      await expect(dialog).toContainText("/Documents/Garden notes");
+    }
     await expect(dialog).toBeVisible();
     await expect(close).toBeFocused();
     await expect(dialog).toContainText(
@@ -72,10 +83,8 @@ for (const mobile of [false, true]) {
     await trigger.click();
     await expect(dialog).toBeVisible();
     await expect(close).toBeFocused();
-    await close.click();
+    await retry.click();
     await expect(dialog).toBeHidden();
-    await expect(trigger).toBeFocused();
-    await trigger.click();
     await expect(page.locator(".app-shell")).toBeVisible();
   });
 }

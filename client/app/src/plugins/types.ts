@@ -56,8 +56,6 @@ export interface PluginList {
   trusted?: boolean;
   offers?: Record<string, SetupOffer>;
   platform?: "macos" | "ios" | "windows";
-  bundledGmailAvailable?: boolean | null;
-  bundledGoogleAvailable?: boolean | null;
   plugins: InstalledPlugin[];
   revision: string | null;
 }

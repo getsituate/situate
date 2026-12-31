@@ -141,7 +141,6 @@ struct Invocation {
     original: Option<Arc<OriginalSlot>>,
     progress: Option<ProgressSink>,
     caller: Option<(String, String)>,
-    interactive: bool,
     check_owner: String,
     connections: connections::Connections,
     connection_lost: Arc<Mutex<Option<&'static str>>>,
@@ -273,8 +272,6 @@ impl InvocationState {
                             item["uncertain"] == true,
                             error == "native.plugins.smtpUncertain",
                             effectful(op),
-                            matches!(op, Some("gmailInvoke" | "dependenciesInvoke"))
-                                && gmail_error(error).is_some(),
                             matches!(op, Some("protocol" | "dependenciesInvoke"))
                                 && protocol_error(error).is_some(),
                             error == DEPENDENCY_FAILED,
@@ -289,14 +286,6 @@ impl InvocationState {
         self.observations.push(receipt);
     }
 
-    fn observed_gmail_error(&self) -> Option<String> {
-        self.observations
-            .iter()
-            .find_map(|receipt| match receipt["operation"].as_str() {
-                Some("gmailInvoke" | "dependenciesInvoke") => gmail_error(&receipt["error"]),
-                _ => None,
-            })
-    }
     fn observed_failure(&self) -> Option<String> {
         // A later rejection says nothing about an earlier unconfirmed write.
         let mut fallback = None;
@@ -309,7 +298,6 @@ impl InvocationState {
             if receipt["uncertain"] == true {
                 uncertain.get_or_insert_with(|| {
                     protocol_error(error)
-                        .or_else(|| gmail_error(error))
                         .or_else(|| failures::dependency_error(receipt))
                         .unwrap_or_else(|| UNAVAILABLE.into())
                 });
@@ -322,14 +310,11 @@ impl InvocationState {
                 fallback = protocol_error(error);
             }
         }
-        uncertain
-            .or_else(|| self.observed_gmail_error())
-            .or(fallback)
-            .or_else(|| {
-                self.observations
-                    .iter()
-                    .find_map(failures::dependency_error)
-            })
+        uncertain.or(fallback).or_else(|| {
+            self.observations
+                .iter()
+                .find_map(failures::dependency_error)
+        })
     }
     fn successful_result(&self) -> bool {
         matches!(&self.terminal, Some(Terminal::Result(value)) if value["isError"] != true)
@@ -358,16 +343,7 @@ impl InvocationState {
         if let Some(id) = self.failed_request_id {
             details["failedRequestId"] = json!(id.to_string());
         }
-        let mut result = ToolResult::json(details);
-        if gmail_error(&json!(error)).is_some()
-            && !self
-                .observations
-                .iter()
-                .any(|r| r["dependencyChain"].is_array())
-        {
-            result.content = vec![json!({"type":"text","text":error})];
-        }
-        result
+        ToolResult::json(details)
     }
     fn complete(&mut self, terminal: Terminal) -> Result<(), String> {
         if self.terminal.is_some() {
@@ -1127,56 +1103,6 @@ impl Workspace {
         request: Value,
     ) -> Result<Value, String> {
         let operation = request["operation"].as_str().ok_or(INVALID)?;
-        if operation == "gmailInvoke" {
-            use crate::gmail::{Connection, google_error};
-            let connection = Connection::for_plugin(&generation.plugin_id).ok_or(INVALID)?;
-            let map_error = |error| match connection {
-                Connection::Gmail => error,
-                Connection::Google => google_error(error),
-            };
-            let name = request["name"].as_str().ok_or(INVALID)?;
-            if !generation.source["manifest"]["exports"]
-                .as_array()
-                .is_some_and(|exports| exports.iter().any(|export| export.as_str() == Some(name)))
-            {
-                return Err(INVALID.into());
-            }
-            if let Some(id) = generation.test_id.as_deref() {
-                return crate::gmail::fixture(
-                    &self.context,
-                    id,
-                    &invocation.check_owner,
-                    connection,
-                    name,
-                    request["args"].clone(),
-                )
-                .map_err(map_error);
-            }
-            if !crate::gmail::installation::bundled_for(connection, &generation.source) {
-                return Err(if connection == Connection::Google
-                    && crate::gmail::installation::outdated_google_settings(&generation.source)
-                {
-                    "native.google.settingsUpdateRequired"
-                } else {
-                    UNAVAILABLE
-                }
-                .into());
-            }
-            return Box::pin(crate::gmail::invoke(
-                &self.context,
-                (connection, &generation.incarnation),
-                invocation
-                    .caller
-                    .as_ref()
-                    .map(|(id, incarnation)| (id.as_str(), incarnation.as_str())),
-                name,
-                request["args"].clone(),
-                invocation.interactive,
-                invocation.cancel.child_token(),
-            ))
-            .await
-            .map_err(map_error);
-        }
         if operation.starts_with("preview") {
             return preview_request(self, generation, invocation, request).await;
         }
@@ -1336,12 +1262,14 @@ fn declares_dependency(generation: &Generation, target: &str) -> bool {
 fn invocation_error(outcome: ToolOutcome) -> String {
     match outcome {
         ToolOutcome::Failed(error) => error,
-        ToolOutcome::Completed(result) if result.is_error => gmail_error(&result.details["error"])
-            .or_else(|| protocol_error(&result.details["error"]))
-            .or_else(|| {
-                (result.details["error"] == DEPENDENCY_FAILED).then(|| DEPENDENCY_FAILED.to_owned())
-            })
-            .unwrap_or_else(|| UNAVAILABLE.into()),
+        ToolOutcome::Completed(result) if result.is_error => {
+            protocol_error(&result.details["error"])
+                .or_else(|| {
+                    (result.details["error"] == DEPENDENCY_FAILED)
+                        .then(|| DEPENDENCY_FAILED.to_owned())
+                })
+                .unwrap_or_else(|| UNAVAILABLE.into())
+        }
         _ => UNAVAILABLE.into(),
     }
 }
@@ -1380,18 +1308,6 @@ fn protocol_error(value: &Value) -> Option<String> {
             | "native.plugins.credentialMissing"
     )
     .then(|| code.to_owned())
-}
-
-fn gmail_error(value: &Value) -> Option<String> {
-    let error = value.as_str()?;
-    if crate::gmail::failure::Failure::decode(error).is_some() {
-        return Some(error.into());
-    }
-    if error.starts_with("native.gmail.") || error.starts_with("native.google.") {
-        let key = worker_error(value);
-        return (key != UNAVAILABLE).then_some(key);
-    }
-    None
 }
 
 fn worker_error(value: &Value) -> String {
@@ -1645,13 +1561,6 @@ fn ledger_receipt(request: &Value, outcome: &Result<Value, String>) -> Value {
             }
         }
         Err(error) => {
-            if let Some(failure) = crate::gmail::failure::Failure::decode(error) {
-                receipt["code"] = json!(failure.code());
-                if let Some(status) = failure.status() {
-                    receipt["statusCode"] = json!(status);
-                }
-                return receipt;
-            }
             receipt["code"] = json!(if error.starts_with("native.")
                 && error.len() <= 128
                 && error
@@ -1825,17 +1734,6 @@ fn observed_operation<'a>(request: &'a Value, outcome: &Result<Value, String>) -
 }
 
 fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
-    if request["operation"] == "gmailInvoke"
-        || (request["operation"] == "dependenciesInvoke"
-            && request["pluginId"]
-                .as_str()
-                .and_then(crate::gmail::Connection::for_plugin)
-                .is_some())
-    {
-        use crate::gmail::failure::{Failure, Kind};
-        return matches!(outcome, Err(error) if matches!(error.as_str(), "native.gmail.outcomeUnknown" | "native.google.outcomeUnknown")
-            || Failure::decode(error).is_some_and(|failure| matches!(failure.key, Kind::ApiOutcomeUnknown | Kind::GoogleApiOutcomeUnknown)));
-    }
     outcome.as_ref().is_err_and(|error| {
         service_failure(request, error).map_or_else(
             || effectful(request["operation"].as_str()),
@@ -2005,7 +1903,6 @@ impl CapturedPlugin {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: run_id.into(),
             cancel: cancel.child_token(),
-            interactive: !matches!(origin, InvocationOrigin::Background),
             caller: caller.map(|(id, incarnation)| (id.into(), incarnation.into())),
             check_owner: check_owner.into(),
             original: slot.or_else(|| {
@@ -2430,30 +2327,17 @@ async fn workspace(context: &Context) -> Result<Arc<Workspace>, String> {
     Ok(opened)
 }
 
-fn supports_current_platform(
-    manifest: &situate_core::plugins::PluginManifest,
-    verified_connection: bool,
-) -> bool {
-    // The host can qualify a bundled connection without rewriting its versioned manifest.
-    if verified_connection {
-        return true;
-    }
-    manifest.supports_platform(std::env::consts::OS)
-}
-
-fn supported_plugins(
-    listing: &situate_core::plugins::runtime::Listing,
-    verified_connection: impl Fn(&str) -> bool,
-) -> HashSet<String> {
+fn supported_plugins(listing: &situate_core::plugins::runtime::Listing) -> HashSet<String> {
     let candidates = listing
         .plugins
         .iter()
         .filter(|plugin| {
             plugin.enabled
                 && plugin.error.is_none()
-                && plugin.manifest.as_ref().is_some_and(|manifest| {
-                    supports_current_platform(manifest, verified_connection(&manifest.id))
-                })
+                && plugin
+                    .manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.supports_platform(std::env::consts::OS))
         })
         .map(|plugin| plugin.id.clone())
         .collect::<HashSet<_>>();
@@ -2609,13 +2493,7 @@ fn capture_catalog(
         root,
         false,
     )?;
-    let verified = |id: &str| {
-        crate::gmail::Connection::for_plugin(id).is_some_and(|connection| {
-            crate::gmail::installation::bundled_platform_override(connection, root, &listing)
-                == Some(true)
-        })
-    };
-    let supported = supported_plugins(&listing, verified);
+    let supported = supported_plugins(&listing);
     let mut captured_sources = Vec::new();
     let mut unavailable = Vec::new();
     for plugin in listing.plugins.iter().filter(|plugin| plugin.enabled) {
@@ -2660,17 +2538,10 @@ fn capture_catalog(
                 })?),
             };
             source.manifest.require_compatible_app()?;
-            let platform_supported = supports_current_platform(&source.manifest, false);
-            let source = serde_json::to_value(source.as_ref()).map_err(|_| UNAVAILABLE)?;
-            if !platform_supported {
-                let connection =
-                    crate::gmail::Connection::for_plugin(&plugin.id).ok_or(UNAVAILABLE)?;
-                if !verified(&plugin.id)
-                    || !crate::gmail::installation::bundled_for(connection, &source)
-                {
-                    return Err(UNAVAILABLE.into());
-                }
+            if !source.manifest.supports_platform(std::env::consts::OS) {
+                return Err(UNAVAILABLE.into());
             }
+            let source = serde_json::to_value(source.as_ref()).map_err(|_| UNAVAILABLE)?;
             Ok(CapturedSource {
                 source,
                 revision: Some(revision),
@@ -3002,14 +2873,6 @@ pub(crate) async fn check_inner(
     let execute = async {
         let mut target_plugin = None;
         for source in sources {
-            if source["manifest"]["platforms"]
-                .as_array()
-                .is_some_and(|platforms| {
-                    !platforms.iter().any(|entry| entry == std::env::consts::OS)
-                })
-            {
-                return Err(UNAVAILABLE.into());
-            }
             let plugin = workspace
                 .load(
                     CapturedSource {

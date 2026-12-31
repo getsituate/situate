@@ -280,6 +280,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
             pins.load().unwrap(),
             owner.content_key(),
             BUDGET,
+            |_| {},
         )
         .await
         .unwrap();

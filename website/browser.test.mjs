@@ -934,7 +934,7 @@ test("Website layout, navigation and interactions", async () => {
     const menu = page.locator(".mobile-menu");
     const toggle = menu.locator("summary");
     const links = menu.locator("nav");
-    const labels = ["Home", "Principles", "Guides"];
+    const labels = ["Home", "Principles", "Guides", "Blog"];
     assert.deepEqual(
       await page.locator(".desktop-nav a").allTextContents(),
       labels,
@@ -974,7 +974,8 @@ test("Website layout, navigation and interactions", async () => {
     assert.equal(panel.x, 0);
     assert.equal(panel.width, size.width);
     assert.ok(
-      panel.height >= 44 * labels.length && panel.height <= 56 * labels.length,
+      panel.height >= labels.length * 44 &&
+        panel.height <= labels.length * 48 + 32,
     );
     assert.ok(panel.y + panel.height <= size.height);
     const typography = await links.locator("a").evaluateAll((anchors) =>
@@ -1066,8 +1067,47 @@ test("Website layout, navigation and interactions", async () => {
     checks += 1;
   }
 
+  async function inspectBlog() {
+    for (const width of [320, 1280]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 800 },
+        javaScriptEnabled: width > 320,
+      });
+      try {
+        await page.goto(origin);
+        if (width === 320)
+          await page.locator(".mobile-menu summary").press("Enter");
+        const nav = page.locator(
+          width === 320 ? ".mobile-menu nav" : ".desktop-nav",
+        );
+        await nav.getByRole("link", { name: "Blog" }).press("Enter");
+        await page.waitForURL(origin + "/blog/");
+        await inspect(page, `blog/${width}`);
+        const first = page.locator(".feed h2 a").first();
+        const title = await first.innerText();
+        await first.press("Enter");
+        await page.waitForSelector(".post-header");
+        await inspect(page, `post/${width}`);
+        assert.equal(await page.locator("h1").innerText(), title);
+        const author = page.locator('.byline a[rel="author"]');
+        const profile = await author.getAttribute("href");
+        await author.click();
+        await page.waitForURL(origin + profile);
+        await inspect(page, `author/${width}`);
+        assert.equal(
+          await page.locator(".archive h2 a").first().innerText(),
+          title,
+        );
+        await page.locator(".all-posts").press("Enter");
+        await page.waitForURL(origin + "/blog/");
+      } finally {
+        await page.close();
+      }
+    }
+  }
+
   async function inspectNavigationGrowth() {
-    const labels = ["Home", "Principles", "Guides", "Examples", "About"];
+    const labels = ["Home", "Principles", "Guides", "Blog", "Examples"];
     for (const size of [
       { width: 1440, height: 900 },
       { width: 1024, height: 768 },
@@ -1152,7 +1192,7 @@ test("Website layout, navigation and interactions", async () => {
           await page.waitForFunction(() =>
             document.activeElement.closest(".desktop-nav"),
           );
-          assert.equal(await page.locator(":focus").innerText(), "About");
+          assert.equal(await page.locator(":focus").innerText(), labels.at(-1));
           await page.setViewportSize({
             width: size.width,
             height: size.height,
@@ -1648,6 +1688,7 @@ test("Website layout, navigation and interactions", async () => {
       await context.close();
     }
     await inspectNavigationGrowth();
+    await inspectBlog();
     await checkPrinciples(browser, origin, inspect);
     await checkWaitlist(browser, origin, proofs);
     await checkDownload(browser, origin, proofs);

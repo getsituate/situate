@@ -28,7 +28,7 @@ Live only: an absent environment key may load the repository-root .env.
 An existing environment value (even empty) wins; CI=true never reads that file.
 The optional file must be private, owned, mode 0600, and is never shell-evaluated.
 --journey workspace (default) checks ordinary chat, files and restart.
---journey onboarding checks method proposal, source conversion and continuation.
+--journey onboarding checks working method creation, source conversion and continuation.
 --journey plugins checks native publication and request-local capabilities (fixture only).
 Live model: gpt-4.1-mini. No shell execution or automatic retries.
 

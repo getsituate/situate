@@ -241,8 +241,8 @@ fn the_propagated_request_selects_the_cause_not_the_first_matching_error() {
 }
 
 #[test]
-fn gmail_authorization_after_a_write_reports_the_unknown_effect_to_the_model() {
-    let error = "native.gmail.permissionsRequired";
+fn an_smtp_rejection_after_a_write_reports_the_unknown_effect_to_the_model() {
+    let error = "native.plugins.smtpFailed";
     let mut service = InvocationState::default();
     service.observe(observation(
         "write",
@@ -250,8 +250,8 @@ fn gmail_authorization_after_a_write_reports_the_unknown_effect_to_the_model() {
         &Ok(json!({"revision":"saved"})),
     ));
     service.observe(observation(
-        "gmail",
-        &json!({"operation":"gmailInvoke"}),
+        "smtp",
+        &json!({"operation":"protocol","protocol":"outbox","request":{"action":"send"}}),
         &Err(error.into()),
     ));
     let mut caller = InvocationState::default();
@@ -368,63 +368,6 @@ fn an_export_failure_never_erases_an_earlier_effect() {
         assert_eq!(receipt["outcome"], "unknown");
         assert_eq!(receipt["uncertain"], true);
     }
-}
-
-#[test]
-fn a_gmail_response_failure_survives_nested_invocation_without_losing_uncertainty() {
-    let request = json!({"operation":"dependenciesInvoke","pluginId":"situate-gmail"});
-    let error = r#"{"key":"native.gmail.apiOutcomeUnknown","params":{"status":503,"reason":"backendError"}}"#;
-    let outcome = Err(error.into());
-    let receipt = observation("1", &request, &outcome);
-    assert_eq!(receipt["uncertain"], true);
-    assert_eq!(
-        ledger_receipt(&request, &outcome),
-        json!({"success":false,"uncertain":true,"code":"native.gmail.apiOutcomeUnknown","statusCode":503})
-    );
-    let mut state = InvocationState::default();
-    state.observations.push(receipt);
-    let surfaced = state.host_error_preventing_result(None).unwrap();
-    let result = state.failed_result(&surfaced);
-    assert_eq!(result.content[0]["text"], error);
-    assert_eq!(invocation_error(ToolOutcome::Completed(result)), error);
-    assert!(
-        gmail_error(&json!(
-            r#"{"key":"native.gmail.apiFailed","params":{"status":403,"reason":"private-mail-id"}}"#
-        ))
-        .is_none()
-    );
-}
-
-#[test]
-fn a_native_gmail_dependency_failure_surfaces_its_localized_code() {
-    let request = json!({"operation":"dependenciesInvoke","pluginId":"situate-gmail"});
-    let mut state = InvocationState::default();
-    state.observations.push(observation(
-        "1",
-        &request,
-        &Err("native.gmail.notARegisteredKey".into()),
-    ));
-    assert_eq!(
-        state.host_error_preventing_result(None).as_deref(),
-        Some(UNAVAILABLE)
-    );
-    state.observations.push(observation(
-        "2",
-        &request,
-        &Err("native.gmail.invalidOperation".into()),
-    ));
-    assert_eq!(
-        state.host_error_preventing_result(None).as_deref(),
-        Some("native.gmail.invalidOperation")
-    );
-    assert_eq!(state.host_error_preventing_result(Some("fixture")), None);
-    let result = state.failed_result(&state.host_error_preventing_result(None).unwrap());
-    assert!(result.is_error);
-    assert_eq!(result.details["observations"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        result.content,
-        vec![json!({"type":"text","text":"native.gmail.invalidOperation"})]
-    );
 }
 
 #[test]
@@ -708,7 +651,7 @@ fn a_caught_host_read_error_does_not_override_a_production_result() {
             ),
             observation(
                 "draft",
-                &json!({"operation":"dependenciesInvoke","pluginId":"situate-google"}),
+                &json!({"operation":"dependenciesInvoke","pluginId":"mail"}),
                 &Ok(json!({"id":"fixture-draft"})),
             ),
         ],
@@ -1062,7 +1005,6 @@ pub(super) fn invocation() -> Invocation {
         original: None,
         progress: None,
         caller: None,
-        interactive: false,
         check_owner: "demo".into(),
         protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
@@ -1228,7 +1170,6 @@ fn manual_invocation() -> (tempfile::TempDir, Invocation) {
         original: None,
         progress: None,
         caller: None,
-        interactive: false,
         check_owner: "demo".into(),
         protocols: protocols::Protocols::new(false),
         network: network::Network::default(),
@@ -1568,13 +1509,10 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
         device_setup_required: false,
     });
     assert_eq!(
-        supported_plugins(
-            &Listing {
-                plugins: entries,
-                revision: None
-            },
-            |_| false
-        ),
+        supported_plugins(&Listing {
+            plugins: entries,
+            revision: None
+        },),
         HashSet::from(["base".into(), "consumer".into()])
     );
 }

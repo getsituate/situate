@@ -577,7 +577,7 @@ async fn change<R: tauri::Runtime>(
     }
     native.reauthorize()?;
     let (store, existing, lease) = local_io(move || {
-        let lease = Arc::new(store.dispatch_lease()?);
+        let lease = store.dispatch_lease()?;
         let existing = store.load()?;
         Ok((store, existing, lease))
     })
@@ -595,23 +595,35 @@ async fn change<R: tauri::Runtime>(
     };
     native.reauthorize()?;
     let preparing = matches!(request, Request::Prepare { .. });
-    let binding = match existing {
-        Some(binding) => binding,
-        None if preparing => {
+    let (binding, lease) = match existing {
+        Some(binding) if binding.owner().map_err(|_| FAILED)?.identity == identity => {
+            (binding, lease)
+        }
+        Some(_) if !preparing || slot.is_some() => return Err(OTHER_ACCOUNT.into()),
+        None if !preparing => return Err(FAILED.into()),
+        previous => {
             native.check_portable_header().await?;
             native.recheck_source().await?;
-            let lease = lease.clone();
+            let data = data.clone();
+            let location = native.session.file_context().0;
             local_io(move || {
-                let _lease = lease;
-                store.create(owner, random_id()?)
+                let Some(old) = previous else {
+                    return Ok(Some((store.create(owner, random_id()?)?, lease)));
+                };
+                drop(lease);
+                store.switch_unconfirmed_account(
+                    &data,
+                    &location.sync_root()?,
+                    &old,
+                    owner,
+                    random_id()?,
+                )
             })
             .await?
+            .ok_or(OTHER_ACCOUNT)?
         }
-        None => return Err(FAILED.into()),
     };
-    if binding.owner().map_err(|_| FAILED)?.identity != identity {
-        return Err(OTHER_ACCOUNT.into());
-    }
+    let lease = Arc::new(lease);
     let (binding, mut phase) = inspect(data, binding, lease.clone()).await?;
     let binding_id = binding.id();
     if preparing && matches!(phase, Phase::Reserve) {
@@ -775,7 +787,7 @@ async fn change<R: tauri::Runtime>(
             .lock()
             .ok()
             .and_then(|state| state.as_ref().map(|(_, transfer)| *transfer)),
-        Some(Transfer::Working { .. })
+        Some(Transfer::Working { .. } | Transfer::WaitingForReplies)
     ) {
         reporter.finish(&result);
     }
@@ -837,27 +849,50 @@ async fn first_upload<R: tauri::Runtime>(
         );
     }
     let revision = random_id().map_err(|_| FAILED)?;
-    let app = native.app.clone();
-    let window = native.window.clone();
-    let session = native.session.clone();
-    let data = native.data.clone();
-    let lease = reporter.lease.clone();
-    let (creator, prepared) = tauri::async_runtime::spawn_blocking(move || {
-        let _lease = lease;
-        let prepared = workspaces::prepare_sync_revision(
-            &app,
-            &window,
-            &session,
-            SealContext {
-                scope: target.scope,
-                epoch: creator.pin.epoch,
-                content_key: &creator.content_key,
-                revision,
-                parent: None,
+    let epoch = creator.pin.epoch;
+    let content_key = Arc::new(creator.content_key);
+    let prepared = native
+        .app
+        .state::<workspaces::Workspaces>()
+        .prepare_after_replies(
+            &native.scope,
+            || native.reauthorize(),
+            |waiting| {
+                reporter.set(Some(if waiting {
+                    Transfer::WaitingForReplies
+                } else {
+                    Transfer::Working { progress: None }
+                }));
             },
-            &data,
-            MAX_STAGED_BYTES,
+            || async {
+                let app = native.app.clone();
+                let window = native.window.clone();
+                let session = native.session.clone();
+                let data = native.data.clone();
+                let lease = reporter.lease.clone();
+                let content_key = content_key.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _lease = lease;
+                    workspaces::prepare_sync_revision(
+                        &app,
+                        &window,
+                        &session,
+                        SealContext {
+                            scope: target.scope,
+                            epoch,
+                            content_key: &content_key,
+                            revision,
+                            parent: None,
+                        },
+                        &data,
+                        MAX_STAGED_BYTES,
+                    )
+                })
+                .await
+                .map_err(io::Error::other)?
+            },
         )
+        .await
         .map_err(|error| {
             #[cfg(sync_smoke)]
             if crate::native_smoke::sync::active() {
@@ -880,7 +915,7 @@ async fn first_upload<R: tauri::Runtime>(
                         PrepareError::Storage(_) => unreachable!(),
                     }}),
                 };
-                crate::native_smoke::progress(&window, "sync-capture-rejected", details);
+                crate::native_smoke::progress(&native.window, "sync-capture-rejected", details);
             }
             match error {
                 PrepareError::Capacity => CAPACITY,
@@ -901,10 +936,6 @@ async fn first_upload<R: tauri::Runtime>(
                 _ => FAILED,
             }
         })?;
-        Ok::<_, &str>((creator, prepared))
-    })
-    .await
-    .map_err(|_| FAILED)??;
     native.recheck_source().await?;
     let authorize = || native.reauthorize().is_ok();
     let records = service

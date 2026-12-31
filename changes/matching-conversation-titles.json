@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "matching-conversation-titles",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "matching-conversation-titles",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Tell conversations with the same title apart",
+          "paragraphs": [
+            "The sidebar numbers matching titles without renaming the conversations. Starting or deleting a conversation while the list loads no longer hides other conversations."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "matching-conversation-titles",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Gespräche mit gleichem Titel unterscheiden",
+          "paragraphs": [
+            "Die Seitenleiste nummeriert gleiche Titel, ohne die Gespräche umzubenennen. Wenn du während des Ladens ein Gespräch beginnst oder löschst, bleiben die anderen Gespräche in der Liste sichtbar."
+          ]
+        }
+      ]
+    }
+  }
+}

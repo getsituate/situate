@@ -296,8 +296,7 @@ pub(crate) fn uses_discovered_fixture() -> bool {
 #[cfg(desktop)]
 impl Config {
     fn uses_legacy_onboarding(&self, path: &Path) -> bool {
-        matches!(self.journey.as_str(), "workspace" | "onboarding")
-            && path == self.workspace_root.join("workspaces/Alpha")
+        self.journey == "workspace" && path == self.workspace_root.join("workspaces/Alpha")
     }
 }
 
@@ -1248,18 +1247,18 @@ mod tests {
     }
     #[cfg(desktop)]
     #[test]
-    fn only_guided_primary_fixtures_resume_legacy_setup() {
+    fn only_workspace_migration_fixture_resumes_legacy_setup() {
         let mut config = fixture_config();
         let workspaces = config.workspace_root.join("workspaces");
         let primary = workspaces.join("Alpha");
-        for journey in ["workspace", "onboarding"] {
+        config.journey = "workspace".into();
+        assert!(config.uses_legacy_onboarding(&primary));
+        assert!(!config.uses_legacy_onboarding(&workspaces.join("Beta")));
+        assert!(!config.uses_legacy_onboarding(&config.workspace_root.join("Alpha")));
+        for journey in ["plugins", "onboarding"] {
             config.journey = journey.into();
-            assert!(config.uses_legacy_onboarding(&primary));
-            assert!(!config.uses_legacy_onboarding(&workspaces.join("Beta")));
-            assert!(!config.uses_legacy_onboarding(&config.workspace_root.join("Alpha")));
+            assert!(!config.uses_legacy_onboarding(&primary));
         }
-        config.journey = "plugins".into();
-        assert!(!config.uses_legacy_onboarding(&primary));
     }
 
     #[test]

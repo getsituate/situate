@@ -321,7 +321,7 @@ pub(crate) fn model_discovery_endpoint(
     secret: &str,
 ) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if !matches!(run.phase.as_str(), "onboarding" | "guided" | "exercise")
+    if !matches!(run.phase.as_str(), "onboarding" | "exercise")
         || endpoint.as_str() != "https://api.openai.com/v1/models"
         || secret != run.token
     {
@@ -519,7 +519,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":matches!(run.phase.as_str(), "onboarding" | "guided").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"duo":run.phase == "reopen" && std::env::var("SITUATE_NATIVE_IOS_DUO").as_deref() == Ok("1"),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"duo":run.phase == "reopen" && std::env::var("SITUATE_NATIVE_IOS_DUO").as_deref() == Ok("1"),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
 }
 
@@ -622,6 +622,20 @@ pub(crate) async fn mobile_smoke_prepare(
                 let _access = crate::files::CoordinatedAccess::begin(&app, location)?;
                 #[cfg(ios_shell_worker)]
                 hold_shell_fifo(&root)?;
+                let probe = "portable-skill";
+                Storage::open(&root, &scope)?.create_development_conversation(
+                    "00000000-0000-4000-8000-000000000001", probe, None, "Device setup", "", ""
+                )?;
+                sources::create(&root, probe)?;
+                let manifest = json!({"schemaVersion":3,"id":probe,"name":"Portable skill",
+                    "description":"Synthetic skill.","skills":["skill.md"],"deviceSetup":false,"platforms":["macos"]});
+                for (path, text) in [("plugin.json", manifest.to_string()), ("skill.md", "Sort by date.".into())] {
+                    if !matches!(sources::write(&root, probe, path, &text, None)?, situate_core::content::SaveOutcome::Saved { .. }) {
+                        return Err("Native iOS skill fixture was not saved".into());
+                    }
+                }
+                // The inactive probe must not open a setup dialog over the workspace on relaunch.
+                situate_core::plugins::device_setup::defer(&root, &sources::snapshot(&root, probe)?)?;
                 sources::create(&root, PLUGIN)?;
                 for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
@@ -711,9 +725,6 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "onboarding-guided"
             | "onboarding-connect"
             | "onboarding-check"
-            | "onboarding-method"
-            | "onboarding-confirm"
-            | "onboarding-finish"
             | "onboarding-reopen"
             | "onboarding-working-method"
             | "onboarding-draft"
@@ -772,6 +783,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "schedule-background-ran"
             | "schedule-manual"
             | "schedule-retained"
+            | "worker-platform-probe"
             | "worker-sign-in"
             | "worker-enter"
             | "worker-stop"
@@ -951,7 +963,7 @@ pub(crate) async fn mobile_smoke_finish(
                     let root = owned_workspace(&verify_app, location, &guided_workspace(run))?;
                     let storage = situate_core::onboarding::OnboardingStorage::open(&root, &scope)?;
                     let record = storage.load()?.record.ok_or(INVALID)?;
-                    if !record.entered || record.step != situate_core::onboarding::Step::Complete {
+                    if record.entered || record.step != situate_core::onboarding::Step::Access || record.conversation_id.is_some() {
                         return Err(INVALID.into());
                     }
                     return crate::agent_e2e::write_private(

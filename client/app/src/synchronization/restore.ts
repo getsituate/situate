@@ -1,5 +1,5 @@
 import type { DisplayNames } from "./display-names";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 interface Owner {
   account: string;
@@ -47,8 +47,17 @@ type Reply =
   | { kind: "access"; unlocked: boolean }
   | { kind: "approvalPending" | "opened" };
 
-export function syncRestore(request: Request) {
-  return invoke<Reply>("sync_restore", { request });
+export async function syncRestore(
+  request: Request,
+  onProgress?: (percent: number) => void,
+) {
+  if (!onProgress) return invoke<Reply>("sync_restore", { request });
+  const progress = new Channel(onProgress);
+  try {
+    return await invoke<Reply>("sync_restore", { request, progress });
+  } finally {
+    progress.onmessage = () => {};
+  }
 }
 
 export async function catalogForCopy(
