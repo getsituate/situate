@@ -71,6 +71,28 @@ fn reidentify(
     Ok((updated.write().map_err(io::Error::other)?, parsed.title))
 }
 
+pub(super) fn published_title_fork(
+    repo: &Repository,
+    id: &str,
+    current: Oid,
+    target: &git2::Tree<'_>,
+) -> io::Result<Option<String>> {
+    let chat = repo.find_tree(current).map_err(io::Error::other)?;
+    let blob = chat
+        .get_name("metadata.json")
+        .ok_or_else(invalid_bundle)?
+        .id();
+    let metadata = repo.find_blob(blob).map_err(io::Error::other)?;
+    let development = metadata::read(repo, current)?.development.is_some();
+    let copy =
+        crate::conversation_history::portable::fork::title_fork_id(metadata.content(), development);
+    let Some(published) = target.get_name(&copy) else {
+        return Ok(None);
+    };
+    let expected = reidentify(repo, current, id, &copy)?.0;
+    Ok(stream::git_tree::retains_copy(repo, expected, published.id())?.then_some(copy))
+}
+
 pub(super) fn is_copy_source(
     repo: &Repository,
     tree: Oid,

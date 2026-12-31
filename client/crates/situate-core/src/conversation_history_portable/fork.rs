@@ -9,6 +9,28 @@ pub(crate) struct Fork {
     pub(crate) attachments: Vec<String>,
 }
 
+fn fork_id(digest: ring::digest::Digest, development: bool) -> String {
+    if development {
+        let bytes = digest.as_ref()[..16].try_into().expect("SHA-256");
+        uuid::Builder::from_custom_bytes(bytes)
+            .into_uuid()
+            .to_string()
+    } else {
+        digest
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+pub(crate) fn title_fork_id(metadata: &[u8], development: bool) -> String {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(b"situate-conversation-title-v1\0");
+    hash.update(metadata);
+    fork_id(hash.finish(), development)
+}
+
 /// Adds one branch to a private, canonical copy of the local export. Neither
 /// the remote export nor the installed conversations are modified here.
 pub(crate) fn stage_fork(
@@ -57,39 +79,25 @@ pub(crate) fn stage_fork(
         {
             return Ok(None);
         }
-        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        if concurrent_metadata
+        let fork_id = if concurrent_metadata
             && metadata.title != incoming.title
             && if old.length <= next.length {
                 super::addition::matches_prefix(&mut old, &mut next)?
             } else {
                 super::addition::matches_prefix(&mut next, &mut old)?
-            }
-        {
-            hash.update(b"situate-conversation-title-v1\0");
-            hash.update(old.metadata.as_bytes());
+            } {
+            title_fork_id(old.metadata.as_bytes(), metadata.development.is_some())
         } else {
             let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
             else {
                 return Ok(None);
             };
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
             hash.update(b"situate-conversation-fork-v1\0");
             hash.update(id.as_bytes());
             hash.update(b"\0");
             hash.update(child.as_bytes());
-        }
-        let digest = hash.finish();
-        let fork_id = if metadata.development.is_some() {
-            let bytes = digest.as_ref()[..16].try_into().map_err(|_| invalid())?;
-            uuid::Builder::from_custom_bytes(bytes)
-                .into_uuid()
-                .to_string()
-        } else {
-            digest
-                .as_ref()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
+            fork_id(hash.finish(), metadata.development.is_some())
         };
         if ids.binary_search(&fork_id).is_ok() {
             return Ok(None);

@@ -477,6 +477,74 @@ fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
 }
 
 #[test]
+fn a_third_editor_recognizes_the_published_title_fork() {
+    receive_title_fork(false);
+    receive_title_fork(true);
+}
+
+fn receive_title_fork(archive: bool) {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let first = a.storage();
+    let second = b.storage();
+    let third = c.storage();
+    let publisher = ChatTrees::default();
+    let base = publisher.git_snapshot(&first, STREAM_LIMIT).unwrap();
+    rename(&first, "retained", "First");
+    for store in [&second, &third] {
+        rename(store, "retained", "Second");
+    }
+    let incoming = publisher.git_snapshot(&first, STREAM_LIMIT).unwrap();
+    step(&capture(&second), &base, &incoming)
+        .unwrap()
+        .install(&second, &ChatTrees::default())
+        .unwrap();
+    if archive {
+        second.set_conversation_archived("retained", true).unwrap();
+    }
+    let published = capture(&second);
+    base.install(&published.open().unwrap()).unwrap();
+    for _ in 0..3 {
+        let local = capture(&third);
+        if local.digest() == published.digest() {
+            break;
+        }
+        let change = step(&local, &base, &published).expect("reuse the published fork");
+        change.install(&third, &ChatTrees::default()).unwrap();
+    }
+    assert_eq!(capture(&third).digest(), published.digest());
+    assert_eq!(third.list_conversations_for_navigation().unwrap().len(), 2);
+}
+
+#[test]
+fn an_independently_preserved_copy_keeps_its_local_archive_flag() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = c.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    publisher.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        rename(store, "retained", "Preserved");
+        step(&capture(store), &base, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    local.set_conversation_archived("retained", true).unwrap();
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    let change = step(&capture(&local), &deleted, &published).unwrap();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert!(local.conversation_archived_unlocked("retained").unwrap());
+}
+
+#[test]
 fn independent_titles_of_the_same_copy_survive_unequal_revision_counts() {
     independent_copy_titles(false);
 }

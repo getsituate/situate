@@ -376,6 +376,9 @@ impl ChatSnapshot {
             };
             let mut step = ChatStep::from_fork(fork, complete)?;
             step.received_chat = pending.position;
+            if !complete && step.after == target.1.fingerprint(target.0, limit)?.1 {
+                step.complete = true;
+            }
             return Ok(Some(step));
         }
         Ok(None)
@@ -577,6 +580,7 @@ fn next_chat(
     let mut seen = std::collections::BTreeSet::new();
     let mut confirm = false;
     let mut pending = std::collections::BTreeMap::new();
+    let mut title_forks = std::collections::BTreeSet::new();
     let mut installed_copies = Vec::new();
     let mut paired = Vec::new();
     let mut origins = std::collections::BTreeSet::new();
@@ -635,17 +639,26 @@ fn next_chat(
             }
             (None, Some(here), Some(there))
                 if here != there
+                    && snapshot.identities.physical(id) != id
+                    && deletion::is_copy_source(
+                        repo,
+                        there,
+                        id,
+                        snapshot.identities.physical(id),
+                    )? =>
+            {
+                confirm = true;
+                continue;
+            }
+            (None, Some(here), Some(there))
+                if here != there
                     && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title =>
             {
                 // With a deleted base, revision order cannot establish title ancestry.
                 // Only an untouched source still hashes to the shared copy ID.
                 let previous = snapshot.identities.physical(id);
-                if previous != id && deletion::is_copy_source(repo, there, id, previous)? {
-                    confirm = true;
-                    continue;
-                }
                 one_sided = previous != id && deletion::is_copy_source(repo, here, id, previous)?;
-                competing_titles = !one_sided;
+                competing_titles = previous != id && !one_sided;
                 Some(there)
             }
             (None, Some(here), Some(there))
@@ -733,6 +746,13 @@ fn next_chat(
                 }
                 _ => old != current,
             };
+        if diverged
+            && let (Some(here), Some(there), Some(target)) = (current, incoming, &right)
+            && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title
+            && let Some(copy) = deletion::published_title_fork(repo, id, here, target)?
+        {
+            title_forks.insert(copy);
+        }
         pending.insert(
             id.to_owned(),
             PendingChat {
@@ -781,7 +801,16 @@ fn next_chat(
         .into_values()
         // Preserve children before an alias changes the tree used for their copy ID.
         .filter(|chat| !origins.contains(&chat.id))
-        .min_by_key(|chat| (chat.diverged, chat.next.is_none(), chat.relink))
+        // A split installs both IDs. Adding the published copy first would
+        // occupy its destination. Recheck it afterwards for subsequent edits.
+        .min_by_key(|chat| {
+            (
+                title_forks.contains(&chat.id),
+                chat.diverged,
+                chat.next.is_none(),
+                chat.relink,
+            )
+        })
     {
         let received = paired_targets
             .get(&change.id)
