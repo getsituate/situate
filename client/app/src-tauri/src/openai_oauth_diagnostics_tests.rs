@@ -281,6 +281,12 @@ async fn refresh_errors_reach_reports_without_copying_oauth_responses() {
         ),
         (
             400,
+            json!({"error":"chatpass_v2_invalid_authorization_context"}),
+            ERROR,
+            "chatpass_v2_invalid_authorization_context",
+        ),
+        (
+            400,
             json!({"error":"PRIVATE_CODE"}),
             ERROR,
             "token_refresh_failed",

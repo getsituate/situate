@@ -391,8 +391,8 @@ fn refresh_catalog(
     let keys = OsKeys(app.clone());
     let token = CancellationToken::new();
     let gate = || tauri::async_runtime::block_on(state.credential_guard(scope, &token));
-    let snapshot = {
-        let _gate = gate()?;
+    let (permit, lock, snapshot, expired) = {
+        let permit = gate()?;
         let (storage, lock, connection) =
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
@@ -446,36 +446,42 @@ fn refresh_catalog(
                 Ok((record, fingerprint, connection))
             })
         });
-        if expired {
-            native_model::publish_renewal(lock, || {
-                let _ = app.emit_to(window, "ai-models-changed", scope);
-            });
-        }
-        snapshot?
+        (permit, lock, snapshot, expired)
     };
-    let (record, fingerprint, mut connection) = snapshot;
-    let observed = fetch_for_app(app, &connection);
-    let previous = self::observed(&connection);
-    let changed = observed.source != Source::Unknown
-        && (observed.source != previous.source
-            || observed.models != previous.models
-            || observed.selectable != previous.selectable);
-    let _gate = gate()?;
-    with_authorization_session(app, window, session, |location| {
-        let storage = storage(app, location)?;
-        let _lock = storage.lock_credentials()?;
-        let _preferences = storage.lock_preferences()?;
-        let mut status = persist_refresh(
-            &storage,
-            &keys,
-            &record,
-            fingerprint,
-            &mut connection,
-            observed,
-        )?;
-        state.apply_access_issue(scope, &record.id, &mut status)?;
-        Ok(Some((status, changed)))
-    })
+    native_model::publish_renewal(
+        lock,
+        || {
+            drop(permit);
+            let (record, fingerprint, mut connection) = snapshot?;
+            let observed = fetch_for_app(app, &connection);
+            let previous = self::observed(&connection);
+            let changed = observed.source != Source::Unknown
+                && (observed.source != previous.source
+                    || observed.models != previous.models
+                    || observed.selectable != previous.selectable);
+            let _gate = gate()?;
+            with_authorization_session(app, window, session, |location| {
+                let storage = storage(app, location)?;
+                let _lock = storage.lock_credentials()?;
+                let _preferences = storage.lock_preferences()?;
+                let mut status = persist_refresh(
+                    &storage,
+                    &keys,
+                    &record,
+                    fingerprint,
+                    &mut connection,
+                    observed,
+                )?;
+                state.apply_access_issue(scope, &record.id, &mut status)?;
+                Ok(Some((status, changed)))
+            })
+        },
+        || {
+            if expired {
+                let _ = app.emit_to(window, "ai-models-changed", scope);
+            }
+        },
+    )
 }
 
 #[tauri::command]

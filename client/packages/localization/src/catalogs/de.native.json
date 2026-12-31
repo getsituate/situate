@@ -96,6 +96,7 @@
   "native.ai.request.rejected": "Der Modelldienst hat diese Anfrage abgelehnt. Warte und versuche es erneut oder wähle ein anderes Modell.",
   "native.ai.response.idleTimeout": "Fünf Minuten lang sind keine Antwortdaten angekommen. Die Anfrage wurde deshalb gestoppt. Prüfe abgeschlossene Aktionen und bitte dann darum, fortzufahren.",
   "native.ai.response.interrupted": "Die Modellantwort wurde unterbrochen, bevor sie vollständig war. Prüfe abgeschlossene Aktionen und bitte dann darum, fortzufahren.",
+  "native.ai.request.refreshing": "Deine ChatGPT-Anmeldung wird verlängert…",
   "native.ai.request.refreshUnconfirmed": "Es ist unklar, ob deine ChatGPT-Anmeldung verlängert wurde. Verbinde dich unter „KI & Modelle“ erneut.",
   "native.ai.request.refreshFailed": "Die ChatGPT-Anmeldung konnte nicht verlängert werden. Versuche es erneut oder verbinde dich neu.",
   "native.ai.request.failed": "Die Modellanfrage ist fehlgeschlagen. Prüfe deine Verbindung, wähle ein anderes Modell oder verbinde den KI-Zugang erneut.",

@@ -175,8 +175,7 @@ async fn execute_admitted(
     let connection = match rotation {
         Some((lock, storage)) => {
             let result = refresh(context, storage, connection, token.clone(), diagnostic).await;
-            publish_renewal(lock, || access_changed(context));
-            result?
+            publish_renewal(lock, || result, || access_changed(context))?
         }
         None => connection,
     };
@@ -358,10 +357,16 @@ fn access_changed(context: &Context) {
         .emit_to(&context.window, "ai-models-changed", &context.scope);
 }
 
-pub(super) fn publish_renewal(lock: situate_core::ai_storage::StorageLock, notify: impl FnOnce()) {
-    // A settings read may need the same lock to recover a pending credential publication.
+pub(super) fn publish_renewal<T>(
+    lock: situate_core::ai_storage::StorageLock,
+    finish: impl FnOnce() -> T,
+    notify: impl FnOnce(),
+) -> T {
+    // A status read may need the lock for recovery and can schedule discovery for a stale catalog.
     drop(lock);
+    let result = finish();
     notify();
+    result
 }
 
 impl Ai {
@@ -372,26 +377,32 @@ impl Ai {
         renew: impl Future<Output = Result<Connection, String>>,
     ) -> Result<Connection, String> {
         // Other requests may have been admitted before the previous refresh finished.
-        if self.access_state(scope, Some(id))?.issue == Some(AccessIssue::RefreshRejected) {
-            return Err(REJECTED.into());
-        }
-        let result = renew.await;
-        let issue = match &result {
-            Ok(_) => None,
-            Err(error) if error == REJECTED => Some(AccessIssue::RefreshRejected),
-            Err(error) if error == crate::openai_oauth::ERROR => Some(AccessIssue::RefreshFailed),
-            Err(_) => None,
-        };
+        let key = (scope.to_owned(), id.to_owned());
+        let renewal = Arc::new(());
         {
             let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
-            let state = states.entry((scope.into(), id.into())).or_default();
-            state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
-            state.issue = issue;
+            let state = states.entry(key.clone()).or_default();
+            if state.issue == Some(AccessIssue::RefreshRejected) {
+                return Err(REJECTED.into());
+            }
+            // Only a live request can distinguish its pending marker from an interrupted rotation.
+            state.renewal = Arc::downgrade(&renewal);
         }
-        if issue == Some(AccessIssue::RefreshFailed) {
-            return Err(REFRESH_FAILED.into());
+        let result = renew.await;
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states.entry(key).or_default();
+        drop(renewal);
+        state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
+        state.issue = match &result {
+            Ok(_) => None,
+            Err(error) if error == REJECTED => Some(AccessIssue::RefreshRejected),
+            Err(error) if error == "native.ai.response.stopped" => state.issue,
+            Err(_) => Some(AccessIssue::RefreshFailed),
+        };
+        match result {
+            Err(error) if error == crate::openai_oauth::ERROR => Err(REFRESH_FAILED.into()),
+            other => other,
         }
-        result
     }
 }
 

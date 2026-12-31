@@ -621,6 +621,84 @@ fn interrupted_rotation_and_failed_replacement_never_replay_the_old_grant() {
     );
 }
 
+#[tokio::test]
+async fn settings_distinguish_ongoing_renewal_from_an_interrupted_rotation() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let read = |state: &Ai| {
+        let mut current = status(&storage, &workspace.load(&id), false);
+        state
+            .apply_access_issue("garden", &id, &mut current)
+            .unwrap();
+        current
+    };
+    state
+        .renew_access("garden", &id, async {
+            let mut replacement = connection.oauth.clone().unwrap();
+            replacement.expires = u64::MAX;
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            let current = read(&state);
+            assert!(!current.available);
+            assert_eq!(
+                current.reason.as_deref(),
+                Some("native.ai.request.refreshing")
+            );
+            assert_eq!(
+                read(&Ai::default()).reason.as_deref(),
+                Some(REFRESH_UNCONFIRMED)
+            );
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Ok(replacement),
+            )
+        })
+        .await
+        .unwrap();
+    let renewed = read(&state);
+    assert!(renewed.available);
+    assert!(renewed.reason.is_none());
+}
+
+#[tokio::test]
+async fn failed_preparation_never_reports_a_successful_renewal() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = state
+        .renew_access("garden", &id, async {
+            native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            panic!("dispatched without a durable marker")
+        })
+        .await;
+    assert!(result.is_err());
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    let mut current = status(&storage, &saved, false);
+    state
+        .apply_access_issue("garden", &id, &mut current)
+        .unwrap();
+    assert!(current.available);
+    assert_eq!(current.reason.as_deref(), Some(REFRESH_FAILED));
+    assert_eq!(saved.oauth.unwrap().refresh, "synthetic-refresh");
+}
+
 #[test]
 fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
     let workspace = Workspace::new();
@@ -640,19 +718,69 @@ fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
     );
     assert_eq!(result.err().as_deref(), Some(REFRESH_UNCONFIRMED));
     let mut notified = false;
-    native_model::publish_renewal(lock, || {
-        let reopened = workspace.storage();
-        let _lease = reopened.lock_credentials().unwrap();
-        let mut retained = workspace.load(&id);
-        assert_eq!(
-            native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
-                .err()
-                .as_deref(),
-            Some(REFRESH_UNCONFIRMED)
-        );
-        notified = true;
-    });
+    native_model::publish_renewal(
+        lock,
+        || (),
+        || {
+            let reopened = workspace.storage();
+            let _lease = reopened.lock_credentials().unwrap();
+            let mut retained = workspace.load(&id);
+            assert_eq!(
+                native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
+                    .err()
+                    .as_deref(),
+                Some(REFRESH_UNCONFIRMED)
+            );
+            notified = true;
+        },
+    );
     assert!(notified);
+}
+
+#[test]
+fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.expires = u64::MAX;
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let mut renewed = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Ok(replacement),
+    )
+    .unwrap();
+    let record = capture_record(&storage, &renewed).unwrap();
+    let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &id).unwrap();
+    assert!(due(&catalog(&renewed), unix_seconds()));
+    let mut scheduled = None;
+    native_model::publish_renewal(
+        lock,
+        || {
+            let _lock = storage.lock_credentials().unwrap();
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                fingerprint,
+                &mut renewed,
+                Catalog::default(),
+            )
+        },
+        || {
+            let _lock = storage.lock_credentials().unwrap();
+            scheduled = Some(due(&catalog(&workspace.load(&id)), unix_seconds()));
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled, Some(false));
 }
 
 #[test]

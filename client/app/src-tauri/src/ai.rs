@@ -290,9 +290,10 @@ enum AccessIssue {
     RefreshFailed,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct ConnectionAccess {
     issue: Option<AccessIssue>,
+    renewal: std::sync::Weak<()>,
     // Token rotation invalidates late HTTP responses, not a conversation continuation.
     generation: u64,
     continuation_epoch: u64,
@@ -879,7 +880,7 @@ impl Ai {
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .get(&(scope.into(), connection.unwrap_or_default().into()))
-            .copied()
+            .cloned()
             .unwrap_or_default())
     }
     fn is_rejected(&self, scope: &str, connection: Option<&str>) -> Result<bool, String> {
@@ -898,10 +899,16 @@ impl Ai {
         Ok(true)
     }
     fn apply_access_issue(&self, scope: &str, id: &str, status: &mut Status) -> Result<(), String> {
+        let access = self.access_state(scope, Some(id))?;
+        if status.reason.as_deref() == Some(REFRESH_UNCONFIRMED)
+            && access.renewal.upgrade().is_some()
+        {
+            status.reason = Some("native.ai.request.refreshing".into());
+        }
         if !status.available {
             return Ok(());
         }
-        match self.access_state(scope, Some(id))?.issue {
+        match access.issue {
             Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected) => {
                 status.available = false;
                 status.reason = Some(REJECTED.into());

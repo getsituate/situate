@@ -152,8 +152,9 @@ impl EventInput {
             }
             let rule = &catalog["attributes"][key];
             if let Some(allowed) = rule.as_array() {
+                let limit = if key == "provider_code" { 64 } else { 32 };
                 return value.as_str().is_some_and(|s| {
-                    s.len() <= 32 && allowed.iter().any(|v| v.as_str() == Some(s))
+                    s.len() <= limit && allowed.iter().any(|v| v.as_str() == Some(s))
                 });
             }
             let Some(number) = value.as_f64() else {

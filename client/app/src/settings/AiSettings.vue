@@ -102,7 +102,7 @@ async function discoverModels(): Promise<void> {
   } catch (reason) {
     if (alive && request === revision && scope === props.workspaceScope) {
       refreshError.value = reason;
-      if (reason === "native.ai.access.rejected") await refresh();
+      await refresh();
     }
   } finally {
     if (alive && request === revision && scope === props.workspaceScope)
