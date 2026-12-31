@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "ai_connection_catalog.rs"]
+mod catalog;
+pub use catalog::{CATALOG_BYTES, CatalogKey};
+
 #[cfg(any(target_os = "ios", test))]
 #[path = "ai_ios_associations.rs"]
 mod ios_associations;
@@ -467,13 +471,12 @@ impl Storage {
         }
         if let Some(before) = &pending.before {
             for old in &before.connections {
-                if !pending
-                    .after
-                    .connections
-                    .iter()
-                    .any(|r| r.id == old.id && r.revision == old.revision)
-                {
+                let next = pending.after.connections.iter().find(|r| r.id == old.id);
+                if !next.is_some_and(|r| r.revision == old.revision) {
                     self.forget_record(keys, before, old)?;
+                }
+                if next.is_none() {
+                    self.remove_catalog(&merged.workspace_id, &old.id)?;
                 }
             }
         }
@@ -1118,12 +1121,13 @@ impl Storage {
         self.authorize(&manifest)?;
         let Some(record) = manifest.connections.iter().find(|r| r.id == id) else {
             return if discarded {
-                Ok(())
+                self.remove_catalog(&manifest.workspace_id, id)
             } else {
                 Err(MISSING.into())
             };
         };
-        self.forget_record(keys, &manifest, record)
+        self.forget_record(keys, &manifest, record)?;
+        self.remove_catalog(&manifest.workspace_id, id)
     }
     fn forget_record(
         &self,
@@ -1171,7 +1175,7 @@ impl Storage {
         let discarded = self.discard_connection_publication(keys, &id)?;
         if !manifest.connections.iter().any(|r| r.id == id) {
             return if discarded {
-                Ok(())
+                self.remove_catalog(&manifest.workspace_id, &id)
             } else {
                 Err(MISSING.into())
             };
