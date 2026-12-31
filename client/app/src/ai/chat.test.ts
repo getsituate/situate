@@ -1782,16 +1782,14 @@ test.each([false, true])(
       ...status,
       catalog: { source: "unknown", models: [] },
     };
-    mock.invoke
-      .mockClear()
-      .mockImplementation((command, args) =>
-        command === "ai_status"
-          ? Promise.resolve({
-              ...status,
-              catalog: { source: "account", models: ["chosen"] },
-            })
-          : native(command, args),
-      );
+    mock.invoke.mockClear().mockImplementation((command, args) =>
+      command === "ai_status"
+        ? Promise.resolve({
+            ...status,
+            catalog: { source: "account", models: ["chosen"] },
+          })
+        : native(command, args),
+    );
     const event = notified && refreshWorkspaceChats("scope");
     await chat.reconcileCatalog();
     await event;

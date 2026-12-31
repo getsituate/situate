@@ -127,10 +127,17 @@ let alive = true;
 const listenerReady = ref(false);
 let stopCatalogListener: (() => void) | undefined;
 let refreshPending = false;
-watch(visible, (shown) => {
-  if (shown && !stopCatalogListener && props.workspaceScope)
-    invalidate(props.workspaceScope);
-});
+watch(
+  [visible, listenerReady, () => props.workspaceScope],
+  ([shown, ready, scope], [, wasReady, previousScope], cleanup) => {
+    if (!shown || !ready || !scope || stopCatalogListener) return;
+    if (wasReady && scope === previousScope) invalidate(scope);
+    const timer = setInterval(() => {
+      if (!connectionsLoading.value && !refreshBusy.value) invalidate(scope);
+    }, 30_000);
+    cleanup(() => clearInterval(timer));
+  },
+);
 watch(refreshBusy, (busy) => {
   if (!busy && refreshPending) void refresh();
 });

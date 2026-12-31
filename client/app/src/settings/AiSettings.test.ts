@@ -966,6 +966,37 @@ test("partial reload failures never leave a stale connection marked as ready", a
   expect(listConnections).toHaveBeenCalledTimes(4);
 });
 
+test("visible settings recheck access after missed renewal notifications", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const { first, second } = twoConnections();
+    listen.mockRejectedValueOnce(new Error("listener unavailable"));
+    const wrapper = mount(AiSettings, {
+      props: { workspaceScope: "missed-visible" },
+    });
+    await flushPromises();
+    const row = () => wrapper.get(".connections li").text();
+    expect(row()).toContain("⟦ai.connections.ready⟧");
+    const rejected = {
+      ...first,
+      available: false,
+      reason: "native.ai.access.rejected",
+    };
+    vi.mocked(getStatus).mockResolvedValue(rejected);
+    vi.mocked(listConnections).mockResolvedValue([rejected, second]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushPromises();
+    expect(row()).toContain("⟦native.ai.access.rejected⟧");
+    expect(row()).not.toContain("⟦ai.connections.ready⟧");
+    await wrapper.setProps({ visible: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listConnections).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("returning to settings reloads both views when the renewal listener failed", async () => {
   const { first, second } = twoConnections();
   listen.mockRejectedValueOnce(new Error("listener unavailable"));
