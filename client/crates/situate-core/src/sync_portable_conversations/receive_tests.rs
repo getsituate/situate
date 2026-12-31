@@ -157,6 +157,15 @@ fn a_development_chat_follows_its_preserved_origin_on_both_devices() {
 
 #[test]
 fn a_third_device_receives_an_origin_change_and_a_continuation_together() {
+    third_device_origin(false);
+}
+
+#[test]
+fn a_missed_origin_translation_survives_deletion_of_the_preserved_origin() {
+    third_device_origin(true);
+}
+
+fn third_device_origin(remove: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -175,7 +184,11 @@ fn a_third_device_receives_an_origin_change_and_a_continuation_together() {
         .unwrap()
         .install(&remote, &peer)
         .unwrap();
-    append_messages(&remote, ["next".into()]);
+    if remove {
+        remote.delete_conversation("retained").unwrap();
+    } else {
+        append_messages(&remote, ["next".into()]);
+    }
     let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     base.install(&published.open().unwrap()).unwrap();
     for _ in 0..4 {
@@ -194,7 +207,7 @@ fn a_third_device_receives_an_origin_change_and_a_continuation_together() {
             .unwrap()
             .selected_entry_id
             .as_deref(),
-        Some("next")
+        (!remove).then_some("next")
     );
 }
 
@@ -617,6 +630,60 @@ fn archive_preserved_copy(append: bool) {
             Some("more")
         );
     }
+}
+
+#[test]
+fn deletion_of_an_aliased_copy_preserves_unseen_messages_under_a_new_id() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = c.storage();
+    for store in [&local, &remote, &publisher] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    publisher.delete_conversation("notes").unwrap();
+    let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        rename(store, "notes", "Preserved");
+        step(&capture(store), &base, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    local.delete_conversation("notes").unwrap();
+    local.create_conversation("extra", "Extra").unwrap();
+    let entry = crate::conversation_history::HistoryEntry::new(
+        "unseen",
+        None,
+        "message",
+        json!({"message":{"role":"user","timestamp":1,"content":"Unseen"}}),
+    );
+    remote
+        .append_conversation_entries("notes", 1, &[entry], Some("unseen"))
+        .unwrap();
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    let change = step(&capture(&local), &deleted, &published).unwrap();
+    let id = change
+        .copy_details()
+        .expect("retain the continuation")
+        .0
+        .to_owned();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert!(local.read_conversation("notes").unwrap().is_none());
+    assert_eq!(
+        local
+            .read_conversation_metadata(&id)
+            .unwrap()
+            .unwrap()
+            .selected_entry_id
+            .as_deref(),
+        Some("unseen")
+    );
 }
 
 #[test]
@@ -1046,6 +1113,42 @@ fn a_newer_revision_cannot_silently_replace_a_concurrent_title() {
             .title,
         "Here"
     );
+}
+
+#[test]
+fn independent_title_and_mode_changes_merge_without_a_message() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    rename(&local, DEVELOPMENT, "Renamed");
+    let mut chat = remote
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    chat.set_active_development(None);
+    remote
+        .update_conversation_metadata(&chat, chat.revision)
+        .unwrap();
+    let renamed = capture(&local);
+    let paused = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&renamed.open().unwrap()).unwrap();
+    for (store, here, there) in [(&local, &renamed, &paused), (&remote, &paused, &renamed)] {
+        let change = step(here, &base, there).unwrap();
+        change.install(store, &ChatTrees::default()).unwrap();
+        let chat = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chat.title, "Renamed");
+        assert!(chat.development.is_some() && chat.active_development().is_none());
+    }
+    assert_eq!(capture(&local).digest(), capture(&remote).digest());
 }
 
 #[test]

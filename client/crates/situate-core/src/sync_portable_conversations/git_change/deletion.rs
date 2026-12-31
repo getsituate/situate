@@ -161,7 +161,12 @@ pub(super) fn translated_origin(
     let Some(copy) = origin(repo, next)? else {
         return Ok(false);
     };
-    Ok(target.get_name(&old).is_none() && target.get_name(&copy).is_some())
+    // A receiver may skip both the publication that preserved the origin
+    // and the one that deleted it. Its dependent still names the copy.
+    Ok(old != copy
+        && target.get_name(&old).is_none()
+        && (target.get_name(&copy).is_some()
+            || uuid::Uuid::parse_str(&copy).is_ok_and(|id| id.get_version_num() == 8)))
 }
 
 // Installing a new physical copy does not create an alias. Reproduce the

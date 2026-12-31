@@ -208,13 +208,24 @@ impl ChatSnapshot {
         if incoming.chat_fingerprint(limit).map_err(io::Error::other)? != after {
             return Err(invalid_bundle());
         }
-        self.plan_tree_change(
+        let change = self.plan_tree_change(
             incoming.files().path(),
             incoming.chat_tree(),
             after,
             parent,
             limit,
-        )
+        )?;
+        if let Some(ChatChange {
+            change: Change::New(_, addition),
+            ..
+        }) = &change
+            && (self.identities.physical(&addition.id) != addition.id
+                || self.deleted_copy(&addition.id)?)
+        {
+            // The signed base is needed to distinguish a new edit from a replay.
+            return Ok(None);
+        }
+        Ok(change)
     }
 
     pub fn plan_independent_change(
@@ -613,21 +624,17 @@ fn next_chat(
         let previous = snapshot.identities.physical(id);
         if old.is_none()
             && previous != id
-            && let (Some(here), Some(there)) =
-                (current, right.as_ref().and_then(|tree| entry(tree, id)))
-            && here != there
+            && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
+            && current != Some(there)
         {
-            old = deletion::archive_base(repo, here, id, previous)?;
+            if let Some(here) = current {
+                old = deletion::archive_base(repo, here, id, previous)?;
+            }
             if old.is_none() {
                 old = deletion::archive_base(repo, there, id, previous)?;
             }
         }
-        if old.is_none() && current.is_none() && previous != id {
-            // The durable alias proves this copy was installed even if its
-            // follow-up update had not yet run when the user deleted it.
-            confirm = true;
-            continue;
-        }
+        let deleted_alias = current.is_none() && previous != id;
         if received.contains(id) {
             if current.is_none()
                 && old.is_some()
@@ -713,7 +720,7 @@ fn next_chat(
                 )?;
                 Some(there)
             }
-            (Some(_), None, Some(there)) => {
+            (_, None, Some(there)) if old.is_some() || deleted_alias => {
                 let copy = deletion::copy_id(there);
                 copies.insert(id.to_owned(), copy.clone());
                 if let Some(installed) = left.as_ref().and_then(|tree| entry(tree, &copy)) {
@@ -749,7 +756,7 @@ fn next_chat(
                     entry(&base, "metadata.json") != entry(&here, "metadata.json")
                         || entry(&base, "history") != entry(&here, "history")
                 }
-                _ => old != current,
+                _ => old != current || deleted_alias,
             };
         if diverged
             && let (Some(here), Some(there), Some(target)) = (current, incoming, &right)

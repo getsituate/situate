@@ -55,7 +55,10 @@ pub(super) fn merge_title(
     } else {
         return Ok(None);
     };
-    if history(transcript)? == base_history {
+    if history(transcript)? == base_history
+        && old.development == other.development
+        && old.active_development() == other.active_development()
+    {
         return Ok(None);
     }
     if (other.title != old.title || other.title_input != old.title_input)
