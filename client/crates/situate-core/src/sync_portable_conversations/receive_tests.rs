@@ -129,6 +129,148 @@ fn a_development_chat_follows_its_preserved_origin_on_both_devices() {
 }
 
 #[test]
+fn a_third_device_receives_an_origin_change_and_a_continuation_together() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let third = c.storage();
+    for store in [&local, &remote, &third] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    local.delete_conversation("retained").unwrap();
+    rename(&remote, "retained", "Preserved");
+    let edited = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    step(&edited, &base, &capture(&local))
+        .unwrap()
+        .install(&remote, &peer)
+        .unwrap();
+    append_messages(&remote, ["next".into()]);
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&published.open().unwrap()).unwrap();
+    for _ in 0..4 {
+        let plan = step(&capture(&third), &base, &published).expect("receive the combined change");
+        let done = plan.complete;
+        plan.install(&third, &ChatTrees::default()).unwrap();
+        if done {
+            break;
+        }
+    }
+    assert_eq!(capture(&third).digest(), published.digest());
+    assert_eq!(
+        third
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+            .selected_entry_id
+            .as_deref(),
+        Some("next")
+    );
+}
+
+#[test]
+fn simultaneous_delete_edit_copies_converge_regardless_of_origin_order() {
+    for parent in ["000", "zzz"] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let local = a.storage();
+        let remote = b.storage();
+        for store in [&local, &remote] {
+            store.create_conversation(parent, "Origin").unwrap();
+            store
+                .create_development_conversation(
+                    DEVELOPMENT,
+                    "garden",
+                    Some(parent),
+                    "Child",
+                    "",
+                    "",
+                )
+                .unwrap();
+        }
+        let left = ChatTrees::default();
+        let right = ChatTrees::default();
+        let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+        right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        local.delete_conversation(DEVELOPMENT).unwrap();
+        local.delete_conversation(parent).unwrap();
+        rename(&remote, parent, "Preserved");
+        append_messages(&remote, ["keep".into()]);
+        let deleted = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+        let edited = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        for (store, incoming) in [(&local, &edited), (&remote, &deleted)] {
+            for _ in 0..4 {
+                let plan = step(&capture(store), &base, incoming).expect("preserve both edits");
+                let done = plan.complete;
+                plan.install(store, &ChatTrees::default()).unwrap();
+                if done {
+                    break;
+                }
+            }
+        }
+        let chats = local.list_conversations_for_navigation().unwrap();
+        let origin = chats.iter().find(|c| c.title == "Preserved").unwrap();
+        let child = chats.iter().find(|c| c.title == "Child").unwrap();
+        assert_eq!(
+            child
+                .development
+                .as_ref()
+                .unwrap()
+                .origin_conversation_id
+                .as_ref(),
+            Some(&origin.id)
+        );
+        assert_eq!(capture(&local).digest(), capture(&remote).digest());
+    }
+}
+
+#[test]
+fn preserving_an_aliased_chat_again_reports_its_physical_identity() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    remote.delete_conversation("notes").unwrap();
+    rename(&local, "notes", "First");
+    let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let edited = capture(&local);
+    step(&edited, &base, &deleted)
+        .unwrap()
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    let receive = step(&deleted, &base, &edited).unwrap();
+    let id = receive.copy_details().unwrap().0.to_owned();
+    receive.install(&remote, &peer).unwrap();
+    let next = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    remote.delete_conversation(&id).unwrap();
+    rename(&local, "notes", "Second");
+    let change = step(
+        &capture(&local),
+        &next,
+        &peer.git_snapshot(&remote, STREAM_LIMIT).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(change.copy_details(), Some(("notes", "Second")));
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(
+        a.storage()
+            .read_conversation_metadata("notes")
+            .unwrap()
+            .unwrap()
+            .title,
+        "Second"
+    );
+}
+
+#[test]
 fn editing_a_preserved_copy_does_not_block_the_next_conflict_on_restart() {
     let a = Fixture::new();
     let b = Fixture::new();

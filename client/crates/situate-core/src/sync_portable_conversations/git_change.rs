@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    conversation_history::portable::{Addition, Continuation, history_extension},
+    conversation_history::portable::{Addition, Continuation, UpdatePolicy, history_extension},
     sync_git_snapshot::workspace::WorkspaceHistory,
 };
 use git2::{Delta, Oid, Repository};
@@ -252,18 +252,10 @@ impl ChatSnapshot {
             return deletion::keep_local(self, &pending, parent, limit).map(Some);
         }
         let original = pending.id.clone();
-        let copy = if diverged && pending.current.is_none() {
-            let (id, oid, title) = deletion::copy_incoming(
-                &repo,
-                &original,
-                pending.next.ok_or_else(invalid_bundle)?,
-            )?;
-            pending.id.clone_from(&id);
-            pending.next = Some(oid);
-            Some((id, title))
-        } else {
-            None
-        };
+        let copy = pending.copy.take();
+        if let Some((id, _)) = &copy {
+            pending.id.clone_from(id);
+        }
         let Some(merged) = pending
             .merge(&repo, self, target.1, &original)
             .map_err(io::Error::other)?
@@ -375,32 +367,16 @@ impl ChatSnapshot {
         }
         let stage = fresh_stage(parent)?;
         let right = open_records(&stage, "portable-validation")?;
-        let Some((attachments, length)) = verified.checkout(repo, target, &id, &right, limit)?
-        else {
+        let Some(attachments) = verified.checkout(repo, target, &id, &right, limit)? else {
             return Ok(None);
         };
-        let change = if matches!(policy, UpdatePolicy::TranslateOrigin) {
-            Change::Update(
-                stage,
-                Continuation {
-                    id,
-                    length,
-                    attachments,
-                },
-            )
-        } else if self.verified.contains(&id) {
+        let change = if self.verified.contains(&id) {
             let base = fresh_stage(parent)?;
             let left = open_records(&base, "portable-validation")?;
             self.verified
                 .checkout(repo, self.tree, &id, &left, limit)?
                 .ok_or_else(invalid_bundle)?;
-            let Some(changes) = history_extension(
-                &left,
-                &right,
-                limit,
-                matches!(policy, UpdatePolicy::OneSided),
-            )?
-            else {
+            let Some(changes) = history_extension(&left, &right, limit, policy)? else {
                 return Ok(None);
             };
             Change::Update(stage, changes)
@@ -445,12 +421,6 @@ fn merge_archive(
     next.write().map(Some)
 }
 
-enum UpdatePolicy {
-    OneSided,
-    Concurrent,
-    TranslateOrigin,
-}
-
 enum Selection {
     Apply(PendingChat),
     Confirm,
@@ -463,6 +433,7 @@ struct PendingChat {
     next: Option<Oid>,
     diverged: bool,
     relink: bool,
+    copy: Option<(String, String)>,
     complete: bool,
 }
 
@@ -494,9 +465,11 @@ fn next_chat(
         return Ok(None);
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut shared_deletion = false;
+    let mut confirm = false;
     let mut pending = std::collections::BTreeMap::new();
+    let mut installed_copies = Vec::new();
     let mut paired = Vec::new();
+    let mut origins = std::collections::BTreeSet::new();
     let mut copies = std::collections::BTreeMap::new();
     let diff = repo
         .diff_tree_to_tree(prior.as_ref(), right.as_ref(), None)
@@ -520,6 +493,12 @@ fn next_chat(
             current,
             right.as_ref().and_then(|tree| entry(tree, id)),
         ) {
+            (None, Some(here), Some(there))
+                if here != there && stream::git_tree::retains_copy(repo, there, here)? =>
+            {
+                confirm = true;
+                continue;
+            }
             (Some(base), Some(here), Some(there)) if here != base && here != there => {
                 let Some(next) =
                     merge_archive(repo, base, here, there).map_err(io::Error::other)?
@@ -546,13 +525,7 @@ fn next_chat(
                 let copy = deletion::copy_id(there);
                 copies.insert(id.to_owned(), copy.clone());
                 if let Some(installed) = left.as_ref().and_then(|tree| entry(tree, &copy)) {
-                    if !stream::git_tree::retains_copy(
-                        repo,
-                        deletion::copy_incoming(repo, id, there)?.1,
-                        installed,
-                    )? {
-                        return Ok(None);
-                    }
+                    installed_copies.push((id.to_owned(), there, installed));
                     continue;
                 }
                 Some(there)
@@ -560,20 +533,20 @@ fn next_chat(
             (Some(base), Some(here), None) if here != base => {
                 // A third device may have published this exact edit under its
                 // copy ID already. Move the local identity instead of adding it twice.
+                if let Some(origin) = deletion::origin(repo, here)? {
+                    origins.insert(origin);
+                }
                 let copy = deletion::copy_id(here);
                 if let Some(published) = right.as_ref().and_then(|tree| entry(tree, &copy)) {
-                    if published != deletion::copy_incoming(repo, id, here)?.1 {
-                        return Ok(None);
-                    }
-                    copies.insert(id.to_owned(), copy.clone());
-                    paired.push(copy);
+                    copies.insert(id.to_owned(), copy);
+                    paired.push((id.to_owned(), here, published));
                 }
                 None
             }
             (_, _, incoming) => incoming,
         };
         if current == incoming {
-            shared_deletion |= incoming.is_none();
+            confirm |= incoming.is_none();
             continue;
         }
         let diverged = !combined_title
@@ -595,11 +568,22 @@ fn next_chat(
                 next: incoming,
                 diverged,
                 relink,
+                copy: None,
                 complete: false,
             },
         );
     }
-    for copy in paired {
+    for (id, edited, installed) in installed_copies {
+        let (_, expected, _) = deletion::copy_incoming(repo, &id, edited, &copies)?;
+        if !stream::git_tree::retains_copy(repo, expected, installed)? {
+            return Ok(None);
+        }
+    }
+    for (id, edited, published) in paired {
+        let (copy, expected, _) = deletion::copy_incoming(repo, &id, edited, &copies)?;
+        if published != expected {
+            return Ok(None);
+        }
         pending.remove(&copy);
     }
     let waiting = if !copies.is_empty()
@@ -610,16 +594,27 @@ fn next_chat(
         false
     };
     let complete = pending.len() == 1 && !waiting;
+    let settled = pending.is_empty() && !waiting;
     if let Some(mut change) = pending
         .into_values()
+        // Preserve children before an alias changes the tree used for their copy ID.
+        .filter(|chat| !origins.contains(&chat.id))
         .min_by_key(|chat| (chat.diverged, chat.next.is_none(), chat.relink))
     {
+        if change.diverged && change.current.is_none() {
+            let (id, tree, title) = deletion::copy_incoming(
+                repo,
+                &change.id,
+                change.next.ok_or_else(invalid_bundle)?,
+                &copies,
+            )?;
+            change.next = Some(tree);
+            change.copy = Some((id, title));
+        }
         change.complete = complete;
         return Ok(Some(Selection::Apply(change)));
     }
-    // Both sides removed the same chat. Unrelated local edits still need a
-    // publication, so advance the receive base without replacing those edits.
-    Ok((shared_deletion && local != target).then_some(Selection::Confirm))
+    Ok((settled && confirm && local != target).then_some(Selection::Confirm))
 }
 
 impl PendingChat {
@@ -659,7 +654,7 @@ impl PendingChat {
                 images.remove(name)?;
             }
         }
-        let source = if self.relink {
+        let source = if self.relink && !verified.contains(original) {
             &local.verified
         } else {
             verified

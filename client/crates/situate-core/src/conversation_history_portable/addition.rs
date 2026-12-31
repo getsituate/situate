@@ -62,11 +62,18 @@ pub(crate) struct Continuation {
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(crate) enum UpdatePolicy {
+    OneSided,
+    Concurrent,
+    TranslateOrigin,
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn history_extension(
     base: &Storage,
     incoming: &Storage,
     limit: u64,
-    one_sided: bool,
+    policy: UpdatePolicy,
 ) -> io::Result<Option<Continuation>> {
     let (Some(left), Some(right)) = (portable_root(base)?, portable_root(incoming)?) else {
         return Ok(None);
@@ -92,14 +99,23 @@ pub(crate) fn history_extension(
             return Ok(None);
         }
         if old.metadata != next.metadata || old.length != next.length {
-            let before: ConversationMetadata =
+            let mut before: ConversationMetadata =
                 serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
             let after: ConversationMetadata =
                 serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-            if after.revision <= before.revision {
+            let one_sided = !matches!(policy, UpdatePolicy::Concurrent);
+            if matches!(policy, UpdatePolicy::TranslateOrigin) {
+                let (Some(from), Some(to)) = (&mut before.development, &after.development) else {
+                    return Ok(None);
+                };
+                from.origin_conversation_id
+                    .clone_from(&to.origin_conversation_id);
+            }
+            let same_transcript = old.length == next.length;
+            if after.revision <= before.revision && !(same_transcript && before == after) {
                 return Ok(None);
             }
-            if old.length == next.length {
+            if same_transcript {
                 if !one_sided || !metadata_update(before, &after) {
                     return Ok(None);
                 }

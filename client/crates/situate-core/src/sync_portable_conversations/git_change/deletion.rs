@@ -27,8 +27,16 @@ pub(super) fn copy_incoming(
     repo: &Repository,
     original: &str,
     edited: Oid,
+    copies: &std::collections::BTreeMap<String, String>,
 ) -> io::Result<(String, Oid, String)> {
     let copy = copy_id(edited);
+    let edited = if let Some(parent) = origin(repo, edited)?
+        && let Some(target) = copies.get(&parent)
+    {
+        reidentify(repo, edited, &parent, target)?.0
+    } else {
+        edited
+    };
     let (tree, title) = reidentify(repo, edited, original, &copy)?;
     Ok((copy, tree, title))
 }
@@ -63,26 +71,25 @@ fn reidentify(
     Ok((updated.write().map_err(io::Error::other)?, parsed.title))
 }
 
+pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>> {
+    Ok(metadata::read(repo, chat)?
+        .development
+        .and_then(|d| d.origin_conversation_id))
+}
+
 pub(super) fn translated_origin(
     repo: &Repository,
     current: Oid,
     next: Oid,
     target: &git2::Tree<'_>,
 ) -> io::Result<bool> {
-    let origin = |chat| -> io::Result<_> {
-        Ok(metadata::read(repo, chat)?
-            .development
-            .and_then(|d| d.origin_conversation_id))
-    };
-    let Some(old) = origin(current)? else {
+    let Some(old) = origin(repo, current)? else {
         return Ok(false);
     };
-    let Some(copy) = origin(next)? else {
+    let Some(copy) = origin(repo, next)? else {
         return Ok(false);
     };
-    Ok(target.get_name(&old).is_none()
-        && target.get_name(&copy).is_some()
-        && reidentify(repo, current, &old, &copy)?.0 == next)
+    Ok(target.get_name(&old).is_none() && target.get_name(&copy).is_some())
 }
 
 // Installing a new physical copy does not create an alias. Reproduce the
@@ -96,10 +103,7 @@ pub(super) fn link_origins(
     let mut waiting = false;
     for entry in local.iter() {
         let id = entry.name().map_err(|_| invalid_bundle())?;
-        let Some(origin) = metadata::read(repo, entry.id())?
-            .development
-            .and_then(|d| d.origin_conversation_id)
-        else {
+        let Some(origin) = origin(repo, entry.id())? else {
             continue;
         };
         let Some(copy) = copies.get(&origin) else {
@@ -125,6 +129,7 @@ pub(super) fn link_origins(
                     next: Some(next),
                     diverged: false,
                     relink: true,
+                    copy: None,
                     complete: false,
                 },
             );
@@ -166,7 +171,7 @@ pub(super) fn keep_local(
     Ok(ChatStep {
         after,
         complete: change.complete,
-        copy: Some((wire.clone(), title)),
+        copy: Some((local.identities.physical(wire).to_owned(), title)),
         action: ChatAction::Change(ChatChange {
             before: local.digest(),
             after,

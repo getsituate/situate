@@ -12,7 +12,7 @@ use std::{collections::btree_map::Entry, fmt, io};
 mod addition;
 pub(crate) use addition::{Addition, conversation_addition};
 #[cfg(any(target_vendor = "apple", windows))]
-pub(crate) use addition::{Continuation, history_extension};
+pub(crate) use addition::{Continuation, UpdatePolicy, history_extension};
 
 #[cfg(any(target_vendor = "apple", windows))]
 pub(crate) type ChangeStamp =

@@ -28,6 +28,7 @@ pub struct ChatSnapshot {
     backing: Option<Arc<(GitHistoryReader, Dir)>>,
     pub(crate) tree: Oid,
     pub(crate) verified: Arc<VerifiedChats>,
+    pub(crate) identities: Arc<identities::Identities>,
     digest: [u8; 32],
     pub(crate) length: u64,
 }
@@ -437,13 +438,14 @@ impl ChatTrees {
             backing,
             tree,
             verified: Arc::new(verified),
+            identities: Arc::new(identities),
             length,
             digest,
         };
         if cursor.as_ref().is_some_and(|c| !c.current()) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if !identities.is_mapped() {
+        if !snapshot.identities.is_mapped() {
             // A targeted update cannot certify membership for the next full scan.
             let directory = if direct {
                 prior.and_then(|old| old.directory)

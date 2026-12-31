@@ -527,7 +527,7 @@ impl VerifiedChats {
         id: &str,
         storage: &Storage,
         limit: u64,
-    ) -> io::Result<Option<(Vec<String>, u64)>> {
+    ) -> io::Result<Option<Vec<String>>> {
         let Some(chat) = self.chats.get(id) else {
             return Ok(None);
         };
@@ -557,7 +557,7 @@ impl VerifiedChats {
                 stage.attachment(&record, &reference)?;
             }
         }
-        Ok(Some((references.keys().cloned().collect(), length)))
+        Ok(Some(references.keys().cloned().collect()))
     }
 }
 

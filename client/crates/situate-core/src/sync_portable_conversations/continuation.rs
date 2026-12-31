@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    conversation_history::portable::{Continuation, history_extension, identities},
+    conversation_history::portable::{Continuation, UpdatePolicy, history_extension, identities},
     durable_storage::{exchange_directory_names, sync_directory},
 };
 
@@ -35,7 +35,8 @@ impl StagedConversations {
         }
         let local = open_records(base, "portable-validation")?;
         let remote = open_records(self, "portable-validation")?;
-        let Some(changes) = history_extension(&local, &remote, limit, true)? else {
+        let Some(changes) = history_extension(&local, &remote, limit, UpdatePolicy::OneSided)?
+        else {
             return Ok(None);
         };
         if stream::digest(&local, limit)? != before || stream::digest(&remote, limit)? != after {
