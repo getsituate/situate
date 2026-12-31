@@ -94,14 +94,14 @@ test("Website layout, navigation and interactions", async () => {
     await page.waitForURL(origin + "/");
   }
 
-  async function inspectAgenda(page) {
+  async function inspectAgenda(page, canReplay = false) {
     const reel = page.locator(".hero-reel");
     assert.ok(
       await reel
         .getByRole("img", { name: /one click shows four meetings/ })
         .isVisible(),
     );
-    assert.ok(await reel.locator(".reel-controls").isHidden());
+    assert.equal(await reel.locator(".reel-controls").isVisible(), canReplay);
     assert.ok(await reel.locator(".reel-board").isVisible());
     assert.deepEqual(await reel.locator("time").allTextContents(), [
       "09:00",
@@ -178,7 +178,7 @@ test("Website layout, navigation and interactions", async () => {
     assert.ok(files.y < today.y && today.width > before.width * 0.45);
     if (mobile) {
       await button("Skip to the agenda").press("Enter");
-      assert.ok(await reel.locator(".reel-scene:focus").count());
+      assert.ok(await reel.locator(".reel-replay:focus").count());
     } else {
       await advance(1300);
       assert.equal(await opacity(".reel-morning"), 1);
@@ -193,10 +193,23 @@ test("Website layout, navigation and interactions", async () => {
       );
       await advance(2100);
     }
-    await inspectAgenda(page);
+    await inspectAgenda(page, true);
     assert.deepEqual(await stage.boundingBox(), before);
     await advance(20000);
     assert.ok(await reel.locator(".reel-chat").isHidden());
+    const replay = button("Replay animation");
+    await replay.press("Enter");
+    assert.ok(await reel.locator(".reel-pause:focus").count());
+    assert.ok(await reel.locator(".reel-chat").isVisible());
+    assert.equal(await opacity(".reel-response div:last-child"), 0);
+    await advance(2500);
+    assert.equal(await opacity(".reel-response div:last-child"), 1);
+    await button("Pause animation").press("Space");
+    await button("Skip to the agenda").press("Enter");
+    await replay.click();
+    assert.ok(await button("Pause animation").isVisible());
+    await advance(16500);
+    assert.ok(await replay.isVisible());
     assert.ok(
       await page.locator(".meeting-demo [data-screen=chat]").isVisible(),
     );
@@ -392,12 +405,32 @@ test("Website layout, navigation and interactions", async () => {
     const result = demo.locator(".demo-result:visible");
     const tip = demo.locator(".demo-guide");
     const start = async () => {
-      await press("Send request");
+      await press("Start demo");
       await press("Microsoft 365 / Outlook");
       assert.ok(await today.isHidden());
       assert.ok(await demo.locator(".demo-pending:visible").isVisible());
     };
 
+    const send = demo.getByRole("button", { name: "Start demo" });
+    const cue = send.locator(".send-cue");
+    const playState = () =>
+      cue.evaluate((el) => el.getAnimations()[0]?.playState);
+    assert.equal(await playState(), undefined);
+    await demo.scrollIntoViewIfNeeded();
+    await send.locator(".send-cue.point").waitFor();
+    assert.equal(
+      await cue.evaluate((el) => getComputedStyle(el).animationIterationCount),
+      "infinite",
+    );
+    await send.hover();
+    assert.equal(
+      await send.evaluate((el) => getComputedStyle(el).backgroundColor),
+      "rgba(0, 0, 0, 0)",
+    );
+    await press("Pause arrow animation");
+    assert.equal(await playState(), "paused");
+    await press("Resume arrow animation");
+    assert.equal(await playState(), "running");
     await start();
     await page.clock.runFor(1300);
     assert.equal(await demo.locator(".demo-call:visible").count(), 1);
@@ -410,7 +443,6 @@ test("Website layout, navigation and interactions", async () => {
     await press("Start over");
     await page.clock.runFor(4000);
     assert.ok(await today.isHidden());
-    const send = demo.getByRole("button", { name: "Send request" });
     await send.focus();
     await demo.dispatchEvent("pointermove");
     await page.clock.runFor(3000);
@@ -532,10 +564,15 @@ test("Website layout, navigation and interactions", async () => {
       await page.setViewportSize({ width, height: width === 320 ? 568 : 667 });
       await trial.evaluate((el) => el.scrollIntoView());
     }
-    const send = demo.getByRole("button", { name: "Send request" });
+    const send = demo.getByRole("button", { name: "Start demo" });
+    const cue = send.locator(".send-cue");
+    assert.ok(await cue.isVisible());
+    assert.ok(await demo.locator('[data-action="motion"]').isHidden());
+    assert.equal(await cue.evaluate((el) => el.getAnimations().length), 0);
     const bounds = await send.boundingBox();
     assert.ok(bounds.y + bounds.height <= page.viewportSize().height);
-    await send.press("Enter");
+    await send.click();
+    assert.ok(await cue.isHidden());
     const full = trial.locator(".meeting-full");
     assert.equal(await full.isVisible(), width <= 880);
     await press("Google Calendar");

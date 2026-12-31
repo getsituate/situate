@@ -367,6 +367,7 @@
       );
     }
     control("reset").hidden = visits.length === 1;
+    control("motion").hidden = page.dataset.step !== "request";
     control("back").disabled = position === 0;
     control("forward").disabled = position === visits.length - 1;
   }
@@ -533,6 +534,12 @@
     if (toggles.includes(button))
       return showActions(opener === button ? null : button);
     if (opener) showActions();
+    if (action === "motion") {
+      const paused = demo.classList.toggle("cue-paused");
+      button.title = paused ? button.dataset.resume : button.dataset.pause;
+      button.setAttribute("aria-label", button.title);
+      return;
+    }
     if (action === "dismiss") return dismissTip();
     if (action === "hint" || action === "about") {
       // Wait for pending scroll events from the transcript or keyboard focus.
@@ -634,4 +641,12 @@
   show();
   stage.querySelector(".demo-static").hidden = true;
   demo.hidden = false;
+
+  if ("IntersectionObserver" in window) {
+    const cue = find(".send-cue");
+    const observer = new IntersectionObserver((entries) => {
+      cue.classList.toggle("point", entries.at(-1).isIntersecting);
+    });
+    observer.observe(cue);
+  }
 })();
