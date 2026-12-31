@@ -700,10 +700,15 @@ test("opening settings and changing the chat connection each read one shared sna
   await flushPromises();
   expect(selectConnection).toHaveBeenCalledWith(scope, "work");
   expect(select.element.value).toBe("work");
-  expect(invoke).toHaveBeenLastCalledWith("ai_settings_load", {
-    scope,
-    connectionId: "work",
-  });
+  for (const command of ["ai_settings_load", "ai_check_model_catalog"]) {
+    const calls = vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === command);
+    expect(calls.map(([, args]) => args)).toEqual([
+      { scope, connectionId: "personal" },
+      { scope, connectionId: "work" },
+    ]);
+  }
   expect(getStatus).toHaveBeenCalledTimes(2);
   expect(listConnections).toHaveBeenCalledTimes(2);
 });

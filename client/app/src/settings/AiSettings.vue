@@ -18,6 +18,7 @@ import {
   type Status,
 } from "../ai/api";
 import { useModelCatalog } from "../ai/useModelCatalog";
+import { useCatalogRefresh } from "../ai/useCatalogRefresh";
 import {
   workspaceAiSettings,
   type ThinkingLevel,
@@ -77,6 +78,10 @@ const service = computed(() =>
     : null,
 );
 const status = ref<Status | null>(null);
+useCatalogRefresh(
+  () => props.workspaceScope,
+  () => status.value?.config?.connectionId,
+);
 const editingConnection = ref(false);
 const connections = ref<Status[]>([]);
 const connectionsLoading = ref(false);
