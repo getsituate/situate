@@ -222,6 +222,7 @@ pub(super) fn link_origins(
                     id: id.to_owned(),
                     position: None,
                     existed: true,
+                    shared_empty_history: false,
                     current: Some(entry.id()),
                     next: Some(next),
                     diverged: false,

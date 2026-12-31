@@ -282,6 +282,35 @@ it("recovers input after the originating tab has closed", async () => {
   await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
 });
 
+it("opens a failed recovery when no navigation entry remains", async () => {
+  diagnostics.resolve.mockReturnValue({ emit: diagnostics.emit });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "layout_load") return { revision: null, data: null };
+    if (command === "ai_conversation_title") return null;
+    if (command === "ai_create_conversation")
+      throw "native.ai.conversation.tooLargeToSave";
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  chat.state.draft = "Needs editing";
+  inventory.conversations = [];
+  await flushPromises();
+  const navigation =
+    ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+  const next = navigation.entries[navigation.cursor]!.target;
+  if (next.kind !== "new-conversation")
+    throw new Error("Missing recovery editor");
+  expect(workspaceChat("workspace", next.conversationId).state).toMatchObject({
+    unsaved: true,
+    draft: "Needs editing",
+  });
+});
+
 it("keeps recovered input in the same pane and blocks close when saving fails", async () => {
   const target = { kind: "conversation", conversationId: "garden" } as const;
   const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>

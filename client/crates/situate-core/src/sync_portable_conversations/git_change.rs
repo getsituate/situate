@@ -408,7 +408,15 @@ impl ChatSnapshot {
                 .current
                 .filter(|_| pending.existed)
                 .map(deletion::copy_id);
-            let Some(fork) = right.plan_branch(left, before, remote, limit, title_copy)? else {
+            let Some(fork) = right.plan_branch(
+                left,
+                before,
+                remote,
+                limit,
+                title_copy,
+                pending.shared_empty_history,
+            )?
+            else {
                 return Ok(None);
             };
             let mut step = ChatStep::from_fork(fork, complete)?;
@@ -557,6 +565,7 @@ struct PendingChat {
     id: String,
     position: Option<u32>,
     existed: bool,
+    shared_empty_history: bool,
     current: Option<Oid>,
     next: Option<Oid>,
     diverged: bool,
@@ -839,6 +848,11 @@ fn next_chat(
                 id: id.to_owned(),
                 position: None,
                 existed: old.is_some() || competing_titles,
+                shared_empty_history: diverged
+                    && old
+                        .map(|oid| stream::git_tree::empty_history(repo, oid))
+                        .transpose()?
+                        .unwrap_or(false),
                 current,
                 next: incoming,
                 diverged,

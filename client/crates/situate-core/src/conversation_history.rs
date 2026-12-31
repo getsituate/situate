@@ -314,20 +314,38 @@ pub(crate) fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadat
     metadata_references(&mut checked, "validation", false)?;
     Ok(Some(value))
 }
-fn check_draft_size(value: &ConversationMetadata) -> Result<(), String> {
-    if value.legacy_draft.is_some() {
-        // An alias can expand a short physical ID to a UUID on export.
-        let expansion = 36usize.saturating_sub(value.id.len())
-            + value
-                .development
-                .as_ref()
-                .and_then(|d| d.origin_conversation_id.as_ref())
-                .map_or(0, |id| 36usize.saturating_sub(id.len()));
-        if serde_json::to_vec(value).map_err(|_| INVALID)?.len() + expansion
-            > portable::MAX_METADATA
-        {
-            return Err("native.ai.conversation.tooLargeToSave".into());
-        }
+fn check_draft_size(storage: &Storage, value: &ConversationMetadata) -> Result<(), String> {
+    if value.legacy_draft.is_none() {
+        return Ok(());
+    }
+    let size = serde_json::to_vec(value).map_err(|_| INVALID)?.len();
+    // Only near the limit can either exported identity affect the result.
+    if size + 2 * 64 <= portable::MAX_METADATA {
+        return Ok(());
+    }
+    #[cfg(any(target_vendor = "apple", windows))]
+    let identities = storage
+        .conversations_directory(false)?
+        .as_ref()
+        .map(portable::identities::for_directory)
+        .transpose()
+        .map_err(|_| INVALID)?
+        .unwrap_or_default();
+    #[cfg(not(any(target_vendor = "apple", windows)))]
+    let _ = storage;
+    let expansion = |id: &str| {
+        #[cfg(any(target_vendor = "apple", windows))]
+        let wire = identities.wire(id);
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        let wire = id;
+        wire.len().max(36).saturating_sub(id.len())
+    };
+    let origin = value
+        .development
+        .as_ref()
+        .and_then(|d| d.origin_conversation_id.as_deref());
+    if size + expansion(&value.id) + origin.map_or(0, expansion) > portable::MAX_METADATA {
+        return Err("native.ai.conversation.tooLargeToSave".into());
     }
     Ok(())
 }
@@ -540,8 +558,8 @@ impl Storage {
         }
         let mut stored = value.clone();
         metadata_references(&mut stored, &self.scope, true)?;
-        check_draft_size(&stored)?;
         let _lock = self.lock_conversation(true)?;
+        check_draft_size(self, &stored)?;
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(&value.id)?;
         let root = self.conversations_directory(true)?.ok_or(STORAGE)?;
@@ -686,7 +704,7 @@ impl Storage {
         metadata_references(&mut saved, &self.scope, true)?;
         self.validate_draft_attachments(value)?;
         saved.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
-        check_draft_size(&saved)?;
+        check_draft_size(self, &saved)?;
         self.invalidate_navigation(&value.id);
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(&value.id)?;
@@ -855,6 +873,7 @@ impl Storage {
             if clear_draft {
                 value.legacy_draft = None;
             }
+            check_draft_size(self, &value)?;
             self.invalidate_navigation(id);
             replace_metadata(&dir, &value)?;
             metadata_references(&mut value, &self.scope, false)?;

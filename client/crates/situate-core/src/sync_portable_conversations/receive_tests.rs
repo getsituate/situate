@@ -1401,6 +1401,89 @@ fn shared_deletion_can_be_confirmed_despite_an_unpublished_local_chat() {
 }
 
 #[test]
+fn first_submissions_from_a_shared_draft_retain_both_messages() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let peer = ChatTrees::default();
+    let unrelated = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "draft",
+                "",
+                "First".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for (store, id) in [(&local, "local"), (&remote, "remote")] {
+        let entry = crate::conversation_history::HistoryEntry::new(
+            id,
+            None,
+            "message",
+            json!({
+                "message":{"role":"user","timestamp":1,"content":id},
+                "input":{"id":id,"kind":"followUp","state":"waiting","timestamp":1,"attachments":[]}
+            }),
+        );
+        let meta = store.read_conversation_metadata("draft").unwrap().unwrap();
+        store
+            .append_conversation_batch("draft", meta.revision, &[entry], Some(id), true)
+            .unwrap();
+    }
+    let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    assert!(step(&capture(&local), &unrelated, &incoming).is_none());
+    let change = step(&capture(&local), &base, &incoming).expect("retain both first messages");
+    let copy = change.copy_details().unwrap().0.to_owned();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    for (id, text) in [("draft", "local"), (copy.as_str(), "remote")] {
+        let record = local.read_conversation(id).unwrap().unwrap();
+        assert_eq!(record.messages[0]["content"], text);
+        assert!(record.draft.is_empty());
+    }
+}
+
+#[test]
+fn a_newly_saved_draft_syncs_with_or_without_a_new_history_entry() {
+    for extend in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let local = a.storage();
+        let remote = b.storage();
+        for store in [&local, &remote] {
+            development_chat(store);
+        }
+        let base = capture(&remote);
+        if extend {
+            append_messages(&remote, ["other".into()]);
+        }
+        let mut meta = remote
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        meta.legacy_draft = Some(json!({"text":"Shortened","attachments":[],"references":[]}));
+        remote
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap();
+        let incoming = capture(&remote);
+        step(&capture(&local), &base, &incoming)
+            .expect("receive a new draft")
+            .install(&local, &ChatTrees::default())
+            .unwrap();
+        assert_eq!(
+            local.read_conversation(DEVELOPMENT).unwrap().unwrap().draft,
+            "Shortened"
+        );
+        assert_eq!(capture(&local).digest(), incoming.digest());
+    }
+}
+
+#[test]
 fn independent_edits_to_a_retained_draft_keep_both_inputs() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -1735,9 +1818,7 @@ fn an_ordinary_title_fork_can_enter_development_on_another_device() {
     enter_development_after_split(false);
 }
 
-#[test]
-fn an_older_alias_cannot_publish_development_metadata_under_a_hexadecimal_id() {
-    let a = Fixture::new();
+fn with_older_alias(a: &Fixture) -> Storage {
     let local = a.storage();
     local.create_conversation(DEVELOPMENT, "Shared").unwrap();
     let hex = "0123456789abcdef".repeat(4);
@@ -1748,6 +1829,37 @@ fn an_older_alias_cannot_publish_development_metadata_under_a_hexadecimal_id() {
         serde_json::to_vec(&json!({"previous":DEVELOPMENT,"wire":DEVELOPMENT})).unwrap(),
     )
     .unwrap();
+    local
+}
+
+#[test]
+fn a_draft_near_the_limit_accounts_for_longer_legacy_aliases() {
+    let a = Fixture::new();
+    let local = with_older_alias(&a);
+    let mut meta = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    meta.legacy_draft = Some(json!({"text":"","attachments":[],"references":[]}));
+    let size = 65536 - serde_json::to_vec(&meta).unwrap().len();
+    meta.legacy_draft.as_mut().unwrap()["text"] = json!("a".repeat(size));
+    assert_eq!(
+        local
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap_err(),
+        "native.ai.conversation.tooLargeToSave"
+    );
+    meta.legacy_draft.as_mut().unwrap()["text"] = json!("a".repeat(size - 28));
+    local
+        .update_conversation_metadata(&meta, meta.revision)
+        .unwrap();
+    ChatTrees::default().git_snapshot(&local, 1 << 20).unwrap();
+}
+
+#[test]
+fn an_older_alias_cannot_publish_development_metadata_under_a_hexadecimal_id() {
+    let a = Fixture::new();
+    let local = with_older_alias(&a);
     let mut chat = local
         .read_conversation_metadata(DEVELOPMENT)
         .unwrap()

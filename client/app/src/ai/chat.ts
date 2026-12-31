@@ -127,6 +127,7 @@ interface Session {
   draftTimer?: ReturnType<typeof setTimeout>;
   stopWatching?: () => void;
   draftWrites: Promise<void>;
+  revealRecovery?: () => void;
   attachmentWrites: Promise<void>;
   completion?: Promise<void>;
   inputCompletion?: Promise<void>;
@@ -565,6 +566,7 @@ export function workspaceConversations(scope: string) {
     async recoverMissingDraft(
       id: string,
       current: () => boolean,
+      reveal?: (id: string) => void,
     ): Promise<string | undefined> {
       const session = owner.sessions.get(id);
       if (!session || session.state.ephemeral || session.deletion) return;
@@ -596,7 +598,7 @@ export function workspaceConversations(scope: string) {
         recovered.draftAttachments = [...draftAttachments];
         recovered.draftReferences = [...draftReferences];
         recovered.draftSelection = draftSelection;
-        replacementChat.persistRecoveredDraft();
+        replacementChat.persistRecoveredDraft(reveal);
       }
       session.disposed = true;
       clearTimeout(session.draftTimer);
@@ -1426,6 +1428,7 @@ export function workspaceChat(
         current.record = stored;
         current.state.title = stored.title;
         current.state.ephemeral = false;
+        current.revealRecovery = undefined;
         updateSummary(owner, stored, true);
       }
       if (current.draftModel != null) {
@@ -1817,7 +1820,7 @@ export function workspaceChat(
     async resumeResponse(runId: string): Promise<void> {
       await action({ version: 1, type: "resumeResponse", runId });
     },
-    persistRecoveredDraft(): void {
+    persistRecoveredDraft(reveal?: (id: string) => void): void {
       // Keep navigation and close from discarding the only remaining input.
       // An unsent draft must not supply a conversation title.
       current.state.unsaved = true;
@@ -1828,7 +1831,10 @@ export function workspaceChat(
           if (!sameInput(input(), current.draftBase)) scheduleDraftSave();
         },
         () => {
-          /* startConversation retains the input for retry. */
+          if (live() && current.state.ephemeral && reveal) {
+            current.revealRecovery = () => reveal(conversation);
+            current.revealRecovery();
+          }
         },
       );
     },
@@ -2244,6 +2250,7 @@ export async function saveChatDrafts(scope?: string): Promise<void> {
           throw new Error("ai.saveTheConversationBeforeClosing");
         await session.attachmentWrites;
         await session.selectionCompletion;
+        if (session.state.unsaved) session.revealRecovery?.();
         await workspaceChat(id, conversation).saveDraft();
         if (session.client.snapshot?.draftTooLarge)
           throw new Error("native.ai.conversation.tooLargeToSave");

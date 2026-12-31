@@ -458,6 +458,11 @@ fn open_chat(repo: &Repository, oid: Oid) -> io::Result<(String, Option<bool>, H
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn empty_history(repo: &Repository, chat: Oid) -> io::Result<bool> {
+    Ok(open_chat(repo, chat)?.2.length == 0)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn retains_copy(repo: &Repository, original: Oid, installed: Oid) -> io::Result<bool> {
     if original == installed {
         return Ok(true);

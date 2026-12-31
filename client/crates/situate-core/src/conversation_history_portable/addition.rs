@@ -169,7 +169,7 @@ fn metadata_update(mut before: ConversationMetadata, after: &ConversationMetadat
     before.revision = after.revision;
     before.title.clone_from(&after.title);
     before.title_input.clone_from(&after.title_input);
-    if before.legacy_draft.is_some() && after.legacy_draft.is_some() {
+    if after.legacy_draft.is_some() {
         before.legacy_draft.clone_from(&after.legacy_draft);
     }
     if !compatible_mode(&before, after, true) {
@@ -213,7 +213,7 @@ fn extends_selected_tip(
     one_sided: bool,
 ) -> io::Result<bool> {
     let draft_changed = before.legacy_draft != after.legacy_draft;
-    if draft_changed && (!one_sided || before.legacy_draft.is_none()) {
+    if draft_changed && !one_sided {
         return Ok(false);
     }
     let mut submitted = false;

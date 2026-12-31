@@ -24,6 +24,7 @@ pub(crate) fn stage_fork(
     remote: &Storage,
     limit: u64,
     title_copy: Option<String>,
+    shared_empty_history: bool,
 ) -> io::Result<Option<Fork>> {
     let (Some(left), Some(right)) = (portable_root(local)?, portable_root(remote)?) else {
         return Ok(None);
@@ -76,7 +77,13 @@ pub(crate) fn stage_fork(
             } {
             copy.clone()
         } else {
-            let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
+            let Some(child) = divergent_child(
+                old.lines()?,
+                next.lines()?,
+                &metadata,
+                &incoming,
+                shared_empty_history,
+            )?
             else {
                 return Ok(None);
             };
@@ -151,6 +158,7 @@ fn divergent_child(
     mut right: stream::Lines<impl Read>,
     old: &ConversationMetadata,
     incoming: &ConversationMetadata,
+    shared_empty_history: bool,
 ) -> io::Result<Option<String>> {
     let parse_entry =
         |line: &[u8]| serde_json::from_slice::<HistoryEntry>(line).map_err(|_| invalid());
@@ -175,7 +183,9 @@ fn divergent_child(
                     Some("renameTitle" | "setDevelopmentMode")
                 )
         };
-        if !metadata_action(&first_left) || !metadata_action(&first_right) {
+        if !shared_empty_history
+            && (!metadata_action(&first_left) || !metadata_action(&first_right))
+        {
             return Ok(None);
         }
         None

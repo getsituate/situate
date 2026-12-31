@@ -58,6 +58,36 @@ function createWorkspaceUi(workspaceId: string) {
     new Map<string, ViewAvailability & { title?: string }>(),
   );
   let current = true;
+  function revealRecovery(id: string) {
+    const layout = session.state.document?.layout;
+    if (!current || !layout || !inventory.isLocalDraft(id)) return;
+    if (
+      layout.tabs.some((tab) =>
+        tab.panes.some((pane) => {
+          const target = currentEntry(pane.navigation).target;
+          return (
+            target.kind === "new-conversation" && target.conversationId === id
+          );
+        }),
+      )
+    )
+      return;
+    const target = { kind: "new-conversation", conversationId: id } as const;
+    const tab = layout.tabs.find((tab) => tab.id === layout.activeTabId);
+    const pane = tab?.panes.find((pane) => pane.id === tab.activePaneId);
+    if (
+      pane &&
+      currentEntry(pane.navigation).target.kind !== "empty" &&
+      session.dispatch({ type: "new-tab", target })
+    )
+      return;
+    if (
+      pane &&
+      currentEntry(pane.navigation).target.kind === "new-conversation"
+    )
+      return;
+    session.dispatch({ type: "open", target });
+  }
   async function loadTitle(conversation: string): Promise<void> {
     const previous = retainedTitles.get(conversation);
     const pending =
@@ -75,7 +105,11 @@ function createWorkspaceUi(workspaceId: string) {
       if (title !== null && typeof title !== "string")
         throw new Error("native.ai.conversation.versionInvalid");
       if (title === null) {
-        const draft = await inventory.recoverMissingDraft(conversation, live);
+        const draft = await inventory.recoverMissingDraft(
+          conversation,
+          live,
+          revealRecovery,
+        );
         if (!live()) return;
         if (draft) {
           session.mapTargets((target) =>
