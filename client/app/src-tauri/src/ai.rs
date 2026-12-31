@@ -1578,6 +1578,9 @@ fn with_connection_mutation<T>(
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .remove(&RunKey::credential_mutation(scope));
+    if result.is_ok() {
+        let _ = app.emit_to(window, "ai-models-changed", scope);
+    }
     result
 }
 

@@ -583,17 +583,36 @@ fn settings_for_catalog(
     }
     Ok(current)
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ChatEdit {
+    Preserve,
+    ThinkingFor(String),
+}
+
 pub(super) fn save_current_settings(
     storage: &Storage,
     connection: &Connection,
     mut next: WorkspaceAiSettings,
-    preserve_chat: bool,
+    chat_edit: Option<ChatEdit>,
 ) -> Result<WorkspaceAiSettings, String> {
     let catalog = discovery::catalog(connection);
     let previous = settings_for_catalog(storage, &connection.config, &catalog)?;
-    // An unrelated edit may arrive after Recommended resolved to a different model.
-    if preserve_chat {
-        next.chat.clone_from(&previous.chat);
+    match chat_edit {
+        Some(ChatEdit::Preserve) => next.chat.clone_from(&previous.chat),
+        Some(ChatEdit::ThinkingFor(expected)) => {
+            let current = previous.chat.as_ref().ok_or(MODEL_ERROR)?;
+            let requested = next.chat.as_ref().ok_or(MODEL_ERROR)?;
+            let actual = if current.model == "recommended" {
+                recommendation(&connection.config, &catalog, "chat")?.model
+            } else {
+                current.model.clone()
+            };
+            if actual != expected || requested.model != current.model {
+                return Err("native.ai.model.selectionChanged".into());
+            }
+        }
+        None => {}
     }
     for (choice, changed) in [
         (&next.chat, next.chat != previous.chat),
@@ -635,12 +654,12 @@ pub async fn ai_settings_save(
     scope: String,
     settings: WorkspaceAiSettings,
     connection_id: Option<String>,
-    preserve_chat: Option<bool>,
+    chat_edit: Option<ChatEdit>,
 ) -> Result<WorkspaceAiSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         mutate_preferences(&app, window.label(), &scope, |storage| {
             let connection = load_connection_id(storage, &app, connection_id.as_deref())?;
-            save_current_settings(storage, &connection, settings, preserve_chat.unwrap_or(false))
+            save_current_settings(storage, &connection, settings, chat_edit)
         })
     })
     .await

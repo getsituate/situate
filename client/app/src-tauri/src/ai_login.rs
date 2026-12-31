@@ -425,6 +425,7 @@ async fn run(
     )
     .map_err(|_| KEY_ERROR)??;
     oauth::checkpoint(diagnostic, "connection_ready");
+    let _ = app.emit_to(window, "ai-models-changed", scope);
     if let Some(response) = browser_response {
         response
             .complete(

@@ -2087,6 +2087,7 @@ export async function workspaceFixture(
               if (args.event === "chat-file-drop")
                 fileDropListener = Number(args.handler);
               if (
+                args.event === "ai-models-changed" ||
                 args.event === "ai-conversations-changed" ||
                 args.event === "ai-conversation-activity-changed"
               )
@@ -2891,6 +2892,7 @@ export async function workspaceFixture(
               )
                 throw "native.ai.connection.labelInvalid";
               config.label = label;
+              conversationEvent("ai-models-changed", scope);
               return status(scope, undefined, config);
             }
             if (command === "ai_refresh_models") {
@@ -2907,6 +2909,7 @@ export async function workspaceFixture(
                   "Model refresh is not configured in this fixture.",
                 );
               catalogs.set(`${scope}:${id}`, result);
+              conversationEvent("ai-models-changed", scope);
               return status(scope, undefined, records.get(scope)!.get(id));
             }
             if (command === "ai_connections") {
@@ -2926,11 +2929,13 @@ export async function workspaceFixture(
               const config = records.get(scope)?.get(String(args.connectionId));
               if (!config) throw "native.ai.access.required";
               selectRecord(scope, config);
+              conversationEvent("ai-models-changed", scope);
               return status(scope);
             }
             if (command === "ai_forget_connection") {
               const scope = String(args.scope);
               forgotten.add(`${scope}:${args.connectionId}`);
+              conversationEvent("ai-models-changed", scope);
               return status(
                 scope,
                 undefined,
@@ -2942,7 +2947,9 @@ export async function workspaceFixture(
                 throw new Error("Synthetic save failure");
               const scope = String(args.scope),
                 config = args.config as Config;
-              return status(scope, undefined, saveRecord(scope, config));
+              const saved = saveRecord(scope, config);
+              conversationEvent("ai-models-changed", scope);
+              return status(scope, undefined, saved);
             }
             if (command === "ai_select_model") {
               if (options.aiDeferSelection)
@@ -2998,11 +3005,9 @@ export async function workspaceFixture(
                 connectionId: login.connectionId,
                 label: login.label,
               };
-              return status(
-                login.scope,
-                undefined,
-                saveRecord(login.scope, config),
-              );
+              const saved = saveRecord(login.scope, config);
+              conversationEvent("ai-models-changed", login.scope);
+              return status(login.scope, undefined, saved);
             }
             if (command === "ai_openai_cancel") {
               const login = logins.get(String(args.id));
@@ -3024,6 +3029,7 @@ export async function workspaceFixture(
                 selectedModels.delete(scope);
                 aiSettings.delete(scope);
               }
+              conversationEvent("ai-models-changed", scope);
               return;
             }
             if (command === "ai_conversation_prefetch") return true;

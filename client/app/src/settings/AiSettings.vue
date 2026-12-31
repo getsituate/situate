@@ -1,6 +1,3 @@
-<script lang="ts">
-const connectionViews = new Set<(scope: string) => void>();
-</script>
 <script setup lang="ts">
 import {
   computed,
@@ -26,6 +23,7 @@ import { useModelCatalog } from "../ai/useModelCatalog";
 import { useCatalogRefresh } from "../ai/useCatalogRefresh";
 import {
   workspaceAiSettings,
+  type ChatEdit,
   type ThinkingLevel,
   type WorkspaceAiSettings,
 } from "../ai/settings";
@@ -111,14 +109,9 @@ const refreshBusy = computed(
 const refreshBlocked = computed(
   () => !status.value?.config || refreshBusy.value || connectionsLoading.value,
 );
-function notifyOtherViews(scope: string): void {
-  for (const view of connectionViews) {
-    if (view !== invalidate) view(scope);
-  }
-}
 async function connectionsChanged(): Promise<void> {
+  if (stopCatalogListener) return;
   const scope = props.workspaceScope;
-  if (scope) notifyOtherViews(scope);
   await refresh();
   if (alive && scope && scope === props.workspaceScope) {
     await refreshWorkspaceChats(scope);
@@ -141,12 +134,11 @@ watch(refreshBusy, (busy) => {
 });
 function invalidate(scope: string): void {
   if (scope && scope !== props.workspaceScope) return;
-  if (!listenerReady.value) return;
+  if (!alive || !listenerReady.value) return;
   if (refreshBusy.value) refreshPending = true;
   else void refresh();
 }
 onMounted(async () => {
-  connectionViews.add(invalidate);
   const stop = await listenInWindow<string>(
     "ai-models-changed",
     ({ payload }) => invalidate(payload),
@@ -157,7 +149,6 @@ onMounted(async () => {
   } else stop?.();
 });
 onBeforeUnmount(() => {
-  connectionViews.delete(invalidate);
   stopCatalogListener?.();
   alive = false;
   revision++;
@@ -169,20 +160,15 @@ async function refresh(
   if (!scope || (mode === "discover" && refreshBlocked.value)) return;
   const request = ++revision;
   const previous = service.value;
-  let discovered: Status | undefined;
   refreshingModels.value = mode === "discover";
   if (mode === "discover") {
     refreshError.value = "";
     try {
-      discovered = await refreshModels(
-        scope,
-        status.value?.config?.connectionId,
-      );
+      await refreshModels(scope, status.value?.config?.connectionId);
     } catch (reason) {
       if (request === revision) refreshError.value = reason;
     }
     if (request !== revision) return;
-    if (discovered) notifyOtherViews(scope);
   }
   const reloadPreferences = mode !== "saved" || refreshPending;
   refreshPending = false;
@@ -218,13 +204,6 @@ async function refresh(
   }
   if (reloadPreferences || previous !== service.value)
     await service.value?.refresh();
-  if (discovered && request === revision) {
-    try {
-      await refreshWorkspaceChats(scope);
-    } catch (reason) {
-      if (request === revision) refreshError.value = reason;
-    }
-  }
   if (request === revision) refreshingModels.value = false;
 }
 watch([() => props.workspaceScope, listenerReady], () => {
@@ -341,21 +320,26 @@ const manualModel = computed(
 );
 const customChat = ref("");
 const customComment = ref("");
-async function save(value: WorkspaceAiSettings): Promise<void> {
+async function save(
+  value: WorkspaceAiSettings,
+  chatEdit?: ChatEdit,
+): Promise<void> {
   const active = service.value;
   if (disabled.value || !active) return;
   savingService.value = active;
-  const saved = await active.save(value);
+  const saved = await active.save(value, chatEdit);
   if (savingService.value === active) savingService.value = undefined;
-  if (saved && alive && active === service.value) {
-    const scope = props.workspaceScope;
-    if (scope) {
-      await refresh("saved");
-      if (alive && active === service.value) await refreshWorkspaceChats(scope);
-    }
-    if (alive && active === service.value)
-      emit("saved", active.state.settings!);
+  if (!alive || active !== service.value) return;
+  if (!saved) {
+    refreshError.value = "ai.reviewTheCurrentChoiceOrRetrySaving";
+    return;
   }
+  const scope = props.workspaceScope;
+  if (scope) {
+    await refresh("saved");
+    if (alive && active === service.value) await refreshWorkspaceChats(scope);
+  }
+  if (alive && active === service.value) emit("saved", active.state.settings!);
 }
 async function select(kind: "chat" | "comment", value: string): Promise<void> {
   if (!settings.value || !status.value?.config || !value) return;
@@ -383,7 +367,10 @@ async function select(kind: "chat" | "comment", value: string): Promise<void> {
                 )
               : ("recommended" as const),
         };
-  await save({ ...settings.value, [kind]: choice });
+  await save(
+    { ...settings.value, [kind]: choice },
+    kind === "comment" ? "preserve" : undefined,
+  );
 }
 function selectEvent(kind: "chat" | "comment", event: Event): void {
   const control = event.target as HTMLSelectElement;
@@ -399,7 +386,7 @@ function toggle(
   const control = event.target as HTMLInputElement;
   const checked = control.checked;
   control.checked = settings.value[key];
-  void save({ ...settings.value, [key]: checked });
+  void save({ ...settings.value, [key]: checked }, "preserve");
 }
 function thinking(event: Event): void {
   const control = event.target as HTMLSelectElement;
@@ -407,12 +394,16 @@ function thinking(event: Event): void {
   control.value = thinkingPreference.value;
   if (
     settings.value?.chat &&
+    chatModel.value &&
     (value === "recommended" || levels.value.includes(value))
   )
-    void save({
-      ...settings.value,
-      chat: { ...settings.value.chat, thinking: value },
-    });
+    void save(
+      {
+        ...settings.value,
+        chat: { ...settings.value.chat, thinking: value },
+      },
+      { thinkingFor: chatModel.value },
+    );
 }
 </script>
 <template>

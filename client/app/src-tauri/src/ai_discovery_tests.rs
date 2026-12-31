@@ -2064,7 +2064,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(initial.clone()).unwrap(),
-        false,
+        None,
     )
     .unwrap();
     connection.catalog = Some(Catalog {
@@ -2093,7 +2093,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
-        false,
+        None,
     )
     .unwrap();
     toggled["generatedComments"] = json!(false);
@@ -2101,7 +2101,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
-        false,
+        None,
     )
     .unwrap();
     assert_eq!(serde_json::to_value(saved).unwrap(), toggled);
@@ -2117,7 +2117,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
                 &storage,
                 &connection,
                 serde_json::from_value(changed).unwrap(),
-                false
+                None
             )
             .err()
             .as_deref(),
@@ -2135,7 +2135,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
             &storage,
             &connection,
             serde_json::from_value(toggled).unwrap(),
-            false
+            None
         )
         .is_ok()
     );
