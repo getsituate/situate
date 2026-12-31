@@ -20,6 +20,8 @@
   const app = find("window");
   const controls = find("controls");
   const pause = find("pause");
+  const skip = find("skip");
+  const replay = find("replay");
   const actor = find("actor");
   const bend = find("bend");
   const thinker = find("thinker");
@@ -152,16 +154,25 @@
 
   function finish() {
     cancelAnimationFrame(frame);
+    frame = previous = 0;
     elapsed = duration;
+    delete reel.dataset.scene;
+    bend.classList.remove("thinking");
+    rig.set({ present: 0.24 });
+    replay.hidden = false;
+    if (controls.contains(document.activeElement))
+      replay.focus({ preventScroll: true });
+    pause.hidden = skip.hidden = true;
+  }
+
+  function stop() {
+    finish();
     intersection?.disconnect();
     window.removeEventListener("resize", fit);
     resize.disconnect();
     overlays.disconnect();
     document.removeEventListener("visibilitychange", sync);
-    motion.removeEventListener("change", finish);
-    delete reel.dataset.scene;
-    bend.classList.remove("thinking");
-    rig.set({ present: 0.24 });
+    motion.removeEventListener("change", stop);
     if (controls.contains(document.activeElement))
       scene.focus({ preventScroll: true });
     controls.hidden = true;
@@ -181,9 +192,8 @@
   const resize = new ResizeObserver(fit);
   let intersection;
   function fit() {
-    if (elapsed >= duration) return;
     const top = header.offsetHeight;
-    if (app.offsetHeight * 0.8 > innerHeight - top) return finish();
+    if (app.offsetHeight * 0.8 > innerHeight - top) return stop();
     const bottom =
       panel && !panel.hidden
         ? innerHeight - panel.getBoundingClientRect().top
@@ -213,18 +223,27 @@
       previous = frame = 0;
     }
   }
-  pause.addEventListener("click", () => {
-    paused = !paused;
+  function setPaused(value) {
+    paused = value;
     pause.classList.toggle("is-paused", paused);
     pause.title = paused ? pause.dataset.resume : pause.dataset.pause;
     pause.setAttribute("aria-label", pause.title);
     sync();
+  }
+  pause.addEventListener("click", () => setPaused(!paused));
+  skip.addEventListener("click", finish);
+  replay.addEventListener("click", () => {
+    elapsed = 0;
+    draw(0);
+    setPaused(false);
+    pause.hidden = skip.hidden = false;
+    pause.focus({ preventScroll: true });
+    replay.hidden = true;
   });
-  find("skip").addEventListener("click", finish);
   draw(0);
   controls.hidden = false;
   document.addEventListener("visibilitychange", sync);
-  motion.addEventListener("change", finish);
+  motion.addEventListener("change", stop);
   for (const element of document.querySelectorAll("dialog,.mobile-menu"))
     overlays.observe(element, {
       attributes: true,
