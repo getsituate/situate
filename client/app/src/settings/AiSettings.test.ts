@@ -468,6 +468,54 @@ test.each(["failed", "empty"])(
     ).toHaveLength(0);
   },
 );
+test("a late status read after saving cannot override a newer renewal failure", async () => {
+  const scope = "post-save-renewal";
+  const initial: Status = {
+    config: {
+      provider: "openai",
+      endpoint: null,
+      connectionId: "work",
+      auth: "oauth",
+    },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  vi.mocked(getStatus).mockResolvedValue(initial);
+  vi.mocked(listConnections).mockResolvedValue([initial]);
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  let finish!: () => void;
+  vi.mocked(getStatus).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve(initial);
+    }),
+  );
+  await wrapper.get("[id^='settings-inline-']").setValue(true);
+  await flushPromises();
+  const blocked = {
+    ...initial,
+    available: false,
+    reason: "native.ai.access.rejected",
+  };
+  vi.mocked(getStatus).mockResolvedValue(blocked);
+  vi.mocked(listConnections).mockResolvedValue([blocked]);
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  changed({ payload: scope });
+  await flushPromises();
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦native.ai.access.rejected⟧",
+  );
+  finish();
+  await flushPromises();
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+});
+
 test("a renewal notification during save preserves the confirmed edit and updates access", async () => {
   const scope = "saving-renewal";
   let finish!: () => void;
@@ -771,6 +819,44 @@ test.each(["native.ai.storage.busy", "native.ai.catalog.connectionChanged"])(
     expect(refreshChat).not.toHaveBeenCalled();
   },
 );
+test("a renewal completed during listener registration is reflected in both settings views", async () => {
+  let subscribed!: () => void;
+  listen.mockReturnValueOnce(
+    new Promise((resolve) => {
+      subscribed = () => resolve(vi.fn());
+    }),
+  );
+  const pending: Status = {
+    config: {
+      provider: "openai",
+      endpoint: null,
+      connectionId: "work",
+      auth: "oauth",
+    },
+    available: false,
+    reason: "native.ai.request.refreshing",
+    selectedModel: null,
+    modelError: null,
+  };
+  vi.mocked(getStatus).mockResolvedValue(pending);
+  vi.mocked(listConnections).mockResolvedValue([pending]);
+  const wrapper = mount(AiSettings, {
+    props: { workspaceScope: "during-subscribe" },
+  });
+  await flushPromises();
+  const renewed = { ...pending, available: true, reason: null };
+  vi.mocked(getStatus).mockResolvedValue(renewed);
+  vi.mocked(listConnections).mockResolvedValue([renewed]);
+  subscribed();
+  await flushPromises();
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦ai.connections.ready⟧",
+  );
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeUndefined();
+});
+
 test("settings reconcile a renewal notification received while preferences load", async () => {
   const scope = "loading-renewal";
   const initial: Status = {

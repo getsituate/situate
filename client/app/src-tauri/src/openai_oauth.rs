@@ -495,9 +495,9 @@ async fn request_json_diagnosed(
     stage: &'static str,
 ) -> Result<Value, String> {
     checkpoint(trace, stage);
-    let unreadable = |reason| {
+    let unreadable = |reason, may_have_rotated| {
         let error = diagnostic_error(trace, stage, reason);
-        if stage == "token_refresh" {
+        if stage == "token_refresh" && may_have_rotated {
             crate::ai::REFRESH_UNCONFIRMED.into()
         } else {
             error
@@ -525,11 +525,7 @@ async fn request_json_diagnosed(
                 } else {
                     "transport"
                 };
-                if error.is_connect() || error.is_builder() {
-                    diagnostic_error(trace, stage, reason)
-                } else {
-                    unreadable(reason)
-                }
+                unreadable(reason, !error.is_connect() && !error.is_builder())
             })?;
         let status = response.status();
         if let Some(trace) = trace {
@@ -555,14 +551,17 @@ async fn request_json_diagnosed(
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| {
-                unreadable(if error.is_timeout() {
-                    "timeout"
-                } else {
-                    "transport"
-                })
+                unreadable(
+                    if error.is_timeout() {
+                        "timeout"
+                    } else {
+                        "transport"
+                    },
+                    status.is_success(),
+                )
             })?;
             if bytes.len() + chunk.len() > 65_536 {
-                return Err(unreadable("response_too_large"));
+                return Err(unreadable("response_too_large", status.is_success()));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -588,7 +587,7 @@ async fn request_json_diagnosed(
             }
             .into());
         }
-        value.map_err(|_| unreadable("response_invalid"))
+        value.map_err(|_| unreadable("response_invalid", true))
     };
     tokio::select! { biased; _ = cancel.cancelled() => Err(CANCELLED.into()), result = operation => result }
 }
@@ -862,6 +861,29 @@ mod tests {
         assert!(body.contains("client_id=issued-client"));
         assert!(!body.contains("client_secret"));
     }
+    #[tokio::test]
+    async fn unreadable_error_bodies_do_not_imply_a_successful_rotation() {
+        let old = credential(&tokens(), "client".into(), "subject".into(), now()).unwrap();
+        for (status, size, body, expected) in [
+            (401, 50, "{".to_owned(), ERROR),
+            (400, 65537, "x".repeat(65537), ERROR),
+            (
+                200,
+                65537,
+                "x".repeat(65537),
+                crate::ai::REFRESH_UNCONFIRMED,
+            ),
+        ] {
+            let (url, task) = raw_server(format!(
+                "HTTP/1.1 {status} Result\r\nContent-Length: {size}\r\n\r\n{body}"
+            ))
+            .await;
+            let result = refresh_at(&url, &old, &CancellationToken::new(), None).await;
+            task.await.unwrap();
+            assert_eq!(result.err().as_deref(), Some(expected));
+        }
+    }
+
     #[tokio::test]
     async fn losing_the_response_after_dispatch_leaves_the_rotation_unconfirmed() {
         let old = credential(&tokens(), "client".into(), "subject".into(), now()).unwrap();

@@ -47,7 +47,7 @@ fn record_status(
         Ok(connection) => {
             status = discovery::status(storage, &connection, false);
             app.state::<Ai>()
-                .apply_access_issue(scope, &record.id, &mut status)?;
+                .apply_access_issue(scope, &connection, &mut status)?;
         }
         Err(reason) => {
             status.available = false;

@@ -506,7 +506,7 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     let effective = effective_record(&storage, Some("one")).unwrap().unwrap();
     assert!(state.is_rejected("scope", Some(&effective.id)).unwrap());
     let mut status = discovery::status(&storage, &a, false);
-    state.apply_access_issue("scope", a_id, &mut status).unwrap();
+    state.apply_access_issue("scope", &a, &mut status).unwrap();
     assert!(!status.available);
     assert_eq!(status.reason.as_deref(), Some(REJECTED));
     state.clear_rejected("scope", Some(b_id)).unwrap();

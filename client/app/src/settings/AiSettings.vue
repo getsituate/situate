@@ -135,6 +135,7 @@ async function connectionsChanged(): Promise<void> {
 const statusError = ref(false);
 let revision = 0;
 let alive = true;
+const listenerReady = ref(false);
 let stopCatalogListener: (() => void) | undefined;
 let refreshPending = false;
 watch(refreshBlocked, (blocked) => {
@@ -150,8 +151,10 @@ onMounted(async () => {
       else void refresh();
     },
   ).catch(() => undefined);
-  if (alive) stopCatalogListener = stop;
-  else stop?.();
+  if (alive) {
+    stopCatalogListener = stop;
+    listenerReady.value = true;
+  } else stop?.();
 });
 onBeforeUnmount(() => {
   stopCatalogListener?.();
@@ -175,7 +178,9 @@ async function refresh(): Promise<void> {
     if (request === revision) statusError.value = true;
   }
 }
-watch(() => props.workspaceScope, refresh, { immediate: true });
+watch([() => props.workspaceScope, listenerReady], () => {
+  if (listenerReady.value) void refresh();
+});
 const { catalog, loading, failed, reload } = useModelCatalog(
   () => !!status.value?.config,
 );
@@ -285,11 +290,14 @@ async function save(value: WorkspaceAiSettings): Promise<void> {
     refreshPending = false;
     const scope = props.workspaceScope;
     if (scope) {
+      const request = ++revision;
       try {
         const loaded = await getStatus(scope);
-        if (alive && active === service.value) status.value = loaded;
+        if (alive && request === revision && active === service.value)
+          status.value = loaded;
       } catch {
-        if (alive && active === service.value) statusError.value = true;
+        if (alive && request === revision && active === service.value)
+          statusError.value = true;
       }
       if (alive && active === service.value) await refreshWorkspaceChats(scope);
     }
@@ -358,7 +366,7 @@ function thinking(event: Event): void {
 <template>
   <div :key="workspaceScope" class="ai-settings">
     <AiConnections
-      v-if="workspaceScope"
+      v-if="workspaceScope && listenerReady"
       :key="workspaceScope"
       :scope="workspaceScope"
       :status-revision="connectionStatusRevision"

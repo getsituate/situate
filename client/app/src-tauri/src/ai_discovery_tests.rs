@@ -631,9 +631,10 @@ async fn settings_distinguish_ongoing_renewal_from_an_interrupted_rotation() {
     let id = connection.config.connection_id.clone().unwrap();
     workspace.save(&connection, false);
     let read = |state: &Ai| {
-        let mut current = status(&storage, &workspace.load(&id), false);
+        let saved = workspace.load(&id);
+        let mut current = status(&storage, &saved, false);
         state
-            .apply_access_issue("garden", &id, &mut current)
+            .apply_access_issue("garden", &saved, &mut current)
             .unwrap();
         current
     };
@@ -669,6 +670,43 @@ async fn settings_distinguish_ongoing_renewal_from_an_interrupted_rotation() {
 }
 
 #[tokio::test]
+async fn recovered_renewal_clears_the_warning_and_accepts_new_authentication_results() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let result = state
+        .renew_access("garden", &id, async {
+            let mut replacement = connection.oauth.clone().unwrap();
+            replacement.expires = u64::MAX;
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Ok(replacement),
+            )?;
+            Err(KEY_ERROR.into())
+        })
+        .await;
+    assert_eq!(result.err().as_deref(), Some(KEY_ERROR));
+    let recovered = workspace.load(&id);
+    let mut current = status(&storage, &recovered, false);
+    state
+        .apply_access_issue("garden", &recovered, &mut current)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    let generation = state.access_state("garden", Some(&id)).unwrap().generation;
+    assert!(state.reject_request("garden", &id, generation).unwrap());
+}
+
+#[tokio::test]
 async fn failed_preparation_never_reports_a_successful_renewal() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -692,7 +730,7 @@ async fn failed_preparation_never_reports_a_successful_renewal() {
     saved.check_renewal().unwrap();
     let mut current = status(&storage, &saved, false);
     state
-        .apply_access_issue("garden", &id, &mut current)
+        .apply_access_issue("garden", &saved, &mut current)
         .unwrap();
     assert!(current.available);
     assert_eq!(current.reason.as_deref(), Some(REFRESH_FAILED));

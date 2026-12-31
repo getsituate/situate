@@ -892,14 +892,30 @@ impl Ai {
     fn reject_request(&self, scope: &str, id: &str, generation: u64) -> Result<bool, String> {
         let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
         let state = states.entry((scope.into(), id.into())).or_default();
-        if state.generation != generation || state.issue.is_some() {
+        if state.generation != generation
+            || matches!(
+                state.issue,
+                Some(AccessIssue::RequestRejected | AccessIssue::RefreshRejected)
+            )
+        {
             return Ok(false);
         }
         state.issue = Some(AccessIssue::RequestRejected);
         Ok(true)
     }
-    fn apply_access_issue(&self, scope: &str, id: &str, status: &mut Status) -> Result<(), String> {
-        let access = self.access_state(scope, Some(id))?;
+    fn apply_access_issue(
+        &self,
+        scope: &str,
+        connection: &Connection,
+        status: &mut Status,
+    ) -> Result<(), String> {
+        let Some(id) = connection.config.connection_id.as_ref() else {
+            return Ok(());
+        };
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let Some(access) = states.get_mut(&(scope.into(), id.clone())) else {
+            return Ok(());
+        };
         if status.reason.as_deref() == Some(REFRESH_UNCONFIRMED)
             && access.renewal.upgrade().is_some()
         {
@@ -913,7 +929,18 @@ impl Ai {
                 status.available = false;
                 status.reason = Some(REJECTED.into());
             }
-            Some(AccessIssue::RefreshFailed) => status.reason = Some(REFRESH_FAILED.into()),
+            Some(AccessIssue::RefreshFailed) => {
+                if connection
+                    .oauth
+                    .as_ref()
+                    .is_some_and(|grant| grant.expired())
+                {
+                    status.reason = Some(REFRESH_FAILED.into());
+                } else {
+                    // Journal recovery can publish a rotated grant after the original write failed.
+                    access.issue = None;
+                }
+            }
             None => (),
         }
         Ok(())
@@ -1596,9 +1623,7 @@ pub async fn ai_select_model(
             let state = app.state::<Ai>();
             let id = connection.config.connection_id.as_deref();
             state.model_changed(&scope, id)?;
-            if let Some(id) = id {
-                state.apply_access_issue(&scope, id, &mut status)?;
-            }
+            state.apply_access_issue(&scope, &connection, &mut status)?;
             Ok(status)
         })
     })
@@ -2650,7 +2675,7 @@ pub(crate) mod tests {
         let status = || {
             let mut status = discovery::status(&storage, &connection, false);
             state
-                .apply_access_issue("garden", "work", &mut status)
+                .apply_access_issue("garden", &connection, &mut status)
                 .unwrap();
             status
         };

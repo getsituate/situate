@@ -472,7 +472,7 @@ fn refresh_catalog(
                     &mut connection,
                     observed,
                 )?;
-                state.apply_access_issue(scope, &record.id, &mut status)?;
+                state.apply_access_issue(scope, &connection, &mut status)?;
                 Ok(Some((status, changed)))
             })
         },
