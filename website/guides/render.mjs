@@ -133,8 +133,29 @@ function renderSections(sections) {
     </nav>`;
 }
 
+function reviewSamples() {
+  return `<section class="sect1">
+    <h2 id="sample-notes">${text("review.title")}</h2>
+    <p>${text("review.intro")}</p>
+    <ul>
+      <li><a href="/examples/website.txt" download="Website.md">${text("review.website")}</a></li>
+      <li><a href="/examples/workshop.txt" download="Workshop.md">${text("review.workshop")}</a></li>
+    </ul>
+    <p>${text("review.chat")}</p>
+    <div class="guide-input"><pre>${text("review.request")}</pre></div>
+    <p>${text("review.check")}</p>
+  </section>`;
+}
+
 function renderArticle(article, manual) {
   const { id, title, summary, sections, html } = article;
+  const samples = id === "build-a-weekly-review";
+  const contents = samples
+    ? [
+        ...sections,
+        { id: "sample-notes", title: guideMessages["review.title"] },
+      ]
+    : sections;
   // The fragment comes from reviewed local AsciiDoc, not from requests.
   return `<main id="main" class="guide-shell" tabindex="-1">
     <div class="guide-layout">
@@ -144,8 +165,8 @@ function renderArticle(article, manual) {
           <h1 id="guide-title">${escapeHtml(title)}</h1>
           <p>${escapeHtml(summary)}</p>
         </header>
-        ${renderSections(sections)}
-        <div class="guide-prose">${html}</div>
+        ${renderSections(contents)}
+        <div class="guide-prose">${html}${samples ? reviewSamples() : ""}</div>
       </article>
     </div>
   </main>`;

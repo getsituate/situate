@@ -18,7 +18,10 @@ use axum::{
     routing::post,
 };
 use serde::Deserialize;
-use situate_backend::account::{AdminReservation, MailDelivery};
+use situate_backend::{
+    account::{AdminReservation, MailDelivery},
+    admin::{ReportAccess, TokenAction},
+};
 use tokio::sync::mpsc;
 use tower_http::timeout::TimeoutLayer;
 
@@ -74,9 +77,13 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(
         rights: &[Right::Reports, Right::Accounts],
     };
     let (admin, receiver) = Admin::new(staff, config.key);
-    let shared = account.overlap.then(|| account.clone());
-    tokio::spawn(dispatch(account, config.mail, admin.auth.clone(), receiver));
-    secure_with(admin, config.portal.router, local_token, shared)
+    tokio::spawn(dispatch(
+        account.clone(),
+        config.mail,
+        admin.auth.clone(),
+        receiver,
+    ));
+    secure(admin, config.portal.router, local_token, Some(account))
 }
 
 // Keep the receiver independent of request cancellation. Only budget reservation needs the writer.
@@ -125,26 +132,28 @@ async fn dispatch<M: Send + 'static>(
     }
 }
 
-#[cfg(test)]
-fn secure(admin: Admin, portal: Router, local_token: Option<Arc<str>>) -> Router {
-    secure_with::<()>(admin, portal, local_token, None)
-}
-
-fn secure_with<M: Send + 'static>(
+fn secure<M: Send + 'static>(
     admin: Admin,
     portal: Router,
     local_token: Option<Arc<str>>,
-    shared: Option<AccountState<M>>,
+    account: Option<AccountState<M>>,
 ) -> Router {
+    let shared = account.as_ref().filter(|state| state.overlap).cloned();
     Router::new()
         .route("/api/code", post(code::<M>))
         .route("/api/verify", post(verify::<M>))
-        .layer(Extension(shared))
-        .route("/api/session", post(session))
+        .route(
+            "/api/session",
+            post(session::<M>).with_state((admin.clone(), account)),
+        )
         .route("/api/logout", post(logout))
         .with_state(admin.clone())
         .merge(portal)
-        .layer(middleware::from_fn_with_state((admin, local_token), guard))
+        .layer(middleware::from_fn_with_state(
+            (admin, local_token),
+            guard::<M>,
+        ))
+        .layer(Extension(shared))
         .layer(middleware::map_response(portal::headers))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -152,7 +161,8 @@ fn secure_with<M: Send + 'static>(
         ))
 }
 
-async fn guard(
+async fn guard<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State((admin, local_token)): State<(Admin, Option<Arc<str>>)>,
     mut request: Request,
     next: Next,
@@ -196,10 +206,27 @@ async fn guard(
     let body = to_bytes(std::mem::take(request.body_mut()), MAX_BODY_BYTES)
         .await
         .map_err(|_| Failure::Invalid)?;
-    if let Some(required) = right {
+    if request.headers().contains_key(header::AUTHORIZATION) {
+        if right != Some(Right::Reports) || request.headers().contains_key(header::COOKIE) {
+            return Err(Failure::Unauthorized);
+        }
+        let source = *request
+            .extensions()
+            .get::<IpAddr>()
+            .ok_or(Failure::Forbidden)?;
+        let digest = auth::report_digest(super::bearer_token(request.headers()).ok());
+        if let Some(state) = shared {
+            charge(state, auth::REPORT_READS, source, digest).await?;
+        }
+        let access = admin.lock()?.report_access(source, digest)?;
+        request.extensions_mut().insert(access);
+    } else if let Some(required) = right {
         admin
             .lock()?
             .authorize(cookie(request.headers()), Some(required))?;
+        if required == Right::Reports {
+            request.extensions_mut().insert(ReportAccess::Browser);
+        }
     }
     if !body.trim_ascii_start().starts_with(b"{") {
         return Err(Failure::Invalid);
@@ -345,13 +372,42 @@ fn expires(seconds: u64) -> Json<serde_json::Value> {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-async fn session(
-    State(admin): State<Admin>,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SessionRequest {
+    Check(Empty),
+    Tokens(TokenAction),
+}
+
+async fn session<M: Send + 'static>(
+    State((admin, account)): State<(Admin, Option<AccountState<M>>)>,
     headers: HeaderMap,
-    body: Result<Json<Empty>, JsonRejection>,
+    body: Result<Json<SessionRequest>, JsonRejection>,
 ) -> Result<Response, Failure> {
-    input(body)?;
-    Ok(expires(admin.lock()?.authorize(cookie(&headers), None)?).into_response())
+    let SessionRequest::Tokens(action) = input(body)? else {
+        return Ok(expires(admin.lock()?.authorize(cookie(&headers), None)?).into_response());
+    };
+    let session = cookie(&headers).to_owned();
+    admin.lock()?.token_owner(&session)?;
+    let account = account.ok_or(Failure::Unavailable)?;
+    let result = blocking(account, move |account| {
+        let auth = admin
+            .auth
+            .lock()
+            .map_err(|_| super::HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
+        let owner = auth
+            .token_owner(&session)
+            .map_err(|_| super::HttpError(StatusCode::UNAUTHORIZED))?;
+        drop(auth);
+        super::request_log::operation(match action {
+            TokenAction::ListTokens {} => "list_report_tokens",
+            TokenAction::CreateToken {} => "create_report_token",
+            TokenAction::RevokeToken { .. } => "revoke_report_token",
+        });
+        Ok(Json(account.store.report_tokens(owner, action)?))
+    })
+    .await;
+    Ok(result.into_response())
 }
 
 async fn logout(

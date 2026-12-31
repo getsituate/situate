@@ -472,7 +472,7 @@ async function checkWindowsDownload(browser, origin) {
       );
       assert.match(
         await dialog.innerText(),
-        /fully supported.*all features are available.*future release/s,
+        /local workspaces on Windows, but not the sync pilot.*future release/s,
       );
       assert.equal(
         await dialog

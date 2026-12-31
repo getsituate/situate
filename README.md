@@ -43,7 +43,9 @@ Notes and tasks live in local workspace files. AI features require configured ac
 
 Plugins are trusted code, not sandboxed extensions. They can access files, run local programs and perform external actions without per-action confirmation. Review generated code and results, and only enable plugins you trust.
 
-Document management is not yet supported. The [product direction](docs/product-concept.md) also describes planned optional synchronization and managed AI services; these are not currently available offerings.
+The optional [sync pilot](client/README.md#sync-pilot) is available in macOS direct releases and the internal iOS beta, but not on Windows. Sync is off by default. Keep a separate backup: we may reset or delete online copies during the pilot.
+
+Document management is not yet supported. The managed AI services described in the [product direction](docs/product-concept.md) are not yet available.
 
 ## Build from source
 

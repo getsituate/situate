@@ -5,6 +5,7 @@
   "syntheticData": true,
   "attribution": {
     "artwork": "Original artwork by Situate contributors, CC BY 4.0; see LICENSING.md and design/brand/docs/provenance.md. Captures retain the licenses of their underlying material; trademark rights are separate.",
+    "mail": "The mail windows show the Thunderbird email client. Thunderbird is a trademark of Mozilla.org in the US and other countries. Its interface retains its own terms. See https://www.mozilla.org/en-US/foundation/trademarks/policy/",
     "providerIcons": "Lobe Icons, copyright (c) 2023 LobeHub, MIT. See provider-icons-license.txt and client/app/src/ai/assets/providers/SOURCES.md. Provider marks belong to their respective owners; no endorsement is implied."
   },
   "fixture": {
@@ -12,6 +13,20 @@
     "sha256": "800d31ddf8f37f1f76d386f07be13c3c6673dfdba1a584ffee377d03e1698dac"
   },
   "captures": {
+    "studio": {
+      "version": "2026.12.69",
+      "build": "Signed direct release",
+      "archiveSha256": "e6c1fcd802efa94160285f42f41906b0d675d76a10986b410560909c4f9fcee1",
+      "scale": 2,
+      "method": "Native macOS window captures of the Studio workspace. The project review uses Website.md and Workshop.md from the sample downloads. A local server supplies prepared replies with scripted delays: 14 seconds for the review and 137 seconds for the accountant request. These times do not measure model or integration performance. The chat illustrates the workflow without accessing external accounts, creating attachments or saving or sending email."
+    },
+    "mail": {
+      "version": "162.0",
+      "build": "Thunderbird for macOS, English, signed release",
+      "archiveSha512": "4dbe2db863949e2608b627ff1679812f0b7cdde1eacb1662d7031f31d58bd6d8b367b7ecdc5d3023d90f38de8d8389bdec14c06ae7f71c0ad3bad3f8eeac131f",
+      "scale": 2,
+      "method": "Native message windows in a disposable offline profile. The incoming email asks for trip details and receipts in the body. The reply in Drafts contains Trips.xlsx with estimated one-way distances on the Leipzig sheet, plus two PDF receipts. All messages and attachments are synthetic. No account was connected and no mail was sent."
+    },
     "macOS": {
       "version": "2026.12.32",
       "build": "Signed direct release",
@@ -30,6 +45,56 @@
   },
   "method": "Native window and simulator screenshots in light mode, encoded as lossless WebP. The Personal workspace uses sample plugins, two PDFs and a prepared conversation. A local server supplies a model list. No email or calendar account is connected.",
   "images": [
+    {
+      "file": "projects.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "A project check-in with a promise to Maya and a catering quote to check.",
+      "width": 1440,
+      "height": 1400,
+      "bytes": 47130,
+      "sha256": "8b5641f4fbdaeb99620bbee32a7e001731e0de046e94b2a802155dd2e13ae91f"
+    },
+    {
+      "file": "projects-narrow.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "The same conversation in a narrow macOS window.",
+      "width": 876,
+      "height": 1454,
+      "bytes": 45506,
+      "sha256": "33cc1c0b78062e699ffa54f852497902017d365052efc622a1cb0cb80612ed16"
+    },
+    {
+      "file": "accountant-inbox.webp",
+      "platform": "macOS",
+      "capture": "mail",
+      "view": "Alex Lee asks for an Excel trip list with dates, starting points, one-way distances and separate receipts.",
+      "width": 1000,
+      "height": 820,
+      "bytes": 34492,
+      "sha256": "344071d60296ae7723fe7abe856db642f7fdc95658d199442f0715479d11ba10"
+    },
+    {
+      "file": "accountant-chat.webp",
+      "platform": "macOS",
+      "capture": "studio",
+      "view": "One request to gather the records and save a reply. The chat explains the shorter drive from Dresden, lists the three attachments and identifies the missing invoice.",
+      "width": 1082,
+      "height": 1770,
+      "bytes": 51426,
+      "sha256": "de90d92a71df9195ad5e503e7b92d107ba34b141397bde2c4a1dd4a36c241961"
+    },
+    {
+      "file": "accountant-draft.webp",
+      "platform": "macOS",
+      "capture": "mail",
+      "view": "The unsent reply opened from Drafts with Trips.xlsx, the March parking receipt and the September hotel bill. The 506 km estimate excludes return trips.",
+      "width": 1010,
+      "height": 1040,
+      "bytes": 45462,
+      "sha256": "78b57a293338e202c5cbd2b0c0de125e2a28790f5964b5a37b625187920d8381"
+    },
     {
       "file": "workspace.webp",
       "platform": "macOS",

@@ -2,7 +2,6 @@ export const repositoryUrl = "https://github.com/getsituate/situate";
 
 export const menuLinks = [
   { href: "/", key: "nav.index" },
-  { href: "/product.html", key: "nav.product" },
   { href: "/principles.html", key: "nav.principles" },
   { href: "/guides/", key: "nav.guides" },
   { href: "/blog/", key: "nav.blog" },
@@ -94,11 +93,8 @@ export function renderFooter(messages, { pathname = "/" } = {}) {
   </nav>
 </footer>
 <div class="analytics-panel" data-analytics-panel role="region" aria-labelledby="analytics-title" hidden>
-  <div class="analytics-heading">
-    <p class="analytics-category">${text("analytics.category")}</p>
-    <h2 id="analytics-title">${text("analytics.title")}</h2>
-  </div>
   <div class="analytics-content">
+  <h2 id="analytics-title">${text("analytics.title")}</h2>
   <p>${text("analytics.body")}</p>
   <p class="analytics-details">${text("analytics.details")} <a href="/privacy.html#cookies-and-external-content">${text("analytics.privacy")}</a></p>
   <p data-analytics-error role="status" hidden>${text("analytics.storageError")}</p>

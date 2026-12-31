@@ -11,10 +11,12 @@ import {
 import { messages, date, status, problem } from "./messages";
 import Report from "./ui/ReportDetail.vue";
 import Account from "./ui/AccountDetail.vue";
+import ReportTokens from "./ReportTokens.vue";
 
 const emit = defineEmits<{ expired: []; unverified: [] }>();
 type Area = "reports" | "accounts";
 const area = ref<Area>("reports");
+const showTokens = ref(false);
 const query = ref("");
 const page = shallowRef<Page<ReportSummary | AccountSummary>>();
 const cursors = ref<(string | null)[]>([null]);
@@ -97,25 +99,35 @@ onBeforeUnmount(() => {
   </nav>
   <div class="bar">
     <h1 ref="heading" tabindex="-1">{{ messages[area] }}</h1>
-    <button
-      class="subtle"
-      :aria-label="messages.refresh"
-      :title="messages.refresh"
-      @click="load(area)"
-    >
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 20 20"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        aria-hidden="true"
+    <div class="actions">
+      <button aria-haspopup="dialog" @click="showTokens = true">
+        {{ messages.tokens }}
+      </button>
+      <button
+        class="subtle"
+        :aria-label="messages.refresh"
+        :title="messages.refresh"
+        @click="load(area)"
       >
-        <path d="M17 3v5h-5M17 8a7 7 0 1 0 0 4" /></svg
-      ><span>{{ messages.refresh }}</span>
-    </button>
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          aria-hidden="true"
+        >
+          <path d="M17 3v5h-5M17 8a7 7 0 1 0 0 4" /></svg
+        ><span>{{ messages.refresh }}</span>
+      </button>
+    </div>
   </div>
+  <ReportTokens
+    v-if="showTokens"
+    @close="showTokens = false"
+    @expired="emit('expired')"
+  />
   <form
     v-if="area === 'accounts'"
     class="search"

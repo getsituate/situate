@@ -1,6 +1,6 @@
 # Situate Backend
 
-The backend serves the synchronization API, accepts diagnostic reports and can host a read-only support portal. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
+The backend serves the synchronization API, accepts diagnostic reports and can host a support portal. The deferred plugin marketplace is planned for the same deployment, with separate authorization and data access.
 
 ## Local development
 
@@ -126,7 +126,7 @@ Use a clean checkout with the client dependencies installed and the [pinned depe
 )
 ```
 
-Add `--previous "$PREVIOUS_IMAGE_ID"` to the smoke command to check an upgrade and rollback against the same disposable database. Use the full local image ID of a compatible predecessor. The test removes the private portal setting before restarting the older binary and verifies that the original sync session still works.
+Add `--previous "$PREVIOUS_IMAGE_ID"` to the smoke command to check an upgrade and rollback against the same disposable database. Use the full local image ID of a compatible predecessor. The test verifies that the original sync session still works after rollback. With portal routes enabled, it first starts the candidate without the staff mailbox to revoke active tokens. After rollback, it reinstates the candidate and the original mailbox and checks that the old token still fails.
 
 The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. Omit `--browser` to run only the HTTP checks.
 
@@ -160,7 +160,7 @@ After changing `allowed_emails`, stop the old process completely before starting
 
 Without `SITUATE_SYNC_OVERLAP`, the service takes an exclusive PostgreSQL session lock. For a qualified pair of hosted images, set `SITUATE_SYNC_OVERLAP=v1` on **both** instances. Stop any exclusive instance first. Do not pass `--initialize`. Both instances need the same initialized database, code key, normalized email policy and staff mailbox setting. Each needs its own trusted ingress peer. Use a session-preserving database connection and an authenticated, encrypted tunnel between hosts.
 
-The first instance needs permission to create the separate `admission` schema. The service checks the store and diagnostics formats before joining. A third process, a different overlap version or incompatible settings prevent startup. PostgreSQL serializes writes and elects one cleanup worker. Unlogged tables share source, staff and listener attempt limits using keyed tags instead of raw addresses. A PostgreSQL crash can clear these temporary counters. Staff challenges, staff sessions and event streams stay local; staff may need to sign in again after a switch.
+The first instance needs permission to create the separate `admission` schema. The service verifies the store, diagnostics and support schemas before joining. It refuses to join if any are missing or incompatible. A third process, a different overlap version or incompatible settings prevent startup. PostgreSQL serializes writes and elects one cleanup worker. Unlogged tables share limits on source requests, staff sign-in attempts, report token reads and listener attempts using keyed tags instead of raw addresses. A PostgreSQL crash can clear these temporary counters. Staff challenges, staff sessions and event streams stay local; staff may need to sign in again after a switch.
 
 Remove the retiring host from new traffic. In overlap mode on Linux, `SIGUSR1` closes event streams while the backend still accepts requests from draining proxies. Use it only with a qualified overlap image. Once the proxies have exited, send the backend `SIGTERM`. It stops accepting connections, closes any remaining event streams and waits for ordinary requests and running workers. Wait for successful process exit before retiring the host. A timeout or forced stop does not confirm whether a pending write committed.
 
@@ -170,15 +170,19 @@ In hosted mode, the optional private setting `"admin_email": "staff@example.test
 
 The service loads the Vite bundle from `/usr/share/situate-admin`. Only the portal origin at `https://admin.getsituate.com` serves the sign-in page and its assets. The browser posts JSON to the same origin. A code request returns a challenge even for an unlisted address; only the configured mailbox can receive a support code. The six-digit code expires after ten minutes or five failed attempts. Wait at least 60 seconds before requesting another. If the service cannot send a replacement, you can still enter the previous code in the same form until it expires. The portal can send at most two codes per rolling hour, including failed deliveries. Changing the mailbox or restarting the process does not reset that limit. See [mail capacity](../../infrastructure/backend/README.md#grant-or-revoke-access) before selecting a domain.
 
-A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke access, [remove the mailbox from both application hosts](../../infrastructure/backend/README.md#grant-or-revoke-access).
+A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. Signing out does not revoke report tokens. To revoke all support access, [remove the mailbox from both application hosts and restart a token-capable backend](../../infrastructure/backend/README.md#grant-or-revoke-access).
 
-The service checks the session and the required permission on every read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
+The service checks the session and the required permission on every browser read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
+
+Signed-in staff with report access manage their own credentials through `POST /api/session`. An empty object checks the session. The `action` values `listTokens`, `createToken` and `revokeToken` return current token metadata; `revokeToken` requires the token `id`. Only `createToken` returns the new token’s ID and one-time secret in `created.id` and `created.secret`. The server binds the owner to the authenticated staff identity, never to a request field. It stores only the token digest, an opaque owner identifier, ID and timestamps in the independent `support` schema. Initialization and exclusive service startup create the schema if absent and reject unexpected layouts.
+
+The [support CLI](../../infrastructure/backend/README.md#read-bug-reports-from-the-command-line) can use a separate bearer token for `POST /api/reports` (optional `after` cursor) and `POST /api/report` (required `id`). It sends JSON to the portal origin with the same origin and CSRF headers as the browser, without cookies. Tokens cannot access accounts or create a session. Both clients use the same report queries and visibility window.
 
 ### Diagnostic reports
 
 `POST /v1/account/diagnostic-reports` accepts up to 64 KiB of JSON without a sign-in. Hosted deployments allow five attempts per source per hour, separately from sign-in limits. The [report format](src/reports.rs) includes a random submission ID, a description (up to 4,000 characters, possibly empty) and structured technical details. HTTP 204 confirms storage. Repeating the same ID and payload returns 204 without another row. Changing the payload under the same ID returns 409. At 10,000 retained reports, new submissions return 429. The sync host has no report read endpoint.
 
-The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
+The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first exclusive service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
 
 Treat `diagnostics.reports` as private, untrusted support data. Unlike encrypted workspace copies, reports are readable by the operator. They have no account link and account deletion does not remove them. At startup and once a minute, the service deletes up to 500 reports older than 30 days. Backups have their own retention schedule.
 

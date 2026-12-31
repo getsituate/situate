@@ -131,12 +131,17 @@ fn request(address: SocketAddrV4, request: &[u8]) -> String {
 }
 
 #[cfg(feature = "postgres-tests")]
+fn readiness_url(db: &TestDatabase) -> String {
+    format!("{}&application_name=test_readiness", db.url())
+}
+
+#[cfg(feature = "postgres-tests")]
 fn assert_unready_after_disconnect(db: &TestDatabase, address: SocketAddrV4, connections: usize) {
     let mut pg = connect(db.url());
     let sessions = pg
         .query(
             "SELECT pid, EXISTS (SELECT FROM pg_locks l WHERE l.pid = s.pid AND locktype = 'advisory') AS writer
-             FROM pg_stat_activity s WHERE datname = current_database() AND pid <> pg_backend_pid()
+             FROM pg_stat_activity s WHERE datname = current_database() AND application_name = 'test_readiness'
              ORDER BY writer, pid",
             &[],
         )
@@ -261,7 +266,7 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
     assert_eq!(fs::read(&ready).unwrap(), original);
 
     let new_ready = dir.path().join("second.ready");
-    let mut service = Service::start("127.0.0.1:0", db.url(), &new_ready, false);
+    let mut service = Service::start("127.0.0.1:0", &readiness_url(&db), &new_ready, false);
     let new_address = service.wait_ready(&new_ready);
     assert_eq!(
         request(
@@ -619,7 +624,9 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
         if let Some(flag) = flag {
             command.env("SITUATE_SYNC_LOCAL_MAIL", flag);
             if flag == "1" {
-                command.arg("--allow-local-http");
+                command
+                    .arg("--allow-local-http")
+                    .env("SITUATE_SYNC_DATABASE_URL", readiness_url(&db));
             }
         }
         if let Some(key) = key {
@@ -659,7 +666,9 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
         ),
         "HTTP/1.1 200 OK"
     );
+    let mut observer = connect(db.url());
     assert_unready_after_disconnect(&db, address, 3);
+    observer.simple_query("SELECT 1").unwrap();
 }
 
 #[test]

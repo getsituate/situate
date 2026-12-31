@@ -57,7 +57,7 @@ fn account(db: &database::TestDatabase) -> AccountState<Inbox> {
 }
 
 #[test]
-fn overlap_shares_staff_throttling_but_not_staff_sessions() {
+fn overlap_shares_staff_limits_and_report_tokens_but_not_browser_sessions() {
     let db = database::TestDatabase::new();
     drop(Store::open(db.url(), true).unwrap());
     let portal = || {
@@ -71,7 +71,13 @@ fn overlap_shares_staff_throttling_but_not_staff_sessions() {
         )
         .unwrap();
         let (_, admin, queue) = fixture(RIGHTS);
-        let app = ingress().protect(secure_with(admin.clone(), Router::new(), None, Some(state)));
+        let portal = data(&state.account.blocking_lock().store, db.url()).unwrap();
+        let app = ingress().protect(super::super::secure(
+            admin.clone(),
+            portal.router,
+            None,
+            Some(state),
+        ));
         (app, admin, queue)
     };
     let (blue, admin, mut queue) = portal();
@@ -87,7 +93,35 @@ fn overlap_shares_staff_throttling_but_not_staff_sessions() {
             let resend = call(&green, request("/api/code"), json!({"email": EMAIL})).await;
             assert_eq!(resend.status(), 429);
             assert!(resend.headers().contains_key(header::RETRY_AFTER));
+            check_shared_report_tokens(&blue, &green, &cookie).await;
         });
+}
+
+async fn check_shared_report_tokens(blue: &Router, green: &Router, cookie: &str) {
+    let manage = |action| {
+        call(
+            blue,
+            request("/api/session").header(header::COOKIE, cookie),
+            action,
+        )
+    };
+    let create = || manage(json!({"action": "createToken"}));
+    let read = |token: &Value| {
+        let header = format!("Bearer {}", token["created"]["secret"].as_str().unwrap());
+        request("/api/reports").header(header::AUTHORIZATION, header)
+    };
+    let token = object(create().await).await;
+    assert_eq!(call(green, read(&token), json!({})).await.status(), 200);
+    object(manage(json!({"action": "revokeToken", "id": token["created"]["id"]})).await).await;
+    assert_eq!(call(green, read(&token), json!({})).await.status(), 401);
+
+    let active = object(create().await).await;
+    for app in [blue, green].into_iter().cycle().take(60) {
+        assert_eq!(call(app, read(&active), json!({})).await.status(), 200);
+    }
+    let limited = call(blue, read(&active), json!({})).await;
+    assert_eq!(limited.status(), 429);
+    assert!(limited.headers().contains_key(header::RETRY_AFTER));
 }
 
 #[test]

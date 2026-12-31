@@ -795,6 +795,7 @@ test(
     for (const [path, destination] of [
       ["/guides", "/guides/"],
       ["/guides?test=1", "/guides/?test=1"],
+      ["/product.html", "/"],
       ["/system", "/"],
       ["/system/", "/"],
       ["/system/index.html", "/"],
@@ -804,6 +805,16 @@ test(
       assert.equal(response.headers.get("location"), destination, path);
       const target = await fetch(origin + destination, { redirect: "error" });
       assert.equal(target.status, 200, path);
+    }
+    const previousPage = join(directory, "site/product.html");
+    writeFileSync(previousPage, "<h1>Previous site</h1>", { mode: 0o644 });
+    try {
+      const previous = await fetch(origin + "/product.html", {
+        redirect: "error",
+      });
+      assert.equal(await previous.text(), "<h1>Previous site</h1>");
+    } finally {
+      rmSync(previousPage);
     }
     assert.equal((await fetch(`${origin}/missing.html`)).status, 404);
     assert.equal((await fetch(`${origin}/download.js`)).status, 200);

@@ -61,7 +61,21 @@ pub(crate) fn open(
         read_limits(&mut tx)?
     };
     if initialize || !matches!(access, Access::Direct) {
-        ensure_reports(&mut tx, !matches!(access, Access::Overlap(_)))?;
+        let allow_create = !matches!(access, Access::Overlap(_));
+        ensure_auxiliary_schema(
+            &mut tx,
+            allow_create,
+            "diagnostics",
+            include_str!("diagnostics.sql"),
+            "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2",
+        )?;
+        ensure_auxiliary_schema(
+            &mut tx,
+            allow_create,
+            "support",
+            include_str!("support.sql"),
+            "22a60b82f6e62b8c0d05143393a74cb420eb94dd36e94837d68a9e0d5edb6757",
+        )?;
     }
     let namespace = read_namespace(&mut tx)?;
     if let Access::Overlap(policy) = access {
@@ -200,22 +214,24 @@ fn checked_fingerprint(tx: &mut Transaction<'_>) -> Result<Digest> {
     Ok(fingerprint)
 }
 
-fn ensure_reports(tx: &mut Transaction<'_>, allow_create: bool) -> Result<()> {
+fn ensure_auxiliary_schema(
+    tx: &mut Transaction<'_>,
+    allow_create: bool,
+    name: &str,
+    ddl: &str,
+    expected: &str,
+) -> Result<()> {
     // Older services ignore this independent schema. Never rewrite their store marker.
     if !tx
-        .query_one("SELECT to_regnamespace('diagnostics') IS NOT NULL", &[])?
+        .query_one("SELECT to_regnamespace($1) IS NOT NULL", &[&name])?
         .get::<_, bool>(0)
     {
         if !allow_create {
             return Err(Error::IncompatibleStore);
         }
-        tx.batch_execute(include_str!("diagnostics.sql"))?;
+        tx.batch_execute(ddl)?;
     }
-    check_auxiliary_schema(
-        tx,
-        "'diagnostics'",
-        "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2",
-    )
+    check_auxiliary_schema(tx, &format!("'{name}'"), expected)
 }
 
 pub(crate) fn check_auxiliary_schema(

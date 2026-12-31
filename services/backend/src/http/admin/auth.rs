@@ -12,6 +12,7 @@ use situate_backend::{
 use tokio::time::Instant;
 
 use super::Failure;
+use situate_backend::admin::{ReportAccess, TokenOwner};
 
 pub(super) const SESSION_SECONDS: u64 = 30 * 60;
 pub(super) const MAX_REQUESTS: usize = 256;
@@ -31,6 +32,25 @@ pub(super) const GUESSES: RollingBudget = RollingBudget {
     per_recipient: 15,
     cooldown: Duration::ZERO,
 };
+
+pub(super) const REPORT_READS: RollingBudget = RollingBudget {
+    kind: "staff_report_reads",
+    window: Duration::from_secs(60),
+    total: 600,
+    per_source: 120,
+    per_recipient: 60,
+    cooldown: Duration::ZERO,
+};
+
+pub(super) fn report_digest(bearer: Option<&str>) -> Option<Digest> {
+    bearer
+        .filter(|value| {
+            value
+                .strip_prefix("sreport_")
+                .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .map(|value| Sha256::digest(value.as_bytes()).into())
+}
 
 pub(super) fn recipient(email: &str) -> Digest {
     Sha256::digest(email.as_bytes()).into()
@@ -52,6 +72,8 @@ pub(super) struct Auth {
     key: [u8; 32],
     requests: Budget,
     guesses: Budget,
+    owner: TokenOwner,
+    report_reads: Budget,
     challenges: HashMap<String, Challenge>,
     session: Option<Session>,
 }
@@ -78,10 +100,12 @@ pub(super) struct Delivery {
 impl Auth {
     pub fn new(staff: Staff, key: [u8; 32]) -> Self {
         Self {
+            owner: TokenOwner::for_staff(&key, &staff.email),
             staff,
             key,
             requests: Budget::new(REQUESTS),
             guesses: Budget::new(GUESSES),
+            report_reads: Budget::new(REPORT_READS),
             challenges: HashMap::new(),
             session: None,
         }
@@ -205,6 +229,26 @@ impl Auth {
             return Err(Failure::Forbidden);
         }
         Ok((session.expires - now).as_secs_f64().ceil() as u64)
+    }
+
+    pub fn token_owner(&self, cookie: &str) -> Result<TokenOwner, Failure> {
+        self.authorize(cookie, Some(Right::Reports))?;
+        Ok(self.owner)
+    }
+
+    pub fn report_access(
+        &mut self,
+        source: IpAddr,
+        digest: Option<Digest>,
+    ) -> Result<ReportAccess, Failure> {
+        self.report_reads.spend(Instant::now(), source, digest)?;
+        if !self.staff.rights.contains(&Right::Reports) {
+            return Err(Failure::Forbidden);
+        }
+        Ok(ReportAccess::Bearer {
+            owner: self.owner,
+            digest: digest.ok_or(Failure::Unauthorized)?,
+        })
     }
 
     pub fn logout(&mut self, token: &str) {

@@ -39,6 +39,9 @@ import {
   legalLinks,
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
+import { renderMeetingDemo } from "./meeting-demo.mjs";
+import { renderHeroPreview } from "./hero.mjs";
+import { renderHikingDashboard } from "./hiking-dashboard.mjs";
 export { escapeHtml };
 
 export const landingContentSecurityPolicy =
@@ -94,13 +97,16 @@ export function render(template, messages, { pathname = "/" } = {}) {
     if (key === "site.header")
       return renderHeader(messages, {
         home: pathname === "/",
-        progress: pathname === "/" || pathname === "/product.html",
+        progress: pathname === "/",
         pathname,
       });
     if (key === "site.footer") return renderFooter(messages, { pathname });
     if (key === "site.repositoryUrl") return escapeHtml(repositoryUrl);
     if (key === "site.canonicalUrl") return canonicalUrl(pathname);
     if (key === "site.viewer") return renderViewer(messages);
+    if (key === "site.heroPreview") return renderHeroPreview(text);
+    if (key === "site.meetingDemo") return renderMeetingDemo(text);
+    if (key === "site.hikingDashboard") return renderHikingDashboard(text);
     return text(key);
   });
 }
@@ -144,23 +150,40 @@ const contains = (parent, child) => {
 
 const publicSegment = (part) => /^[a-z\d_-][a-z\d_.-]*$/i.test(part);
 
+const examples = [
+  "examples/website.txt",
+  "examples/workshop.txt",
+  "examples/weekend-plans.txt",
+];
+
+const retiredPages = [
+  "/product.html",
+  "/system",
+  "/system/",
+  "/system/index.html",
+];
+
 function location(pathname, parts) {
   if (pathname === "/")
     return { file: "index.html", base: website, page: true };
-  if (pathname === "/product.html" || pathname === "/principles.html")
+  if (pathname === "/principles.html")
     return { file: parts[0], base: website, page: true };
-  if (
-    ["/system", "/system/", "/system/index.html", "/index.html"].includes(
-      pathname,
-    )
-  )
+  if (pathname === "/index.html" || retiredPages.includes(pathname))
     return { redirect: "/" };
   if (
     [
       "/styles.css",
-      "/product.css",
+      "/hero.css",
+      "/hero.js",
+      "/meeting-demo.css",
+      "/today.css",
+      "/meeting-demo.js",
+      "/plugin-examples.css",
+      "/briefing.js",
+      "/travel-story.css",
+      "/travel-story.js",
       "/principles.css",
-      "/examples/weekend-plans.txt",
+      ...examples.map((file) => "/" + file),
       "/script.js",
       "/platform-waitlist.js",
       "/download.js",
@@ -388,6 +411,10 @@ export function createBuildServer(directory) {
         new URL(request.url, "http://localhost").pathname,
       );
       const parts = pathname.split("/").filter(Boolean);
+      if (retiredPages.includes(pathname)) {
+        response.writeHead(308, { Location: "/" }).end();
+        return;
+      }
       const section = sectionIndexes.find(
         (index) => pathname === index.slice(0, -1),
       );
@@ -407,7 +434,7 @@ export function createBuildServer(directory) {
         !parts.every(publicSegment) ||
         (!mime[extension] &&
           ![
-            "examples/weekend-plans.txt",
+            ...examples,
             "media/provider-icons-license.txt",
             "vendor/posthog-LICENSE.txt",
             "vendor/web-vitals-LICENSE.txt",
@@ -521,6 +548,16 @@ async function installBuild(staging, destination) {
   }
   for (const legacy of ["system", "retrieve", "momentum", "hub.css"])
     await rm(resolve(destination, legacy), { recursive: true, force: true });
+  for (const file of [
+    "product.html",
+    "product.css",
+    "media/delivery-reply.webp",
+    "examples/accountant.txt",
+    "examples/leipzig.txt",
+    "media/accountant-trips.webp",
+    "media/accountant-tasks.webp",
+  ])
+    await rm(resolve(destination, file), { force: true });
 }
 
 export async function build(
@@ -542,7 +579,7 @@ export async function build(
 async function renderBuild(destination, analyticsToken) {
   const { files: guides, paths: guidePaths } = await buildGuides();
   const blog = await buildBlog();
-  const sitePages = ["index.html", "product.html", "principles.html"];
+  const sitePages = ["index.html", "principles.html"];
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
       ? await websiteAnalyticsToken()
@@ -569,9 +606,17 @@ async function renderBuild(destination, analyticsToken) {
   for (const file of [
     ...sitePages,
     "styles.css",
-    "product.css",
+    "hero.css",
+    "hero.js",
+    "meeting-demo.css",
+    "today.css",
+    "meeting-demo.js",
+    "plugin-examples.css",
+    "briefing.js",
+    "travel-story.css",
+    "travel-story.js",
     "principles.css",
-    "examples/weekend-plans.txt",
+    ...examples,
     "script.js",
     "platform-waitlist.js",
     "download.js",

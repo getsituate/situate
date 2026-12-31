@@ -99,7 +99,12 @@ test(
     }
     assert.equal((await fetch(origin + "/media/")).status, 403);
     assert.equal((await fetch(origin + "/index.html")).status, 200);
-    for (const path of ["/system", "/system/", "/system/index.html"]) {
+    for (const path of [
+      "/product.html",
+      "/system",
+      "/system/",
+      "/system/index.html",
+    ]) {
       const result = await fetch(origin + path, { redirect: "manual" });
       assert.equal(result.status, 308);
       assert.equal(

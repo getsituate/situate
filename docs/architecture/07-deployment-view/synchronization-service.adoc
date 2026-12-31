@@ -50,7 +50,8 @@ The link:{architecture-repository-root}/infrastructure/backend/host/sync.caddy[p
 The link:{architecture-repository-root}/services/backend/Dockerfile[backend image] takes a fresh Vite build from the same revision in a separate build context. It carries the entry page and public assets, including license notices. No Node server, website volume or desktop release is involved. Shipping the image does not enable access.
 
 Only a valid `admin_email` in the private `hosted.json` enables the portal. Both slots must agree on the mailbox before they can overlap.
-Staff sessions belong to one process. Changing DNS does not revoke them. See link:{architecture-repository-root}/infrastructure/backend/README.md#manage-admin-access[granting and revoking access].
+Staff sessions belong to one process. Both processes use the same report tokens and read limits. Hosted startup deletes expired tokens and those that no longer match the configured mailbox and service code key.
+Changing DNS does not revoke access. See link:{architecture-repository-root}/infrastructure/backend/README.md#manage-admin-access[granting and revoking access].
 
 ==== Backend recovery and delivery
 

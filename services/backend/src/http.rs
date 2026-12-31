@@ -104,7 +104,7 @@ impl Config {
 
 pub(crate) fn serve(
     listener: TcpListener,
-    store: Store,
+    mut store: Store,
     config: Config,
     tls: Option<tokio_rustls::TlsAcceptor>,
     url: &str,
@@ -148,6 +148,12 @@ pub(crate) fn serve(
             };
             let auth = AccountAuth::for_service(key, &store)
                 .with_admin_mailbox(admin.as_ref().map(|admin| admin.email.as_str()));
+            let owner = admin
+                .as_ref()
+                .map(|config| situate_backend::admin::TokenOwner::for_staff(&key, &config.email));
+            store
+                .retain_report_tokens(owner)
+                .map_err(|error| io::Error::other(error.diagnostic_code()))?;
             let account = LocalAccount {
                 store: match settings.allowed_emails {
                     Some(emails) => store.with_allowed_emails(emails),

@@ -88,6 +88,27 @@ await test("the default website build and source preview expose the same workspa
   );
 });
 
+await test("the weekly review offers the same sample notes in preview and build", async (t) => {
+  const built = await builtSite(t);
+  const preview = await listen(t, createPreviewServer());
+  const path = "/guides/build-a-weekly-review.html";
+  const html = await fetch(built + path).then((response) => response.text());
+  assert.equal(
+    html,
+    await fetch(preview + path).then((response) => response.text()),
+  );
+  assert.match(html, /href="#sample-notes"/);
+  assert.match(
+    html,
+    /<h2 id="sample-notes">Try a review with sample notes<\/h2>/,
+  );
+  assert.match(html, /What have I promised, and whose reply am I waiting for/);
+  for (const name of ["Website", "Workshop"]) {
+    const file = "/examples/" + name.toLowerCase() + ".txt";
+    assert.ok(html.includes(`href="${file}" download="${name}.md"`));
+  }
+});
+
 await test("the root sitemap lists every public page at its canonical URL", async (t) => {
   const origin = await builtSite(t);
   const urls = async (path) => {
@@ -107,7 +128,6 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
   const expected = [
     ...[
       "/",
-      "/product.html",
       "/principles.html",
       "/privacy.html",
       "/legal-notice.html",
@@ -130,6 +150,7 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
     });
     assert.equal(response.status, 200, url);
     const html = await response.text();
+    assert.doesNotMatch(html, /href="\/product\.html/, url);
     assert.ok(html.includes(`rel="canonical" href="${url}"`), url);
     assert.ok(html.includes(`data-page-path="${new URL(url).pathname}"`), url);
     const title = html.match(/<title>([^<]+)<\/title>/)?.[1].trim();
