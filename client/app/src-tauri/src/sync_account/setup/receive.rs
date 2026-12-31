@@ -34,7 +34,7 @@ pub(super) fn receive_steps(
                 after,
                 kind: ResolutionKind::$kind,
                 received_chat: None,
-                added_chat: None,
+                chat_receipt: None,
                 partial_base: (Some(after) != merged).then_some(OwnerStates {
                     $field: combined.$field,
                     ..base

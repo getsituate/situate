@@ -146,8 +146,7 @@ impl Cursor {
         if !matches!(
             intent.kind,
             ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_)
-        ) || intent.partial_base.is_none()
-        {
+        ) {
             return false;
         }
         let Some(integrated) = self.integrated else {
@@ -280,7 +279,7 @@ pub(super) struct LocalResolution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) received_chat: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) added_chat: Option<Digest>,
+    pub(super) chat_receipt: Option<Digest>,
 }
 
 impl LocalResolution {
@@ -768,7 +767,7 @@ mod tests {
         let kind = ResolutionKind::conversation(Some("copy"));
         cursor.resolution.as_mut().unwrap().kind = kind;
         cursor.resolution.as_mut().unwrap().received_chat = Some(17);
-        cursor.resolution.as_mut().unwrap().added_chat = Some(Sha256::digest(b"copy").into());
+        cursor.resolution.as_mut().unwrap().chat_receipt = Some(Sha256::digest(b"copy").into());
         reopened.save(cursor.clone()).unwrap();
         drop(reopened);
         let store = Store::acquire(data.path(), scope).unwrap();
@@ -788,7 +787,7 @@ mod tests {
         saved.finish_receive(LocalResolution {
             partial_base: Some(intent.predecessor.domains),
             received_chat: None,
-            added_chat: None,
+            chat_receipt: None,
             ..intent
         });
         assert!(saved.completed_chats.is_empty());
@@ -814,7 +813,7 @@ mod tests {
             after,
             kind: ResolutionKind::DraftRecovery,
             received_chat: None,
-            added_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let retained = OwnerStates {
@@ -858,7 +857,7 @@ mod tests {
             after: remote.domains,
             kind: ResolutionKind::PluginChoice,
             received_chat: None,
-            added_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let cursor = Cursor {
@@ -961,7 +960,7 @@ mod tests {
             after: offer.captured.domains,
             kind: ResolutionKind::Files,
             received_chat: None,
-            added_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let store = Store::acquire(data.path(), target).unwrap();

@@ -36,7 +36,37 @@ enum Change {
     },
 }
 
+fn chat_id_receipt(id: &str) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, id.as_bytes())
+        .as_ref()
+        .try_into()
+        .expect("SHA-256")
+}
+
 impl ChatChange {
+    pub fn receipt(&self) -> io::Result<Option<[u8; 32]>> {
+        match &self.change {
+            Change::New(_, addition) => Ok(Some(chat_id_receipt(&addition.id))),
+            Change::Delete {
+                retain: Some((_, id)),
+                ..
+            } => Ok(Some(chat_id_receipt(id))),
+            Change::Update(stage, changes) => {
+                let source = open_records(stage, "portable-validation")?;
+                let root = source
+                    .conversations_directory(false)
+                    .map_err(io::Error::other)?
+                    .ok_or_else(invalid_bundle)?;
+                use cap_fs_ext::DirExt;
+                let replacement = root.open_dir_nofollow(&changes.id)?;
+                crate::conversation_history::device::update_receipt(&replacement)
+                    .map(Some)
+                    .map_err(io::Error::other)
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn initialize(&self, storage: &Storage) -> io::Result<()> {
         let _lock = storage
             .lock_conversation(true)
@@ -136,22 +166,11 @@ impl ChatStep {
         })
     }
 
-    pub fn added_chat(&self) -> Option<&str> {
+    pub fn receipt(&self) -> io::Result<Option<[u8; 32]>> {
         match &self.action {
-            ChatAction::Change(ChatChange {
-                change: Change::New(_, addition),
-                ..
-            }) => Some(&addition.id),
-            ChatAction::Change(ChatChange {
-                change:
-                    Change::Delete {
-                        retain: Some((_, id)),
-                        ..
-                    },
-                ..
-            }) => Some(id),
-            ChatAction::Fork(fork) => Some(fork.copy_details().0),
-            _ => None,
+            ChatAction::Change(change) => change.receipt(),
+            ChatAction::Fork(fork) => Ok(Some(chat_id_receipt(fork.copy_details().0))),
+            ChatAction::Confirm { .. } => Ok(None),
         }
     }
 
@@ -603,6 +622,7 @@ fn next_chat(
             continue;
         }
         let mut one_sided = false;
+        let mut competing_titles = false;
         let mut relink = false;
         let incoming = match (
             old,
@@ -612,6 +632,21 @@ fn next_chat(
             (Some(base), Some(here), Some(there)) if here != there && there == base => {
                 confirm = true;
                 continue;
+            }
+            (None, Some(here), Some(there))
+                if here != there
+                    && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title =>
+            {
+                // With a deleted base, revision order cannot establish title ancestry.
+                // Only an untouched source still hashes to the shared copy ID.
+                let previous = snapshot.identities.physical(id);
+                if previous != id && deletion::is_copy_source(repo, there, id, previous)? {
+                    confirm = true;
+                    continue;
+                }
+                one_sided = previous != id && deletion::is_copy_source(repo, here, id, previous)?;
+                competing_titles = !one_sided;
+                Some(there)
             }
             (None, Some(here), Some(there))
                 if here != there && stream::git_tree::retains_copy(repo, here, there)? =>
@@ -703,7 +738,7 @@ fn next_chat(
             PendingChat {
                 id: id.to_owned(),
                 position: None,
-                existed: old.is_some(),
+                existed: old.is_some() || competing_titles,
                 current,
                 next: incoming,
                 diverged,

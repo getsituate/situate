@@ -71,6 +71,15 @@ fn reidentify(
     Ok((updated.write().map_err(io::Error::other)?, parsed.title))
 }
 
+pub(super) fn is_copy_source(
+    repo: &Repository,
+    tree: Oid,
+    id: &str,
+    previous: &str,
+) -> io::Result<bool> {
+    Ok(copy_id(reidentify(repo, tree, id, previous)?.0) == id)
+}
+
 pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>> {
     Ok(metadata::read(repo, chat)?
         .development

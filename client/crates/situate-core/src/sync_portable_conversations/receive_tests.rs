@@ -340,11 +340,7 @@ fn preserving_an_aliased_chat_again_reports_its_physical_identity() {
     )
     .unwrap();
     assert_eq!(change.copy_details(), Some(("notes", "Second")));
-    let added = ring::digest::digest(
-        &ring::digest::SHA256,
-        change.added_chat().unwrap().as_bytes(),
-    );
-    let digest = added.as_ref().try_into().unwrap();
+    let digest = &change.receipt().unwrap().unwrap();
     assert!(!capture(&local).received_identity(digest));
     change.install(&local, &ChatTrees::default()).unwrap();
     assert!(capture(&local).received_identity(digest));
@@ -482,6 +478,15 @@ fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
 
 #[test]
 fn independent_titles_of_the_same_copy_survive_unequal_revision_counts() {
+    independent_copy_titles(false);
+}
+
+#[test]
+fn independent_titles_of_the_same_copy_survive_a_deleted_base() {
+    independent_copy_titles(true);
+}
+
+fn independent_copy_titles(deleted_base: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let source = Fixture::new();
@@ -490,10 +495,18 @@ fn independent_titles_of_the_same_copy_survive_unequal_revision_counts() {
     let publisher = source.storage();
     let peer = ChatTrees::default();
     let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
-    rename(&publisher, "retained", "Preserved");
+    if deleted_base {
+        publisher.delete_conversation("retained").unwrap();
+    } else {
+        rename(&publisher, "retained", "Preserved");
+    }
     let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
     for store in [&local, &remote] {
-        store.delete_conversation("retained").unwrap();
+        if deleted_base {
+            rename(store, "retained", "Preserved");
+        } else {
+            store.delete_conversation("retained").unwrap();
+        }
         let change = step(&capture(store), &base, &edit).unwrap();
         change.install(store, &ChatTrees::default()).unwrap();
     }

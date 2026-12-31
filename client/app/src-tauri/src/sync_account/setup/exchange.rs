@@ -601,7 +601,7 @@ async fn exchange_bound(
         |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
     let mut received_chat = false;
     if let Some(intent) = state.resolution
-        && let Some(digest) = intent.added_chat
+        && let Some(digest) = intent.chat_receipt
         && !intent.received_postimage_matches(local)
         && receive_target_known(intent.predecessor)
     {
@@ -616,7 +616,7 @@ async fn exchange_bound(
                 session.authorization.workspace_id(),
             )
             .map_err(io::Error::other)?
-            .received_copy_was_deleted(&digest)
+            .observed_chat_install(&digest)
             .map_err(io::Error::other)?;
     }
     if !received_chat
@@ -736,9 +736,10 @@ async fn exchange_bound(
                 MAX_STAGED_BYTES,
             )?
         {
-            let intent = receive_steps(base.domains, local, incoming, combined)
+            let mut intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
+            intent.chat_receipt = plan.receipt()?;
             apply::install_portable(
                 &session,
                 binding,
@@ -904,10 +905,7 @@ async fn exchange_bound(
                         kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
                         partial_base: Some(progress),
                         received_chat: change.received_chat,
-                        added_chat: change.added_chat().map(|id| {
-                            use sha2::{Digest, Sha256};
-                            Sha256::digest(id.as_bytes()).into()
-                        }),
+                        chat_receipt: change.receipt()?,
                     };
                     let result = change.copy_details().map_or(
                         Exchange::ConversationIntegrated,
@@ -1164,7 +1162,7 @@ async fn exchange_bound(
                         kind: ResolutionKind::Files,
                         partial_base: None,
                         received_chat: None,
-                        added_chat: None,
+                        chat_receipt: None,
                     };
                     let checkpoint = apply::Checkpoint {
                         cursor: &cursor,

@@ -2,7 +2,7 @@ use super::*;
 use crate::durable_storage::{
     device_store_location, open_storage_dir, open_workspace_marker, sync_directory,
 };
-use cap_fs_ext::MetadataExt;
+use cap_fs_ext::{DirExt, MetadataExt};
 use ring::digest::{Context, SHA256};
 use std::{
     io::{BufRead, BufReader, BufWriter, ErrorKind},
@@ -244,6 +244,21 @@ fn key(parts: &[&[u8]]) -> String {
 // commits. The portable tree alone then looks exactly like a failed install.
 const COPY_RECEIPT: &str = "received-copy-v1";
 
+// A continuation replaces the directory atomically. Its identity survives
+// the swap and later edits, unlike the metadata and history fingerprints.
+pub(crate) fn update_receipt(dir: &Dir) -> Result<[u8; 32], String> {
+    let marker = Marker::read(dir)?;
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"chat-directory-v1");
+    hash.update(&marker.device.to_le_bytes());
+    hash.update(&marker.inode.to_le_bytes());
+    hash.update(&marker.created.as_nanos().to_le_bytes());
+    hash.finish()
+        .as_ref()
+        .try_into()
+        .map_err(|_| INVALID.into())
+}
+
 fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
     let mut record = [0; 33];
     record[..32].copy_from_slice(digest);
@@ -276,11 +291,27 @@ impl Storage {
         Ok(())
     }
 
-    pub fn received_copy_was_deleted(&self, digest: &[u8; 32]) -> Result<bool, String> {
-        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
-            return Ok(false);
-        };
-        matches_receipt(&dir, digest, true)
+    pub fn observed_chat_install(&self, digest: &[u8; 32]) -> Result<bool, String> {
+        let _lock = self.lock_conversation(false)?;
+        if let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)?
+            && matches_receipt(&dir, digest, true)?
+        {
+            return Ok(true);
+        }
+        if let Some(root) = self.conversations_directory(false)? {
+            for entry in root.entries().map_err(|_| STORAGE)? {
+                let entry = entry.map_err(|_| STORAGE)?;
+                if entry.file_type().map_err(|_| STORAGE)?.is_dir() {
+                    let chat = root
+                        .open_dir_nofollow(entry.file_name())
+                        .map_err(|_| STORAGE)?;
+                    if update_receipt(&chat)? == *digest {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn record_copy_deletion(&self, id: &str) -> Result<(), String> {
@@ -291,6 +322,11 @@ impl Storage {
         let hash = digest.as_ref().try_into().map_err(|_| INVALID)?;
         if matches_receipt(&dir, hash, false)? {
             write_receipt(&dir, hash, true)?;
+        } else if let Some(chat) = self.conversation_dir(id, false)? {
+            let update = update_receipt(&chat)?;
+            if matches_receipt(&dir, &update, false)? {
+                write_receipt(&dir, &update, true)?;
+            }
         }
         Ok(())
     }
