@@ -724,6 +724,13 @@ fn next_chat(
                 continue;
             }
             (Some(mut base), Some(here), Some(there)) if here != base && here != there => {
+                let there = deletion::align_incoming_origin(
+                    repo,
+                    &mut base,
+                    here,
+                    there,
+                    left.as_ref().ok_or_else(invalid_bundle)?,
+                )?;
                 if let Some((linked, follow_up)) = deletion::local_origin_update(
                     repo,
                     &mut base,

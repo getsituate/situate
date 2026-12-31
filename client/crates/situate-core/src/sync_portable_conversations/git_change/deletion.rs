@@ -118,6 +118,26 @@ pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>>
         .and_then(|d| d.origin_conversation_id))
 }
 
+// The peer may publish again before receiving our origin translation.
+pub(super) fn align_incoming_origin(
+    repo: &Repository,
+    base: &mut Oid,
+    here: Oid,
+    there: Oid,
+    local: &git2::Tree<'_>,
+) -> io::Result<Oid> {
+    if !translated_origin(repo, *base, here, local)? {
+        return Ok(there);
+    }
+    let old = origin(repo, *base)?.ok_or_else(invalid_bundle)?;
+    if origin(repo, there)?.as_ref() != Some(&old) {
+        return Ok(there);
+    }
+    let new = origin(repo, here)?.ok_or_else(invalid_bundle)?;
+    *base = reidentify(repo, *base, &old, &new)?.0;
+    Ok(reidentify(repo, there, &old, &new)?.0)
+}
+
 pub(super) fn local_origin_update(
     repo: &Repository,
     base: &mut Oid,

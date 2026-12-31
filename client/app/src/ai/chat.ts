@@ -55,7 +55,7 @@ import {
 } from "./native-conversation";
 import { conversationFeedback } from "./chat-feedback";
 import { unreadReplies } from "./unread-replies";
-import { ownsDictation } from "../dictation/runtime";
+import { ownsDictation, pendingDictation } from "../dictation/runtime";
 import type { DictationDraft } from "../dictation/draft";
 import { captureIncident } from "../errors/runtime";
 
@@ -551,6 +551,7 @@ export function workspaceConversations(scope: string) {
       // A deletion can arrive while a draft is still waiting for its save
       // timer. Let an interrupted send restore its input before moving it.
       await Promise.allSettled([
+        pendingDictation(scope, id),
         session.inputCompletion,
         session.attachmentWrites,
         session.draftWrites,

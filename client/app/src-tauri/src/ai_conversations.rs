@@ -1736,6 +1736,14 @@ impl situate_core::sync_portable_conversations::RetainedChat for Entry {
         if self.pending.load(Ordering::SeqCst) != 0 || self.starting.load(Ordering::SeqCst) != 0 {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
+        let context = &self.host.context;
+        if crate::dictation::active_conversation(
+            &context.app,
+            &context.scope,
+            &self.host.conversation,
+        )? {
+            return Ok(true);
+        }
         match self.owner.get() {
             Some(Ok(owner)) => owner
                 .has_unsent_input()

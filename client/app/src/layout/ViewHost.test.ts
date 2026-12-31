@@ -1,6 +1,21 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
+import { dictateDraft } from "../dictation/draft";
+import {
+  dictation,
+  refreshDictation,
+  stopDictationListeners,
+} from "../dictation/runtime";
+const events = vi.hoisted(
+  () => new Map<string, (event: { payload: unknown }) => void>(),
+);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name, listener) => {
+    events.set(name, listener);
+    return () => events.delete(name);
+  }),
+}));
 import {
   defineComponent,
   h,
@@ -30,6 +45,7 @@ vi.mock("../diagnostics", () => ({
   diagnosticsFor: diagnostics.resolve,
 }));
 afterEach(() => {
+  stopDictationListeners();
   vi.clearAllMocks();
   retainWorkspaceUi([]);
   closeChats([]);
@@ -194,6 +210,35 @@ it("renders temporary chats with conversation props and preserves the mounted pa
   } finally {
     wrapper.unmount();
   }
+});
+
+it("waits for the dictation result even when the native owner has just finished", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "dictation_snapshot")
+      return { supported: true, model: "ready", busy: false, owner: null };
+  });
+  const inventory = workspaceConversations("workspace");
+  const chat = workspaceChat("workspace", "garden");
+  await dictateDraft(
+    "workspace",
+    "garden",
+    chat.state,
+    () => true,
+    async () => {},
+  );
+  const id = dictation.owner!.id;
+  await refreshDictation();
+  expect(dictation.owner).toBeNull();
+  const recovery = inventory.recoverMissingDraft("garden", () => true);
+  await flushPromises();
+  events.get("dictation-result")!({
+    payload: { id, text: "Plant the seeds." },
+  });
+  const draft = await recovery;
+  expect(draft).toBeTruthy();
+  expect(workspaceChat("workspace", draft).state.draft).toBe(
+    "Plant the seeds.",
+  );
 });
 
 it("keeps input typed just before a remote deletion in a new draft in the same pane", async () => {

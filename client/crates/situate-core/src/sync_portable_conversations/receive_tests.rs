@@ -281,6 +281,46 @@ fn third_device_origin(remove: bool) {
 }
 
 #[test]
+fn a_later_publication_continues_a_locally_relinked_development_chat() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+        append_messages(store, ["shared".into()]);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    local.delete_conversation("retained").unwrap();
+    rename(&remote, "retained", "Preserved");
+    let edited = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let keep = step(&capture(&local), &base, &edited).unwrap();
+    let copy = keep.copy_details().unwrap().0.to_owned();
+    keep.install(&local, &ChatTrees::default()).unwrap();
+    let link = step(&capture(&local), &base, &edited).unwrap();
+    assert!(link.complete);
+    link.install(&local, &ChatTrees::default()).unwrap();
+
+    local.set_conversation_archived(DEVELOPMENT, true).unwrap();
+    append_messages(&remote, ["next".into()]);
+    let next = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let update = step(&capture(&local), &edited, &next).expect("receive the continuation");
+    assert!(update.complete && update.copy_details().is_none());
+    update.install(&local, &ChatTrees::default()).unwrap();
+    let child = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.selected_entry_id.as_deref(), Some("next"));
+    assert_eq!(
+        child.development.unwrap().origin_conversation_id,
+        Some(copy)
+    );
+    assert!(local.conversation_archived_unlocked(DEVELOPMENT).unwrap());
+}
+
+#[test]
 fn both_development_branches_follow_an_independently_preserved_origin() {
     for parent in ["000", "zzz"] {
         let a = Fixture::new();
