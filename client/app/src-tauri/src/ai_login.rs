@@ -415,6 +415,7 @@ async fn run(
         tauri::async_runtime::spawn_blocking(move || {
             let _lock = lock;
             let mut connection = Connection {
+                catalog_key: None,
                 catalog: None,
                 config,
                 key: String::new(),
@@ -425,7 +426,7 @@ async fn run(
                 &OsKeys(save_app.clone()),
                 &save_app.state::<Ai>(),
                 &save_scope,
-                &connection,
+                &mut connection,
                 replacing,
             )?;
             discovery::finish_setup(&storage, &save_app, &mut connection)

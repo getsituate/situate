@@ -10,7 +10,7 @@ pub(crate) mod plugin_checks_smoke;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use situate_core::ai_storage::{KeyStore, Storage};
+use situate_core::ai_storage::{KeyStore, Storage, connections::CatalogKey};
 use situate_core::{ConversationRecord, ConversationSummary};
 use std::{
     collections::{HashMap, HashSet},
@@ -118,17 +118,29 @@ enum AuthKind {
     Oauth,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Connection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Older credentials contain the catalog inline. New writes only reference the encrypted cache.
+    #[serde(default, skip_serializing)]
     catalog: Option<discovery::Catalog>,
+    #[serde(
+        default,
+        rename = "catalogKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    catalog_key: Option<CatalogKey>,
     config: Config,
     key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<crate::openai_oauth::Credential>,
 }
 impl Connection {
+    fn encoded(&self) -> Result<Vec<u8>, String> {
+        self.catalog_key.as_ref().ok_or(KEY_ERROR)?;
+        serde_json::to_vec(self).map_err(|_| KEY_ERROR.into())
+    }
+
     // Journal recovery may replace the credentials without changing the connection ID.
     fn credential_fingerprint(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
@@ -852,22 +864,14 @@ fn workspace_storage(location: &situate_core::workspaces::Location) -> Result<St
     Storage::open(Path::new(&location.handle), &location.id)
 }
 fn load(storage: &Storage, app: &tauri::AppHandle) -> Result<Connection, String> {
-    let bytes = storage
-        .load(&OsKeys(app.clone()))?
-        .ok_or("native.ai.access.required")?;
-    decode_connection(&bytes)
+    load_connection_id(storage, app, None)
 }
 fn load_connection_id(
     storage: &Storage,
     app: &tauri::AppHandle,
     id: Option<&str>,
 ) -> Result<Connection, String> {
-    let bytes = match id {
-        Some(id) => storage.load_connection(&OsKeys(app.clone()), id)?,
-        None => storage.load(&OsKeys(app.clone()))?,
-    }
-    .ok_or("native.ai.access.required")?;
-    decode_connection(&bytes)
+    connections::read(storage, &OsKeys(app.clone()), id)
 }
 fn load_connection_for_use(
     storage: &Storage,
@@ -1066,6 +1070,9 @@ fn mutate_preferences<T>(
 fn decode_connection(bytes: &[u8]) -> Result<Connection, String> {
     let connection: Connection =
         serde_json::from_slice(bytes).map_err(|_| "native.ai.access.invalidReconnect")?;
+    if connection.catalog.is_some() && connection.catalog_key.is_some() {
+        return Err("native.ai.access.invalidReconnect".into());
+    }
     validate_credentials(&connection)?;
     Ok(connection)
 }
@@ -1578,6 +1585,7 @@ pub async fn ai_save(
             }
             let (config, replacing) = connections::prepare_config(storage, config)?;
             let mut connection = Connection {
+                catalog_key: None,
                 catalog: None,
                 config,
                 key,
@@ -1606,7 +1614,7 @@ pub async fn ai_save(
                 &OsKeys(app.clone()),
                 &app.state::<Ai>(),
                 &scope,
-                &connection,
+                &mut connection,
                 replacing,
             )?;
             model::initialize(
@@ -1990,10 +1998,7 @@ fn credential_snapshot(
     let bytes = storage
         .load_captured_connection(keys, &manifest, &record)?
         .ok_or("native.ai.access.required")?;
-    let authenticated = decode_connection(&bytes)?;
-    if serde_json::to_value(&authenticated).map_err(|_| KEY_ERROR)?
-        != serde_json::to_value(connection).map_err(|_| KEY_ERROR)?
-    {
+    if &connections::decode(storage, &bytes)? != connection {
         return Err("native.ai.access.changedDuringTurn".into());
     }
     Ok(CredentialSnapshot { manifest, record })
@@ -2469,6 +2474,7 @@ pub(crate) mod tests {
     }
     pub(super) fn connection() -> Connection {
         Connection {
+            catalog_key: None,
             catalog: None,
             config: Config {
                 connection_id: None,
@@ -2553,6 +2559,7 @@ pub(crate) mod tests {
 
     fn browser_connection(expires: u64) -> Connection {
         Connection {
+            catalog_key: None,
             catalog: None,
             config: Config {
                 connection_id: None,

@@ -69,7 +69,7 @@ pub(super) fn diagnostic_error(
     ERROR.into()
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum RefreshBlock {
     Retryable,
@@ -77,7 +77,7 @@ pub enum RefreshBlock {
     Rejected,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Credential {
     pub access: String,

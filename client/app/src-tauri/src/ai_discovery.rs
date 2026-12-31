@@ -1,6 +1,5 @@
 use super::*;
 use crate::workspaces::{AuthorizationSession, with_authorization_session};
-use sha2::{Digest, Sha256};
 use situate_core::ai_storage::connections::Record;
 use std::collections::HashSet;
 
@@ -220,27 +219,16 @@ fn due(catalog: &Catalog, now: u64) -> bool {
     })
 }
 
-pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(), String> {
+pub(super) fn attach(connection: &mut Connection, mut observed: Catalog) -> Result<(), String> {
     let checked = Some(unix_seconds());
-    let fits = |connection: &Connection| -> Result<bool, String> {
-        Ok(serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?.len()
-            <= situate_core::ai_storage::connections::CONNECTION_BYTES)
-    };
-    if observed.source != Source::Unknown {
-        let previous = connection.catalog.replace(Catalog {
-            checked_at: checked,
-            ..observed
-        });
-        if fits(connection)? {
-            return Ok(());
-        }
-        connection.catalog = previous;
-    }
-    // Throttle failed and oversized observations without discarding the last usable models.
-    let previous = connection.catalog.clone();
-    connection.catalog.get_or_insert_default().checked_at = checked;
-    if !fits(connection)? {
-        connection.catalog = previous;
+    observed.checked_at = checked;
+    if observed.source != Source::Unknown
+        && serde_json::to_vec(&observed).map_err(|_| KEY_ERROR)?.len()
+            <= situate_core::ai_storage::connections::CATALOG_BYTES
+    {
+        connection.catalog = Some(observed);
+    } else {
+        connection.catalog.get_or_insert_default().checked_at = checked;
     }
     Ok(())
 }
@@ -288,32 +276,6 @@ fn capture_record(
     }
     Ok(record)
 }
-fn store_observation(
-    storage: &Storage,
-    keys: &impl KeyStore,
-    expected: &situate_core::ai_storage::connections::Record,
-    connection: &mut Connection,
-    observed: Catalog,
-) -> Result<Status, String> {
-    ensure_unchanged(storage, expected)?;
-    if expected.config != serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)? {
-        return Err("native.ai.catalog.connectionChanged".into());
-    }
-    attach(connection, observed)?;
-    storage.save_connection(
-        keys,
-        connection
-            .config
-            .connection_id
-            .as_deref()
-            .ok_or(KEY_ERROR)?,
-        serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)?,
-        &serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?,
-        true,
-    )?;
-    model::initialize(storage, &connection.config, &catalog(connection))?;
-    Ok(status(storage, connection, false))
-}
 pub(super) fn finish_setup(
     storage: &Storage,
     app: &tauri::AppHandle,
@@ -321,13 +283,14 @@ pub(super) fn finish_setup(
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
     let observed = fetch_for_app(app, connection);
-    store_observation(
+    persist_refresh(
         storage,
         &OsKeys(app.clone()),
         &expected,
         connection,
         observed,
     )
+    .map(|(status, _)| status)
 }
 #[tauri::command]
 pub async fn ai_check_model_catalog(
@@ -364,29 +327,32 @@ pub async fn ai_check_model_catalog(
     });
 }
 
-fn catalog_fingerprint(
-    storage: &Storage,
-    keys: &impl KeyStore,
-    id: &str,
-) -> Result<[u8; 32], String> {
-    let bytes = storage.load_connection(keys, id)?.ok_or(KEY_ERROR)?;
-    Ok(Sha256::digest(bytes).into())
-}
-
 fn persist_refresh(
     storage: &Storage,
     keys: &impl KeyStore,
     record: &Record,
-    fingerprint: [u8; 32],
     connection: &mut Connection,
     observed: Catalog,
 ) -> Result<(Status, bool), String> {
     ensure_unchanged(storage, record)?;
-    if catalog_fingerprint(storage, keys, &record.id)? != fingerprint {
-        return Err("native.ai.catalog.connectionChanged".into());
-    }
+    let snapshot = if connection.catalog_key.is_none() {
+        Some(credential_snapshot(storage, connection, keys)?)
+    } else {
+        if &connections::read(storage, keys, Some(&record.id))? != connection {
+            return Err("native.ai.catalog.connectionChanged".into());
+        }
+        None
+    };
     let previous = self::observed(connection);
-    let status = store_observation(storage, keys, record, connection, observed)?;
+    attach(connection, observed)?;
+    if let Some(snapshot) = snapshot {
+        connections::migrate_catalog(storage, connection)?;
+        save_rotated_credentials(storage, keys, &snapshot, &connection.encoded()?)?;
+    } else {
+        connections::write_catalog(storage, connection)?;
+    }
+    model::initialize(storage, &connection.config, &catalog(connection))?;
+    let status = status(storage, connection, false);
     let saved = self::observed(connection);
     let changed = saved.source != previous.source
         || saved.models != previous.models
@@ -427,7 +393,6 @@ fn refresh_catalog(
         {
             return Ok(None);
         }
-        let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;
         let renewed = if expired {
             let context = conversations::Context::new(
                 app.clone(),
@@ -462,8 +427,7 @@ fn refresh_catalog(
             with_authorization_session(app, window, session, |location| {
                 let storage = unrecovered_storage(app, location)?;
                 let record = capture_record(&storage, &connection)?;
-                let fingerprint = catalog_fingerprint(&storage, &keys, &id)?;
-                Ok((record, fingerprint, connection))
+                Ok((record, connection))
             })
         });
         (permit, lock, snapshot, expired)
@@ -472,21 +436,15 @@ fn refresh_catalog(
         lock,
         || {
             drop(permit);
-            let (record, fingerprint, mut connection) = snapshot?;
+            let (record, mut connection) = snapshot?;
             let observed = fetch_for_app(app, &connection);
             let _gate = gate()?;
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
                 let _lock = storage.lock_credentials()?;
                 let _preferences = storage.lock_preferences()?;
-                let (mut status, changed) = persist_refresh(
-                    &storage,
-                    &keys,
-                    &record,
-                    fingerprint,
-                    &mut connection,
-                    observed,
-                )?;
+                let (mut status, changed) =
+                    persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
                 state.apply_access_issue(scope, &connection, &mut status)?;
                 Ok(Some((status, changed)))
             })

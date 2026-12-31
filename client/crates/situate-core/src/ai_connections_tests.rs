@@ -238,6 +238,7 @@ fn renewal_metadata_does_not_expand_the_base_credential_budget() {
         let size = CONNECTION_BYTES + extra - serde_json::to_vec(&value).unwrap().len();
         value["oauth"]["access"] = Value::String("x".repeat(size));
         value["oauth"]["refreshBlock"] = Value::String(marker.into());
+        value["catalogKey"] = serde_json::to_value(CatalogKey::new().unwrap()).unwrap();
         serde_json::to_vec(&value).unwrap()
     }
     for marker in ["unconfirmed", "rejected", "retryable"] {

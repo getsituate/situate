@@ -42,7 +42,8 @@ pub(crate) fn configure(
         (config, true)
     };
     if first_launch {
-        let connection = Connection {
+        let mut connection = Connection {
+            catalog_key: None,
             catalog: Some(discovery::Catalog {
                 source: discovery::Source::Provider,
                 models: vec![model_id.into(), "gpt-4.1".into()],
@@ -63,7 +64,7 @@ pub(crate) fn configure(
             &OsKeys(app.clone()),
             &app.state::<Ai>(),
             &location.id,
-            &connection,
+            &mut connection,
             replacing,
         )?;
     }

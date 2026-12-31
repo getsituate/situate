@@ -7,7 +7,7 @@ const KEY_ID_END: usize = 1 + 32;
 const HEADER: usize = KEY_ID_END + 12;
 const TAG: usize = 16;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct CatalogKey(Zeroizing<[u8; 32]>);
 
 impl CatalogKey {

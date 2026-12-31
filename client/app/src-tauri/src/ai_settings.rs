@@ -557,12 +557,7 @@ pub(super) fn load_connection_settings(
     keys: &impl KeyStore,
     connection_id: Option<&str>,
 ) -> Result<WorkspaceAiSettings, String> {
-    let bytes = match connection_id {
-        Some(id) => storage.load_connection(keys, id)?,
-        None => storage.load(keys)?,
-    }
-    .ok_or("native.ai.access.required")?;
-    let connection = decode_connection(&bytes)?;
+    let connection = connections::read(storage, keys, connection_id)?;
     initialize(
         storage,
         &connection.config,

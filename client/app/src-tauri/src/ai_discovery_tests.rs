@@ -344,6 +344,7 @@ fn observed_ids_resolve_symbolic_defaults_without_rewriting_preferences() {
     let choice: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(choice["settings"]["chat"]["model"], "recommended");
     let connection = Connection {
+        catalog_key: None,
         config: config.clone(),
         key: "synthetic".into(),
         oauth: None,
@@ -474,22 +475,35 @@ impl Workspace {
                 &self.keys,
                 connection.config.connection_id.as_deref().unwrap(),
                 serde_json::to_value(&connection.config).unwrap(),
-                &serde_json::to_vec(connection).unwrap(),
+                &legacy_bytes(connection),
                 replacing,
             )
             .unwrap();
     }
     fn load(&self, id: &str) -> Connection {
-        decode_connection(
-            &self
-                .storage()
-                .load_connection(&self.keys, id)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap()
+        connections::read(&self.storage(), &self.keys, Some(id)).unwrap()
+    }
+    fn cache_path(&self, id: &str) -> std::path::PathBuf {
+        let workspace = self
+            .storage()
+            .connection_manifest()
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        self.device
+            .path()
+            .join(format!("catalog-v1-{workspace}-{id}"))
     }
 }
+fn legacy_bytes(connection: &Connection) -> Vec<u8> {
+    let mut value = serde_json::to_value(connection).unwrap();
+    value.as_object_mut().unwrap().remove("catalogKey");
+    if let Some(catalog) = &connection.catalog {
+        value["catalog"] = json!(catalog);
+    }
+    serde_json::to_vec(&value).unwrap()
+}
+
 fn store_observation(
     storage: &Storage,
     keys: &impl KeyStore,
@@ -497,10 +511,11 @@ fn store_observation(
     observed: Catalog,
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
-    super::store_observation(storage, keys, &expected, connection, observed)
+    persist_refresh(storage, keys, &expected, connection, observed).map(|(status, _)| status)
 }
 fn browser() -> Connection {
     Connection {
+        catalog_key: None,
         config: config("openai", AuthKind::Oauth),
         key: String::new(),
         catalog: None,
@@ -515,6 +530,201 @@ fn browser() -> Connection {
         }),
     }
 }
+#[test]
+fn legacy_catalog_migration_survives_failed_publication_and_skipped_releases() {
+    for catalog in [
+        json!({"source":"account","models":["gpt-4o-mini"]}),
+        json!({"source":"account","models":["gpt-4o-mini"],"checked_at":10,
+            "selectable":[{"id":"gpt-4o-mini","contextWindow":8192,"maxTokens":4096}]}),
+    ] {
+        let workspace = Workspace::new();
+        let storage = workspace.storage();
+        let lock = storage.lock_credentials().unwrap();
+        let config = config("openai", AuthKind::ApiKey);
+        let id = config.connection_id.as_deref().unwrap();
+        let legacy = json!({"config":config, "catalog":catalog, "key":"synthetic-key"});
+        let original = serde_json::to_vec(&legacy).unwrap();
+        storage
+            .save_connection(
+                &workspace.keys,
+                id,
+                legacy["config"].clone(),
+                &original,
+                false,
+            )
+            .unwrap();
+        let mut connection = workspace.load(id);
+        assert_eq!(json!(connection.catalog), catalog);
+        model::save_observed(
+            &storage,
+            &config,
+            "gpt-4o-mini".into(),
+            &self::catalog(&connection),
+        )
+        .unwrap();
+        let settings = storage.read_connection_settings(id).unwrap().unwrap();
+        let path = workspace.cache_path(id);
+        std::fs::create_dir(&path).unwrap();
+        assert!(
+            store_observation(
+                &storage,
+                &workspace.keys,
+                &mut connection,
+                Catalog::default()
+            )
+            .is_err()
+        );
+        assert_eq!(
+            *storage
+                .load_connection(&workspace.keys, id)
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        std::fs::remove_dir(&path).unwrap();
+
+        workspace
+            .keys
+            .fail_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            store_observation(
+                &storage,
+                &workspace.keys,
+                &mut workspace.load(id),
+                Catalog::default()
+            )
+            .is_err()
+        );
+        assert!(path.is_file());
+        assert_eq!(
+            *storage
+                .load_connection(&workspace.keys, id)
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        drop(lock);
+        workspace
+            .keys
+            .fail_write
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let reopened = workspace.storage();
+        recover_storage(&reopened, &workspace.keys).unwrap();
+        let _lock = reopened.lock_credentials().unwrap();
+        let mut retry = workspace.load(id);
+        assert_eq!(json!(retry.catalog), catalog);
+        store_observation(&reopened, &workspace.keys, &mut retry, Catalog::default()).unwrap();
+        let migrated = workspace.load(id);
+        let saved = json!(migrated.catalog);
+        assert_eq!(saved["models"], catalog["models"]);
+        assert_eq!(saved["selectable"], catalog["selectable"]);
+        assert!(migrated.catalog_key.is_some());
+        assert_eq!(
+            reopened.read_connection_settings(id).unwrap().unwrap(),
+            settings
+        );
+        assert_eq!(
+            model::required(&reopened, &config).unwrap().model,
+            "gpt-4o-mini"
+        );
+    }
+}
+
+#[test]
+fn catalog_writes_leave_the_grant_untouched_and_reject_late_results() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let state = Ai::default();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    let secret = || {
+        storage
+            .load_connection(&workspace.keys, &id)
+            .unwrap()
+            .unwrap()
+    };
+    let before = secret();
+    let mut stale = workspace.load(&id);
+    let list = Catalog {
+        source: Source::Account,
+        models: (0..1900)
+            .map(|i| format!("synthetic-model-{i:020}"))
+            .collect(),
+        ..Catalog::default()
+    };
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    store_observation(&storage, &workspace.keys, &mut connection, list.clone()).unwrap();
+    assert_eq!(workspace.load(&id).catalog.unwrap().models, list.models);
+    assert_eq!(secret(), before);
+    assert_eq!(
+        store_observation(&storage, &workspace.keys, &mut stale, Catalog::default())
+            .err()
+            .as_deref(),
+        Some("native.ai.catalog.connectionChanged")
+    );
+    workspace
+        .keys
+        .fail_write
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut replacement = browser();
+    replacement.config = connection.config.clone();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut replacement,
+        true,
+    )
+    .unwrap();
+    assert!(workspace.load(&id).catalog.is_none());
+    assert!(store_observation(&storage, &workspace.keys, &mut connection, list).is_err());
+    assert!(workspace.load(&id).catalog.is_none());
+}
+
+#[test]
+fn unreadable_legacy_records_are_not_migrated() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let config = config("openai", AuthKind::Oauth);
+    let id = config.connection_id.as_deref().unwrap();
+    let legacy = json!({"config":config,"key":"","codex":{"access":"synthetic"}});
+    let original = serde_json::to_vec(&legacy).unwrap();
+    storage
+        .save_connection(
+            &workspace.keys,
+            id,
+            legacy["config"].clone(),
+            &original,
+            false,
+        )
+        .unwrap();
+    assert!(connections::read(&storage, &workspace.keys, Some(id)).is_err());
+    assert_eq!(
+        *storage
+            .load_connection(&workspace.keys, id)
+            .unwrap()
+            .unwrap(),
+        original
+    );
+    assert!(!workspace.cache_path(id).exists());
+}
+
 #[test]
 fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced() {
     let workspace = Workspace::new();
@@ -696,7 +906,7 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
             &workspace.keys,
             &state,
             "garden",
-            &connection,
+            &mut connection,
             true
         )
         .is_err()
@@ -708,11 +918,11 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
         &workspace.keys,
         &state,
         "garden",
-        &connection,
+        &mut connection,
         true,
     )
     .unwrap();
-    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    std::fs::create_dir(workspace.cache_path(&id)).unwrap();
     assert!(
         store_observation(
             &storage,
@@ -722,6 +932,7 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
         )
         .is_err()
     );
+    std::fs::remove_dir(workspace.cache_path(&id)).unwrap();
     assert_eq!(workspace.load(&id).oauth.unwrap().refresh, "replacement");
     assert!(!state.is_rejected("garden", &connection).unwrap());
     assert!(
@@ -1003,7 +1214,6 @@ fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
     )
     .unwrap();
     let record = capture_record(&storage, &renewed).unwrap();
-    let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &id).unwrap();
     assert!(due(&catalog(&renewed), unix_seconds()));
     let mut scheduled = None;
     native_model::publish_renewal(
@@ -1014,7 +1224,6 @@ fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
                 &storage,
                 &workspace.keys,
                 &record,
-                fingerprint,
                 &mut renewed,
                 Catalog::default(),
             )
@@ -1040,7 +1249,7 @@ fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
     let oversized = Catalog {
         source: Source::Account,
         models: (0..1900)
-            .map(|i| format!("synthetic-model-{i:020}"))
+            .map(|i| format!("synthetic-model-{i:01200}"))
             .collect(),
         ..Catalog::default()
     };
@@ -1056,12 +1265,10 @@ fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
         (oversized, models, false),
     ] {
         let record = capture_record(&storage, &connection).unwrap();
-        let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &id).unwrap();
         let (_, changed) = persist_refresh(
             &storage,
             &workspace.keys,
             &record,
-            fingerprint,
             &mut connection,
             observed,
         )
@@ -1087,7 +1294,7 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
             .collect(),
         ..Catalog::default()
     });
-    let extra = 65_536 - serde_json::to_vec(&connection).unwrap().len();
+    let extra = 65_536 - legacy_bytes(&connection).len();
     for model in connection
         .catalog
         .as_mut()
@@ -1098,7 +1305,7 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
     {
         model.push('x');
     }
-    let full = serde_json::to_vec(&connection).unwrap();
+    let full = legacy_bytes(&connection);
     assert_eq!(full.len(), 65_536);
     workspace.save(&connection, false);
     let snapshot =
@@ -1115,7 +1322,7 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
         Err("native.ai.response.stopped".into()),
     );
     assert_eq!(result.err().as_deref(), Some("native.ai.response.stopped"));
-    assert_eq!(serde_json::to_vec(&workspace.load(&id)).unwrap(), full);
+    assert_eq!(legacy_bytes(&workspace.load(&id)), full);
     let mut retry = workspace.load(&id);
     let catalog = retry.catalog.clone();
     let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
@@ -1140,6 +1347,7 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
     native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(larger)).unwrap();
     let saved = workspace.load(&id);
     saved.check_renewal().unwrap();
+    assert_eq!(saved.catalog, catalog);
     assert_eq!(
         saved.oauth.unwrap().refresh,
         "longer-synthetic-refresh-token"
@@ -1211,6 +1419,7 @@ async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_t
         .await
         .unwrap();
     let mut connection = Connection {
+        catalog_key: None,
         config: config("openrouter", AuthKind::ApiKey),
         key: "synthetic-key".into(),
         oauth: None,
@@ -1446,10 +1655,8 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
     )
     .await;
     assert_eq!(observed.source, Source::Unknown);
-    workspace
-        .keys
-        .fail_write
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cache = workspace.cache_path(&id);
+    std::fs::create_dir(&cache).unwrap();
     assert!(
         store_observation(
             &workspace.storage(),
@@ -1459,10 +1666,8 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
         )
         .is_err()
     );
-    workspace
-        .keys
-        .fail_write
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    std::fs::remove_dir(cache).unwrap();
+    let mut restored = workspace.load(&id);
     assert_eq!(
         workspace.load(&id).oauth.unwrap().refresh,
         "rotated-refresh"
@@ -1874,8 +2079,7 @@ async fn external_configuration_and_selection_edits_during_discovery_are_not_rep
             Duration::from_secs(1),
         )
         .await;
-        let result =
-            super::store_observation(&storage, &workspace.keys, &expected, &mut first, observed);
+        let result = persist_refresh(&storage, &workspace.keys, &expected, &mut first, observed);
         if changed_config {
             assert_eq!(
                 result.err().as_deref(),
@@ -1926,13 +2130,22 @@ fn catalog_refresh_does_not_overwrite_credentials_renewed_during_discovery() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
     let mut captured = browser();
-    workspace.save(&captured, false);
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut captured,
+        false,
+    )
+    .unwrap();
     let record = capture_record(&storage, &captured).unwrap();
-    let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &record.id).unwrap();
 
     let mut renewed = workspace.load(&record.id);
-    renewed.oauth.as_mut().unwrap().expires = u64::MAX;
-    workspace.save(&renewed, true);
+    let mut grant = renewed.oauth.clone().unwrap();
+    grant.expires = u64::MAX;
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut renewed).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, renewed, Ok(grant)).unwrap();
     assert!(storage.connection_record(&record.id).unwrap() == record);
 
     let _lock = storage.lock_credentials().unwrap();
@@ -1940,7 +2153,6 @@ fn catalog_refresh_does_not_overwrite_credentials_renewed_during_discovery() {
         &storage,
         &workspace.keys,
         &record,
-        fingerprint,
         &mut captured,
         Catalog {
             source: Source::Account,

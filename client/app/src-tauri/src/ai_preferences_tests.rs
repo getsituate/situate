@@ -48,21 +48,14 @@ impl Fixture {
             serde_json::from_value(json!({"provider":"openai","auth":"api_key","endpoint":null}))
                 .unwrap();
         let (config, _) = connections::prepare_config(&storage, config).unwrap();
-        let connection = Connection {
+        let mut connection = Connection {
+            catalog_key: None,
             catalog: Some(discovery::Catalog::static_models(&config)),
             config,
             key: "synthetic".into(),
             oauth: None,
         };
-        storage
-            .save_connection(
-                &self.keys,
-                connection.config.connection_id.as_deref().unwrap(),
-                serde_json::to_value(&connection.config).unwrap(),
-                &serde_json::to_vec(&connection).unwrap(),
-                false,
-            )
-            .unwrap();
+        connections::save(&storage, &self.keys, &Ai::default(), "scope", &mut connection, false).unwrap();
         initialize(
             &storage,
             &connection.config,

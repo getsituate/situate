@@ -37,12 +37,8 @@ fn record_status(
         status.reason = Some("native.ai.storage.publicationConflict".into());
         return Ok(status);
     }
-    let available = model::validate_config(&config).and_then(|()| {
-        let bytes = storage
-            .load_connection(&OsKeys(app.clone()), &record.id)?
-            .ok_or_else(|| "native.ai.access.required".to_owned())?;
-        decode_connection(&bytes)
-    });
+    let available = model::validate_config(&config)
+        .and_then(|()| read(storage, &OsKeys(app.clone()), Some(&record.id)));
     match available {
         Ok(connection) => {
             status = discovery::status(storage, &connection, false);
@@ -368,14 +364,68 @@ pub async fn ai_select_conversation_thinking(
     .await
     .map_err(|_| KEY_ERROR.to_owned())?
 }
+pub(super) fn read(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    id: Option<&str>,
+) -> Result<Connection, String> {
+    let bytes = match id {
+        Some(id) => storage.load_connection(keys, id)?,
+        None => storage.load(keys)?,
+    }
+    .ok_or("native.ai.access.required")?;
+    decode(storage, &bytes)
+}
+
+pub(super) fn decode(storage: &Storage, bytes: &[u8]) -> Result<Connection, String> {
+    let mut connection = decode_connection(bytes)?;
+    if let Some(key) = &connection.catalog_key {
+        let id = connection
+            .config
+            .connection_id
+            .as_deref()
+            .ok_or(KEY_ERROR)?;
+        connection.catalog = storage
+            .load_connection_catalog(id, key)?
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| "native.ai.storage.invalid"))
+            .transpose()?;
+    }
+    Ok(connection)
+}
+
+pub(super) fn write_catalog(storage: &Storage, connection: &Connection) -> Result<(), String> {
+    if let Some(catalog) = &connection.catalog {
+        storage.save_connection_catalog(
+            connection
+                .config
+                .connection_id
+                .as_deref()
+                .ok_or(KEY_ERROR)?,
+            connection.catalog_key.as_ref().ok_or(KEY_ERROR)?,
+            &serde_json::to_vec(catalog).map_err(|_| KEY_ERROR)?,
+        )?;
+    }
+    Ok(())
+}
+
+// The inline copy stays authoritative until its replacement has been verified.
+pub(super) fn migrate_catalog(
+    storage: &Storage,
+    connection: &mut Connection,
+) -> Result<(), String> {
+    connection.catalog_key = Some(CatalogKey::new()?);
+    write_catalog(storage, connection)
+}
+
 pub(super) fn save(
     storage: &Storage,
     keys: &impl KeyStore,
     state: &Ai,
     scope: &str,
-    connection: &Connection,
+    connection: &mut Connection,
     replacing: bool,
 ) -> Result<(), String> {
+    connection.catalog_key = Some(CatalogKey::new()?);
     let id = connection
         .config
         .connection_id
@@ -385,8 +435,9 @@ pub(super) fn save(
         keys,
         id,
         serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)?,
-        &serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?,
+        &connection.encoded()?,
         replacing,
     )?;
-    state.clear_rejected(scope, Some(id))
+    state.clear_rejected(scope, Some(id))?;
+    write_catalog(storage, connection)
 }
