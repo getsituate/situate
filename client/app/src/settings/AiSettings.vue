@@ -64,7 +64,10 @@ function thinkingLabel(level: ThinkingLevel): string {
       return t("settings.ai.thinking.max");
   }
 }
-const props = defineProps<{ workspaceScope?: string }>();
+const props = withDefaults(
+  defineProps<{ workspaceScope?: string; visible?: boolean }>(),
+  { visible: true },
+);
 const emit = defineEmits<{
   saved: [settings: WorkspaceAiSettings];
   connect: [];
@@ -79,7 +82,7 @@ const service = computed(() =>
 );
 const status = ref<Status | null>(null);
 useCatalogRefresh(
-  () => props.workspaceScope,
+  () => (props.visible ? props.workspaceScope : undefined),
   () => status.value?.config?.connectionId,
 );
 const editingConnection = ref(false);
@@ -162,13 +165,12 @@ async function refresh(
     }
     if (request !== revision) return;
   }
-  const selectedStatus = refreshPending ? undefined : discovered;
   refreshPending = false;
   connectionsLoading.value = true;
   connectionError.value = "";
   statusError.value = false;
   const [selected, items] = await Promise.allSettled([
-    selectedStatus ?? getStatus(scope),
+    getStatus(scope),
     listConnections(scope),
   ]);
   if (request !== revision) return;

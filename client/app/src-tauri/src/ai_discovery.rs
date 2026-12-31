@@ -1,3 +1,4 @@
+use super::connections::CatalogRead;
 use super::*;
 use crate::workspaces::{AuthorizationSession, with_authorization_session};
 use situate_core::ai_storage::connections::Record;
@@ -316,6 +317,30 @@ pub async fn ai_check_model_catalog(
         return;
     };
     super::models_dev::refresh(&app);
+    schedule_check(app, window, scope, session, connection_id);
+}
+
+pub(super) fn check_after_renewal(context: &conversations::Context, connection: &Connection) {
+    if let Some(id) = &connection.config.connection_id
+        && due(&observed(connection), unix_seconds())
+    {
+        schedule_check(
+            context.app.clone(),
+            context.window.clone(),
+            context.scope.clone(),
+            context.authorization.clone(),
+            id.clone(),
+        );
+    }
+}
+
+fn schedule_check(
+    app: tauri::AppHandle,
+    window: String,
+    scope: String,
+    session: AuthorizationSession,
+    connection_id: String,
+) {
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(Some((_, true))) =
             refresh_catalog(&app, &window, &session, &scope, Some(&connection_id), false)
@@ -349,9 +374,12 @@ fn persist_refresh(
     let snapshot = if connection.catalog_key.is_none() {
         Some(credential_snapshot(storage, connection, keys)?)
     } else {
-        let rebuild = observed.source != Source::Unknown && connection.catalog.is_none();
-        if &connections::read_for_discovery(storage, keys, Some(&record.id), rebuild)? != connection
-        {
+        let mode = if observed.source != Source::Unknown && connection.catalog.is_none() {
+            CatalogRead::Repair
+        } else {
+            CatalogRead::Strict
+        };
+        if &connections::read_with_catalog(storage, keys, Some(&record.id), mode)? != connection {
             return Err("native.ai.catalog.connectionChanged".into());
         }
         None
@@ -418,8 +446,13 @@ fn refresh_catalog(
                 let storage = credential_storage(app, location)?;
                 let lock = storage.lock_credentials()?;
                 storage.upgrade_connection_for_use(&keys, connection_id)?;
+                let mode = if manual {
+                    CatalogRead::Repair
+                } else {
+                    CatalogRead::Strict
+                };
                 let connection =
-                    connections::read_for_discovery(&storage, &keys, connection_id, manual)?;
+                    connections::read_with_catalog(&storage, &keys, connection_id, mode)?;
                 connection.check_renewal()?;
                 Ok((storage, lock, connection))
             })?;

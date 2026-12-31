@@ -939,7 +939,8 @@ fn explicit_refresh_repairs_a_damaged_catalog_without_replacing_the_grant() {
         .unwrap();
     std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
     let mut retry =
-        connections::read_for_discovery(&storage, &workspace.keys, Some(&id), true).unwrap();
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Repair)
+            .unwrap();
     assert!(store_observation(&storage, &workspace.keys, &mut retry, Catalog::default()).is_err());
     assert_eq!(std::fs::read(workspace.cache_path(&id)).unwrap(), b"bad");
     std::fs::write(
@@ -948,7 +949,8 @@ fn explicit_refresh_repairs_a_damaged_catalog_without_replacing_the_grant() {
     )
     .unwrap();
     let mut retry =
-        connections::read_for_discovery(&storage, &workspace.keys, Some(&id), true).unwrap();
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Repair)
+            .unwrap();
     let list = Catalog {
         source: Source::Account,
         models: vec!["gpt-4o-mini".into()],
@@ -983,7 +985,10 @@ fn reconnect_replaces_a_truncated_catalog_without_reading_it() {
     )
     .unwrap();
     std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
-    assert!(connections::read(&storage, &workspace.keys, Some(&id)).is_err());
+    assert!(
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Strict)
+            .is_err()
+    );
     connection.oauth.as_mut().unwrap().refresh = "replacement".into();
     connections::save(
         &storage,
@@ -1033,8 +1038,11 @@ fn a_catalog_write_failure_does_not_undo_api_key_setup() {
     )
     .unwrap();
     assert!(connection.catalog.is_none());
-    std::fs::remove_dir(cache).unwrap();
-    assert_eq!(workspace.load(&id).key, "synthetic");
+    let saved = workspace.load(&id);
+    assert_eq!(saved.key, "synthetic");
+    let status = setup_status(&storage, &saved);
+    assert!(status.available);
+    assert_eq!(status.catalog.source, Source::Unknown);
     assert_eq!(
         storage
             .connection_manifest()
@@ -2213,6 +2221,18 @@ async fn changed_or_removed_record_after_refresh_dispatch_retains_the_returned_g
                 .id,
             first_id
         );
+        for mode in [
+            CatalogRead::Strict,
+            CatalogRead::Repair,
+            CatalogRead::Optional,
+        ] {
+            assert_eq!(
+                connections::read_with_catalog(&reopened, &workspace.keys, Some(&first_id), mode)
+                    .err()
+                    .as_deref(),
+                Some("native.ai.storage.publicationConflict")
+            );
+        }
         assert_eq!(workspace.keys.values.lock().unwrap().len(), 3);
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked = called.clone();

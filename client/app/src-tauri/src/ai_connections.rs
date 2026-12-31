@@ -28,29 +28,19 @@ fn record_status(
 ) -> Result<Status, String> {
     let config: Config =
         serde_json::from_value(record.config.clone()).map_err(|_| "native.ai.storage.invalid")?;
-    let mut status = model::status(storage, &config);
-    if storage
-        .conflicting_connection_publication()?
-        .is_some_and(|pending| pending.id == record.id)
-    {
-        status.available = false;
-        status.reason = Some("native.ai.storage.publicationConflict".into());
-        return Ok(status);
-    }
     let available = model::validate_config(&config)
         .and_then(|()| read(storage, &OsKeys(app.clone()), Some(&record.id)));
     match available {
-        Ok(connection) => {
-            status = app
-                .state::<Ai>()
-                .connection_status(storage, scope, &connection)?;
-        }
+        Ok(connection) => app
+            .state::<Ai>()
+            .connection_status(storage, scope, &connection),
         Err(reason) => {
+            let mut status = model::status(storage, &config);
             status.available = false;
             status.reason = Some(reason);
+            Ok(status)
         }
     }
-    Ok(status)
 }
 #[tauri::command]
 pub async fn ai_status(
@@ -364,32 +354,57 @@ pub async fn ai_select_conversation_thinking(
     .await
     .map_err(|_| KEY_ERROR.to_owned())?
 }
+fn has_conflict(storage: &Storage, id: &str) -> Result<bool, String> {
+    Ok(storage
+        .conflicting_connection_publication()?
+        .is_some_and(|pending| pending.id == id))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CatalogRead {
+    Optional,
+    Strict,
+    Repair,
+}
+
 pub(super) fn read(
     storage: &Storage,
     keys: &impl KeyStore,
     id: Option<&str>,
 ) -> Result<Connection, String> {
-    read_for_discovery(storage, keys, id, false)
+    read_with_catalog(storage, keys, id, CatalogRead::Optional)
 }
 
-pub(super) fn read_for_discovery(
+pub(super) fn read_with_catalog(
     storage: &Storage,
     keys: &impl KeyStore,
     id: Option<&str>,
-    allow_rebuild: bool,
+    mode: CatalogRead,
 ) -> Result<Connection, String> {
+    if let Some(id) = id
+        && has_conflict(storage, id)?
+    {
+        return Err("native.ai.storage.publicationConflict".into());
+    }
     let bytes = match id {
         Some(id) => storage.load_connection(keys, id)?,
         None => storage.load(keys)?,
     }
     .ok_or("native.ai.access.required")?;
-    decode(storage, &bytes, allow_rebuild)
+    let connection = decode(storage, &bytes, mode)?;
+    if id.is_none()
+        && let Some(id) = &connection.config.connection_id
+        && has_conflict(storage, id)?
+    {
+        return Err("native.ai.storage.publicationConflict".into());
+    }
+    Ok(connection)
 }
 
 pub(super) fn decode(
     storage: &Storage,
     bytes: &[u8],
-    allow_rebuild: bool,
+    mode: CatalogRead,
 ) -> Result<Connection, String> {
     let mut connection = decode_connection(bytes)?;
     if let Some(key) = &connection.catalog_key {
@@ -405,9 +420,10 @@ pub(super) fn decode(
                 })
                 .transpose()
         });
-        connection.catalog = match cached {
-            Err(error) if allow_rebuild && error == "native.ai.storage.invalid" => None,
-            result => result?,
+        connection.catalog = match (mode, cached) {
+            (CatalogRead::Optional, Err(_)) => None,
+            (CatalogRead::Repair, Err(error)) if error == "native.ai.storage.invalid" => None,
+            (_, result) => result?,
         };
     }
     Ok(connection)

@@ -2014,7 +2014,7 @@ fn credential_snapshot(
     let bytes = storage
         .load_captured_connection(keys, &manifest, &record)?
         .ok_or("native.ai.access.required")?;
-    if &connections::decode(storage, &bytes, true)? != connection {
+    if &connections::decode(storage, &bytes, connections::CatalogRead::Optional)? != connection {
         return Err("native.ai.access.changedDuringTurn".into());
     }
     Ok(CredentialSnapshot { manifest, record })

@@ -851,15 +851,21 @@ test("explicit refresh failure keeps the saved model but offers no unobserved mo
     },
   };
   vi.mocked(invoke).mockResolvedValue(saved);
+  const failed: Status = {
+    ...initial,
+    catalog: { source: "unknown", models: [] },
+  };
+  const recovered: Status = {
+    ...initial,
+    catalog: { source: "provider", models: ["gpt-4o-mini"] },
+  };
   vi.mocked(refreshModels)
-    .mockResolvedValueOnce({
-      ...initial,
-      catalog: { source: "unknown", models: [] },
-    })
-    .mockResolvedValueOnce({
-      ...initial,
-      catalog: { source: "provider", models: ["gpt-4o-mini"] },
-    });
+    .mockResolvedValueOnce(failed)
+    .mockResolvedValueOnce(recovered);
+  vi.mocked(getStatus)
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(failed)
+    .mockResolvedValueOnce(recovered);
   const wrapper = mount(AiSettings, {
     props: { workspaceScope: "discovery-refresh" },
   });
@@ -1137,6 +1143,63 @@ test.each([true, false])(
   },
 );
 
+test("a retained settings page checks the catalog when it becomes visible", async () => {
+  vi.mocked(getStatus).mockResolvedValue({
+    config: { provider: "openai", endpoint: null, connectionId: "work" },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  });
+  const wrapper = mount(AiSettings, {
+    props: { workspaceScope: "hidden-catalog", visible: false },
+  });
+  await flushPromises();
+  const checks = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "ai_check_model_catalog");
+  expect(checks()).toHaveLength(0);
+  await wrapper.setProps({ visible: true });
+  expect(checks()).toHaveLength(1);
+  await wrapper.setProps({ visible: false });
+  await wrapper.setProps({ visible: true });
+  expect(checks()).toHaveLength(2);
+});
+
+test("model refresh keeps a selection changed without an event during discovery", async () => {
+  const initial: Status = {
+    config: { provider: "openai", endpoint: null, connectionId: "work" },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  const selected: Status = {
+    ...initial,
+    config: { ...initial.config!, connectionId: "personal" },
+    available: false,
+    reason: "native.ai.access.rejected",
+  };
+  vi.mocked(getStatus)
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValue(selected);
+  vi.mocked(listConnections).mockResolvedValue([initial, selected]);
+  vi.mocked(refreshModels).mockResolvedValue(initial);
+  const wrapper = mount(AiSettings, {
+    props: { workspaceScope: "discovery-selection" },
+  });
+  await flushPromises();
+  await wrapper.get(".model-discovery button").trigger("click");
+  await flushPromises();
+  expect(wrapper.getComponent(AiConnections).props("selected")).toBe(
+    "personal",
+  );
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+});
+
 test("manual discovery and a concurrent renewal share one read of the latest access state", async () => {
   const { first } = twoConnections();
   const scope = "discovery-renewal";
@@ -1229,11 +1292,12 @@ test("model refresh can update the catalog while a response is running", async (
     reason: null,
     catalog: { source: "account", models: ["gpt-4o-mini"] },
   };
-  vi.mocked(getStatus).mockResolvedValue(initial);
-  vi.mocked(refreshModels).mockResolvedValue({
+  const latest: Status = {
     ...initial,
     catalog: { source: "account", models: ["gpt-6.1-sol"] },
-  });
+  };
+  vi.mocked(getStatus).mockResolvedValueOnce(initial).mockResolvedValue(latest);
+  vi.mocked(refreshModels).mockResolvedValue(latest);
   const wrapper = mount(AiSettings, {
     props: { workspaceScope: "discovery-running" },
   });
@@ -1243,7 +1307,7 @@ test("model refresh can update the catalog while a response is running", async (
   await button.trigger("click");
   await flushPromises();
   expect(refreshModels).toHaveBeenCalledWith("discovery-running", "work");
-  expect(getStatus).toHaveBeenCalledTimes(1);
+  expect(getStatus).toHaveBeenCalledTimes(2);
   expect(listConnections).toHaveBeenCalledTimes(2);
   expect(
     wrapper

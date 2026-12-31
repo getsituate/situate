@@ -173,7 +173,9 @@ async fn execute_admitted(
     let connection = match rotation {
         Some((lock, storage)) => {
             let result = refresh(context, storage, connection, token.clone(), diagnostic).await;
-            publish_renewal(lock, || result, || access_changed(context))?
+            let renewed = publish_renewal(lock, || result, || access_changed(context))?;
+            discovery::check_after_renewal(context, &renewed);
+            renewed
         }
         None => connection,
     };

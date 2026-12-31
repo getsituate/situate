@@ -653,6 +653,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           <AiSettings
             v-if="aiVisited"
             v-show="page === 'ai'"
+            :visible="page === 'ai'"
             :key="workspaceScope"
             :workspace-scope="workspaceScope"
             @saved="emit('ai-settings-saved', $event)"
