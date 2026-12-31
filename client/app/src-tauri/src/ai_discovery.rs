@@ -185,9 +185,9 @@ pub(super) fn observed(connection: &Connection) -> Catalog {
 }
 #[path = "ai_model_sources.rs"]
 mod sources;
+use sources::fetch;
 #[cfg(test)]
-use sources::{Protocol, Request, collect, observe, request};
-use sources::{fetch, strategy};
+use sources::{Protocol, Request, collect, observe, request, strategy};
 
 pub(super) fn fetch_for_app(app: &tauri::AppHandle, connection: &Connection) -> Catalog {
     tauri::async_runtime::block_on(async {
@@ -329,26 +329,19 @@ pub(super) fn finish_setup(
         observed,
     )
 }
-pub(super) fn schedule_refresh(
+#[tauri::command]
+pub async fn ai_check_model_catalog(
     app: tauri::AppHandle,
-    window: &str,
+    window: tauri::WebviewWindow,
     scope: String,
-    status: &Status,
+    connection_id: String,
 ) {
+    let window = window.label().to_owned();
+    let Ok(session) = crate::workspaces::authorization_session(&app, &window, &scope) else {
+        return;
+    };
     super::models_dev::refresh(&app);
-    let Some(config) = status.config.as_ref().filter(|_| status.available) else {
-        return;
-    };
-    let Some(id) = config.connection_id.clone() else {
-        return;
-    };
-    if strategy(config).is_err() || !due(&status.catalog, unix_seconds()) {
-        return;
-    }
-    let Ok(session) = crate::workspaces::authorization_session(&app, window, &scope) else {
-        return;
-    };
-    let key = (scope, id);
+    let key = (scope, connection_id);
     let state = app.state::<Ai>();
     let Ok(mut pending) = state.catalog_refreshes.lock() else {
         return;
@@ -357,7 +350,6 @@ pub(super) fn schedule_refresh(
         return;
     }
     drop(pending);
-    let window = window.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let changed = matches!(
             refresh_catalog(&app, &window, &session, &key.0, Some(&key.1), false),
@@ -427,7 +419,12 @@ fn refresh_catalog(
             .oauth
             .as_ref()
             .is_some_and(|grant| grant.expired());
-        if !manual && (expired || !due(&catalog(&connection), unix_seconds())) {
+        model::validate_config(&connection.config)?;
+        if !manual
+            && (expired
+                || state.is_rejected(scope, &connection)?
+                || !due(&observed(&connection), unix_seconds()))
+        {
             return Ok(None);
         }
         let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;

@@ -2817,6 +2817,7 @@ export async function workspaceFixture(
               modelErrors.delete(scope);
               return structuredClone(settings);
             }
+            if (command === "ai_check_model_catalog") return;
             if (command === "ai_status") {
               if (selectionReadbackFailed)
                 throw new Error("Synthetic selection readback failure");
