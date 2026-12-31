@@ -263,6 +263,12 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
     rename(&local, DEVELOPMENT, "My garden");
     append_messages(&remote, ["one".into()]);
     append_image(&remote, "two");
+    let renamed_branch = reconstruct_stream(
+        snapshot(&local).0.as_slice(),
+        &std::env::temp_dir(),
+        STREAM_LIMIT,
+    )
+    .unwrap();
     let branch = reconstruct_stream(
         snapshot(&remote).0.as_slice(),
         &std::env::temp_dir(),
@@ -302,6 +308,30 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
     append_messages(&offline, ["start".into()]);
     append_messages(&offline, ["offline".into()]);
     let published = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let author = open_records(&renamed_branch, "author").unwrap();
+    append_messages(&author, ["after-rename".into()]);
+    let split = step(&capture(&author), &renamed, &published)
+        .expect("retain the continuation after publishing a rename");
+    let second = split.copy_details().unwrap().0.to_owned();
+    split.install(&author, &ChatTrees::default()).unwrap();
+    for (chat, tip) in [(DEVELOPMENT, "after-rename"), (&second, "two")] {
+        assert_eq!(
+            author
+                .read_conversation_metadata(chat)
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some(tip)
+        );
+        assert_eq!(
+            author
+                .read_conversation_entry(chat, "rename-entry")
+                .unwrap()
+                .as_ref(),
+            Some(&action)
+        );
+    }
     let fork =
         step(&capture(&offline), &base, &published).expect("retain the offline continuation");
     let other = fork.copy_details().unwrap().0.to_owned();
@@ -863,6 +893,33 @@ fn deletion_after_two_preservations_uses_the_immediate_predecessor() {
     let change = step(&before, &deleted, &published).unwrap();
     assert!(change.complete && change.copy_details().is_none());
     assert_eq!(change.after, before.digest());
+}
+
+#[test]
+fn archive_and_restore_does_not_conflict_with_deletion_in_either_direction() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let restored = a.storage();
+    let deleted = b.storage();
+    for store in [&restored, &deleted] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&restored, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&deleted, STREAM_LIMIT).unwrap();
+    restored.set_conversation_archived("notes", true).unwrap();
+    restored.set_conversation_archived("notes", false).unwrap();
+    deleted.delete_conversation("notes").unwrap();
+    let here = left.git_snapshot(&restored, STREAM_LIMIT).unwrap();
+    let there = right.git_snapshot(&deleted, STREAM_LIMIT).unwrap();
+    assert_ne!(base.digest(), here.digest());
+    for (store, local, incoming) in [(&restored, &here, &there), (&deleted, &there, &here)] {
+        let change = step(local, &base, incoming).expect("respect the deletion");
+        assert!(change.complete && change.copy_details().is_none());
+        change.install(store, &ChatTrees::default()).unwrap();
+        assert_eq!(capture(store).digest(), there.digest());
+    }
 }
 
 #[test]

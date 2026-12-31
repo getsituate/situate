@@ -179,94 +179,106 @@ fn divergent_child(
     incoming: &ConversationMetadata,
     shared_empty_history: bool,
 ) -> io::Result<Option<String>> {
-    let parse_entry =
-        |line: &[u8]| serde_json::from_slice::<HistoryEntry>(line).map_err(|_| invalid());
     let mut common = false;
     let (first_left, first_right) = loop {
         match (left.next()?, right.next()?) {
-            (Some(local), Some(remote)) if local == remote => {
-                common = true;
-            }
-            (Some(local), Some(remote)) => break (parse_entry(local)?, parse_entry(remote)?),
+            (Some(local), Some(remote)) if local == remote => common = true,
+            (Some(local), Some(remote)) => break (tail_entry(local)?, tail_entry(remote)?),
             _ => return Ok(None),
         }
     };
-    let parent = if !common {
-        // A newly created chat may have no messages when the first two
-        // independent actions rename it or change its development mode.
-        let metadata_action = |entry: &HistoryEntry| {
-            entry.kind == "action"
-                && matches!(
-                    entry.data["action"]["type"].as_str(),
-                    Some("renameTitle" | "setDevelopmentMode")
-                )
-        };
-        if !shared_empty_history
-            && (!metadata_action(&first_left) || !metadata_action(&first_right))
-        {
-            return Ok(None);
-        }
-        None
-    } else {
-        // Both graphs have already verified parent-before-child ordering.
-        // The last shared line can be a receipt on an unselected sibling.
-        let first = if super::addition::rename_action(&first_left) {
-            &first_right
-        } else {
-            &first_left
-        };
-        let Some(parent) = first.parent_id.clone() else {
-            return Ok(None);
-        };
-        Some(parent)
+    let metadata_action = |entry: &HistoryEntry| {
+        entry.kind == "action"
+            && matches!(
+                entry.data["action"]["type"].as_str(),
+                Some("renameTitle" | "setDevelopmentMode")
+            )
     };
-    let mut seen = std::collections::HashSet::new();
-    let child = linear_tail(
+    let mut related = common
+        || shared_empty_history
+        || (metadata_action(&first_left.0) && metadata_action(&first_right.0));
+    // Both graphs have already verified parent-before-child ordering.
+    // The last shared line can be a receipt on an unselected sibling.
+    let first = if first_left.1.is_some() {
+        &first_right
+    } else {
+        &first_left
+    };
+    let parent = first.0.parent_id.clone();
+    if common != parent.is_some() {
+        return Ok(None);
+    }
+    let mut seen = std::collections::HashMap::new();
+    let mut remote_entries = 0usize;
+    if !linear_tail(
+        first_right,
+        right,
+        parent.as_deref(),
+        incoming.selected_entry_id.as_deref(),
+        |id, receipt, selected| {
+            remote_entries += usize::from(selected);
+            seen.insert(id.to_owned(), (receipt, selected)).is_none()
+        },
+    )? {
+        return Ok(None);
+    }
+    // A published rename can be on the selected path here and on a sibling
+    // path there. It is shared history only when the complete lines match.
+    let mut child = None;
+    let valid = linear_tail(
         first_left,
         left,
         parent.as_deref(),
         old.selected_entry_id.as_deref(),
-        |id| seen.insert(id.to_owned()),
+        |id, receipt, selected| {
+            if let Some((other, active)) = seen.remove(id) {
+                if receipt.is_none() || receipt != other {
+                    return false;
+                }
+                related = true;
+                remote_entries -= usize::from(active);
+            } else if selected {
+                child.get_or_insert_with(|| id.to_owned());
+            }
+            true
+        },
     )?;
-    if child.is_some()
-        && linear_tail(
-            first_right,
-            right,
-            parent.as_deref(),
-            incoming.selected_entry_id.as_deref(),
-            |id| !seen.contains(id),
-        )?
-        .is_some()
-    {
-        Ok(child)
-    } else {
-        Ok(None)
-    }
+    Ok(child.filter(|_| valid && related && remote_entries != 0))
+}
+
+type TailEntry = (HistoryEntry, Option<[u8; 32]>);
+
+fn tail_entry(line: &[u8]) -> io::Result<TailEntry> {
+    let entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+    let receipt = super::addition::rename_action(&entry).then(|| {
+        ring::digest::digest(&ring::digest::SHA256, line)
+            .as_ref()
+            .try_into()
+            .expect("SHA-256")
+    });
+    Ok((entry, receipt))
 }
 
 fn linear_tail(
-    mut entry: HistoryEntry,
+    (mut entry, mut receipt): TailEntry,
     mut lines: stream::Lines<impl Read>,
     parent: Option<&str>,
     tip: Option<&str>,
-    mut accept: impl FnMut(&str) -> bool,
-) -> io::Result<Option<String>> {
+    mut accept: impl FnMut(&str, Option<[u8; 32]>, bool) -> bool,
+) -> io::Result<bool> {
     let mut previous = parent.map(str::to_owned);
-    let mut child = None;
     loop {
-        if !accept(&entry.id) {
-            return Ok(None);
+        let selected = entry.parent_id == previous;
+        if (!selected && receipt.is_none()) || !accept(&entry.id, receipt, selected) {
+            return Ok(false);
         }
-        if entry.parent_id == previous {
-            child.get_or_insert_with(|| entry.id.clone());
+        if selected {
             previous = Some(entry.id);
-        } else if !super::addition::rename_action(&entry) {
-            return Ok(None);
         }
         let Some(line) = lines.next()? else {
-            return Ok(child.filter(|_| previous.as_deref() == tip));
+            return Ok(previous.as_deref() == tip);
         };
-        entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        (entry, receipt) = tail_entry(line)?;
     }
 }
 

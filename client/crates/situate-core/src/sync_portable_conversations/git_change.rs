@@ -738,6 +738,26 @@ fn next_chat(
                 }
             }
         }
+        // A restore can materialize archive.json without changing the chat.
+        let remote = right.as_ref().and_then(|tree| entry(tree, id));
+        if let Some(base) = old
+            && let Some(survivor) = current.xor(remote)
+            && base != survivor
+        {
+            let archived =
+                Oid::hash_object(git2::ObjectType::Blob, b"true").map_err(io::Error::other)?;
+            let effective_record = |oid| -> io::Result<_> {
+                let tree = repo.find_tree(oid).map_err(io::Error::other)?;
+                Ok((
+                    entry(&tree, "history"),
+                    entry(&tree, "metadata.json"),
+                    entry(&tree, "archive.json") == Some(archived),
+                ))
+            };
+            if effective_record(base)? == effective_record(survivor)? {
+                old = Some(survivor);
+            }
+        }
         let mut deleted_alias = current.is_none() && previous != id;
         if current.is_none()
             && prior
@@ -795,11 +815,7 @@ fn next_chat(
         let shared_copy = previous != id || installed.is_some();
         let mut relink = false;
         let mut intermediate = false;
-        let incoming = match (
-            old,
-            current,
-            right.as_ref().and_then(|tree| entry(tree, id)),
-        ) {
+        let incoming = match (old, current, remote) {
             (Some(base), _, Some(there)) if there == base => {
                 confirm = true;
                 continue;
