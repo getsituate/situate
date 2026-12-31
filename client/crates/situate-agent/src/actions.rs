@@ -410,7 +410,9 @@ impl<H: Host> Owner<H> {
                 if state.snapshot.task_active || state.snapshot.question_busy {
                     return Err("pluginDevelopment.modeBusy".into());
                 }
-                if !Development::supports_conversation_id(&record.id) {
+                if !Development::supports_conversation_id(&record.id)
+                    && (enabled || record.development.is_none())
+                {
                     return Err("pluginDevelopment.modeUnavailable".into());
                 }
                 record.development = enabled.then(|| {

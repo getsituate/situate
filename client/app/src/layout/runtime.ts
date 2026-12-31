@@ -74,6 +74,19 @@ function createWorkspaceUi(workspaceId: string) {
       if (!live()) return;
       if (title !== null && typeof title !== "string")
         throw new Error("native.ai.conversation.versionInvalid");
+      if (title === null) {
+        const draft = await inventory.recoverMissingDraft(conversation, live);
+        if (!live()) return;
+        if (draft) {
+          session.mapTargets((target) =>
+            (target.kind === "conversation" ||
+              target.kind === "new-conversation") &&
+            target.conversationId === conversation
+              ? { kind: "new-conversation", conversationId: draft }
+              : target,
+          );
+        }
+      }
       retainedTitles.set(
         conversation,
         title === null ? { status: "missing" } : { status: "ready", title },

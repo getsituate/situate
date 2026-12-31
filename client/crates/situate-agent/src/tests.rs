@@ -1756,6 +1756,39 @@ fn install_received_turn(host: &Fixture) -> u64 {
 }
 
 #[tokio::test]
+async fn an_older_hexadecimal_fork_can_pause_existing_development() {
+    let host = Fixture::in_conversation(&"a".repeat(64));
+    let file = host
+        .root
+        .path()
+        .join(".situate/conversations")
+        .join(&host.conversation)
+        .join("metadata.json");
+    let mut metadata: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    metadata["development"] = json!({"version":2});
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let paused = owner
+        .apply(
+            "pause".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":false}),
+        )
+        .await
+        .unwrap();
+    assert!(paused.record.development.is_none());
+    let reopened = Owner::open(host).await.unwrap();
+    assert!(
+        reopened
+            .snapshot()
+            .await
+            .unwrap()
+            .record
+            .development
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn an_unsent_input_needs_the_retained_chat_even_without_a_portable_edit() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

@@ -322,6 +322,8 @@ async function native(
       for (const run of record.runtime!.runs)
         if (run.state === "running") run.state = "interrupted";
     }
+    if (action.type === "setDevelopmentMode" && !action.enabled)
+      delete record.development;
     if (action.type === "renameTitle") record.title = action.title;
     if (action.type === "retryPersistence") {
       value.phase = "idle";
@@ -1787,6 +1789,18 @@ test("a temporary assignment first sent in chat retains its plugin without enter
   expect(chat.state.development).toBeUndefined();
   finish("scope", id);
   await send;
+});
+
+test("an older fork can pause existing development but cannot start a new assignment", async () => {
+  const id = "a".repeat(64);
+  ensure("scope", id).record.development = { version: 2 };
+  const chat = await ready("scope", id);
+  await chat.setDevelopmentMode(false);
+  expect(actionCalls("setDevelopmentMode")).toHaveLength(1);
+  expect(chat.state.development).toBeUndefined();
+  await expect(chat.setDevelopmentMode(true)).rejects.toThrow(
+    "pluginDevelopment.modeUnavailable",
+  );
 });
 
 test("a running conversation adopts development mode without opening another chat", async () => {

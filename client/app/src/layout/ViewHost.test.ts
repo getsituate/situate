@@ -11,7 +11,12 @@ import {
   type Component,
 } from "vue";
 import ViewHost from "./ViewHost.vue";
-import { closeChats, saveChatDrafts, workspaceConversations } from "../ai/chat";
+import {
+  closeChats,
+  saveChatDrafts,
+  workspaceChat,
+  workspaceConversations,
+} from "../ai/chat";
 import { workspaceUi, retainWorkspaceUi, type WorkspaceUi } from "./runtime";
 import { emptyLayout, reduceLayout, type Pane, type TopicTab } from "./model";
 import { acceptRecoveryState } from "../recovery";
@@ -189,6 +194,62 @@ it("renders temporary chats with conversation props and preserves the mounted pa
   } finally {
     wrapper.unmount();
   }
+});
+
+it("keeps input typed just before a remote deletion in a new draft in the same pane", async () => {
+  const target = { kind: "conversation", conversationId: "garden" } as const;
+  const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>
+    crypto.randomUUID(),
+  );
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "layout_load")
+      return {
+        revision: "retained",
+        data: { version: 1, pinnedViews: [], layout },
+      };
+    if (command === "ai_conversation_title") return null;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  const files = [
+    { id: "picture", mimeType: "image/gif", size: 20, name: "picture.gif" },
+  ];
+  const references = [
+    {
+      kind: "live",
+      workspaceId: "workspace",
+      path: "garden.md",
+      anchorRevision: "a".repeat(40),
+    },
+  ] as const;
+  chat.state.draft = "Keep this";
+  chat.state.draftAttachments = files;
+  chat.state.draftReferences = [...references];
+  inventory.conversations = [];
+  await flushPromises();
+  const navigation =
+    ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+  const next = navigation.entries[navigation.cursor]!.target;
+  if (next.kind !== "new-conversation")
+    throw new Error("Missing replacement draft");
+  expect(next.conversationId).not.toBe("garden");
+  expect(workspaceChat("workspace", next.conversationId).state).toMatchObject({
+    ephemeral: true,
+    draft: "Keep this",
+    draftAttachments: files,
+    draftReferences: references,
+  });
+  await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([name]) => name === "ai_conversation_action"),
+  ).toBe(false);
 });
 
 it("waits for a retained chat lookup, retries a read failure, and never opens a missing chat", async () => {

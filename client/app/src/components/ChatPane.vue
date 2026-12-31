@@ -314,7 +314,8 @@ const canSwitchMode = computed(
   () =>
     !props.fixedChatMode &&
     !!chat.value &&
-    new RegExp(developmentUuidPattern).test(props.conversationId ?? ""),
+    (!!development.value ||
+      new RegExp(developmentUuidPattern).test(props.conversationId ?? "")),
 );
 const modeUnavailable = computed(() => {
   const state = chat.value?.state;

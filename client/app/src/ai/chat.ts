@@ -542,6 +542,46 @@ export function workspaceConversations(scope: string) {
     isLocalDraft(id: string): boolean {
       return owner.sessions.get(id)?.state.ephemeral === true;
     },
+    async recoverMissingDraft(
+      id: string,
+      current: () => boolean,
+    ): Promise<string | undefined> {
+      const session = owner.sessions.get(id);
+      if (!session || session.state.ephemeral || session.deletion) return;
+      // A deletion can arrive while a draft is still waiting for its save
+      // timer. Let an interrupted send restore its input before moving it.
+      await Promise.allSettled([
+        session.inputCompletion,
+        session.attachmentWrites,
+        session.draftWrites,
+      ]);
+      if (
+        !current() ||
+        session.disposed ||
+        session.deletion ||
+        owner.sessions.get(id) !== session ||
+        owner.state.conversations.some((item) => item.id === id)
+      )
+        return;
+      const { draft, draftAttachments, draftReferences, draftSelection } =
+        session.state;
+      let replacement: string | undefined;
+      if (draft || draftAttachments.length || draftReferences.length) {
+        replacement = crypto.randomUUID();
+        const recovered = workspaceChat(scope, replacement).state;
+        recovered.ephemeral = true;
+        recovered.draft = draft;
+        recovered.draftAttachments = [...draftAttachments];
+        recovered.draftReferences = [...draftReferences];
+        recovered.draftSelection = draftSelection;
+      }
+      session.disposed = true;
+      clearTimeout(session.draftTimer);
+      session.stopWatching?.();
+      session.client.dispose();
+      owner.sessions.delete(id);
+      return replacement;
+    },
     async create(): Promise<string | undefined> {
       if (owner.state.creating) return;
       const id = crypto.randomUUID();
@@ -2009,7 +2049,8 @@ export function workspaceChat(
         !live() ||
         state.loadError ||
         state.unsaved ||
-        !new RegExp(developmentUuidPattern).test(conversation)
+        (!new RegExp(developmentUuidPattern).test(conversation) &&
+          (enabled || !state.development))
       )
         throw new Error("pluginDevelopment.modeUnavailable");
       if (
