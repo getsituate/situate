@@ -24,11 +24,16 @@ use situate_sync_protocol::{Digest, Head, Id, SignedEntry, Transition};
 use crate::sync_account::portable::private_data_root;
 
 const DIRECTORY: &str = "sync-integration-v2";
-const MAX_RECORD: u64 = 8192;
+// At most one bit per target chat, plus the existing owner states. A JSON
+// array needs up to four bytes per bitmap byte.
+const MAX_CHAT_SLOTS: u32 = 1 << 18;
+const MAX_RECORD: u64 = 8192 + (MAX_CHAT_SLOTS as u64 / 8) * 4;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sync_account::setup) struct Cursor {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) completed_chats: Vec<u8>,
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +146,24 @@ impl Cursor {
         self.offered = None;
         self.resolution = None;
         if let Some(base) = intent.partial_base {
+            let target = intent.predecessor.domains.conversations;
+            if base.conversations == target
+                || self.receiving.is_none_or(|old| {
+                    old.target.domains.conversations != target
+                        || old.base.conversations != base.conversations
+                })
+            {
+                self.completed_chats.clear();
+            }
+            if base.conversations != target
+                && let Some(index) = intent.received_chat
+            {
+                let byte = index as usize / 8;
+                if self.completed_chats.len() <= byte {
+                    self.completed_chats.resize(byte + 1, 0);
+                }
+                self.completed_chats[byte] |= 1 << (index % 8);
+            }
             self.receiving = Some(Receiving {
                 target: intent.predecessor,
                 base,
@@ -152,6 +175,7 @@ impl Cursor {
 
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
         self.receiving = None;
+        self.completed_chats.clear();
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
             self.integrated_at = std::time::SystemTime::now()
@@ -229,6 +253,8 @@ pub(super) struct LocalResolution {
     pub(super) kind: ResolutionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) partial_base: Option<OwnerStates>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) received_chat: Option<u32>,
 }
 
 impl LocalResolution {
@@ -362,7 +388,15 @@ impl Store {
         if digest != self.checksum(body) {
             return Err(invalid());
         }
-        let cursor = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let cursor: Cursor = serde_json::from_slice(body).map_err(|_| invalid())?;
+        if cursor.completed_chats.len() > MAX_CHAT_SLOTS as usize / 8
+            || cursor
+                .resolution
+                .and_then(|r| r.received_chat)
+                .is_some_and(|i| i >= MAX_CHAT_SLOTS)
+        {
+            return Err(invalid());
+        }
         barrier(&self.directory)?;
         Ok(cursor)
     }
@@ -700,14 +734,15 @@ mod tests {
         });
         let store = Store::acquire(data.path(), scope).unwrap();
         let mut cursor: Cursor = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(serde_json::to_value(cursor).unwrap(), old);
-        store.save(cursor).unwrap();
+        assert_eq!(serde_json::to_value(&cursor).unwrap(), old);
+        store.save(cursor.clone()).unwrap();
         drop(store);
         let reopened = Store::acquire(data.path(), scope).unwrap();
         assert_eq!(reopened.load().unwrap(), cursor);
         let kind = ResolutionKind::conversation(Some("copy"));
         cursor.resolution.as_mut().unwrap().kind = kind;
-        reopened.save(cursor).unwrap();
+        cursor.resolution.as_mut().unwrap().received_chat = Some(17);
+        reopened.save(cursor.clone()).unwrap();
         drop(reopened);
         let store = Store::acquire(data.path(), scope).unwrap();
         let saved = store.load().unwrap();
@@ -717,6 +752,18 @@ mod tests {
         assert!(intent.received_postimage_matches(intent.after));
         assert!(!intent.received_postimage_matches(intent.before));
         assert_eq!(saved.integrated_at, Some(42));
+        let mut resumed = saved;
+        resumed.finish_receive(intent);
+        store.save(resumed).unwrap();
+        drop(store);
+        let mut saved = Store::acquire(data.path(), scope).unwrap().load().unwrap();
+        assert_eq!(saved.completed_chats, [0, 0, 2]);
+        saved.finish_receive(LocalResolution {
+            partial_base: Some(intent.predecessor.domains),
+            received_chat: None,
+            ..intent
+        });
+        assert!(saved.completed_chats.is_empty());
     }
 
     #[test]
@@ -738,6 +785,7 @@ mod tests {
             before,
             after,
             kind: ResolutionKind::DraftRecovery,
+            received_chat: None,
             partial_base: None,
         };
         let retained = OwnerStates {
@@ -780,6 +828,7 @@ mod tests {
             before: local,
             after: remote.domains,
             kind: ResolutionKind::PluginChoice,
+            received_chat: None,
             partial_base: None,
         };
         let cursor = Cursor {
@@ -881,6 +930,7 @@ mod tests {
             },
             after: offer.captured.domains,
             kind: ResolutionKind::Files,
+            received_chat: None,
             partial_base: None,
         };
         let store = Store::acquire(data.path(), target).unwrap();
@@ -902,7 +952,7 @@ mod tests {
         assert!(pending.has_unconfirmed_offer());
         assert!(pending.can_publish_resolution(predecessor, offer.captured.domains));
         assert!(!pending.can_publish_resolution(predecessor, resolution.before));
-        let mut unchanged = pending;
+        let mut unchanged = pending.clone();
         assert!(!unchanged.discard_unapplied_resolution(resolution.after));
         assert!(unchanged.discard_unapplied_resolution(resolution.before));
         assert!(unchanged.resolution.is_none());

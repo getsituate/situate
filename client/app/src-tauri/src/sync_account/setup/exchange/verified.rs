@@ -9,7 +9,7 @@ use crate::sync_account::recovery::PinnedMemberLog;
 // replay, but never changes whether the history is admissible.
 static RETAINED_KIB: Semaphore = Semaphore::const_new(256 * 1024);
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Owner {
     pub binding: PinScope,
     pub authorization: usize,
@@ -37,7 +37,7 @@ impl Cache {
         (self.owner == *expected).then_some(self.member)
     }
 
-    pub(super) fn matches_cursor(&self, cursor: Cursor) -> bool {
-        self.owner.cursor == cursor
+    pub(super) fn matches_cursor(&self, cursor: &Cursor) -> bool {
+        &self.owner.cursor == cursor
     }
 }

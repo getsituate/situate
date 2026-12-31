@@ -405,7 +405,7 @@ async fn exchange_bound(
         binding: target.pin_scope(),
         authorization: session.authorization.identity(),
         account_locator: poll.account_locator,
-        cursor: state,
+        cursor: state.clone(),
     };
     let records = records.with_dispatch_check(&check)?;
     // A matching tip can only defer another failed import. It never proves
@@ -542,12 +542,12 @@ async fn exchange_bound(
             return Err(ExchangeError::Closed);
         }
         let owner = verified::Owner {
-            cursor: saved,
+            cursor: saved.clone(),
             ..owner
         };
         if saved.is_settled() {
             cache.idle = Some(Idle {
-                owner: verified::Owner { ..owner },
+                owner: owner.clone(),
                 pin,
                 session: records.selected_binding().await?,
             });
@@ -559,7 +559,7 @@ async fn exchange_bound(
         return finish(poll.cache, member, state).await;
     }
     poll.cache.observed = Some(Idle {
-        owner: verified::Owner { ..owner },
+        owner: owner.clone(),
         pin,
         session: records.selected_binding().await?,
     });
@@ -594,7 +594,7 @@ async fn exchange_bound(
     }
     // Capture rejects a partially applied workspace before this exact preimage check.
     if state.discard_unapplied_resolution(local) {
-        cursor.save(state)?;
+        cursor.save(state.clone())?;
     }
     if !remote_pending
         && (local != incoming.domains || state.integrated.is_some_and(|base| base != incoming))
@@ -603,7 +603,7 @@ async fn exchange_bound(
     }
     let checkpoint = || apply::Checkpoint {
         cursor: &cursor,
-        old: state,
+        old: state.clone(),
         pin,
         history: None,
     };
@@ -812,7 +812,8 @@ async fn exchange_bound(
             let pending = state.receiving.map(|r| r.target).filter(|target| {
                 target.domains.conversations != base.conversations
                     && target.domains.conversations != incoming.domains.conversations
-                    && local.conversations != base.conversations
+                    && (local.conversations != base.conversations
+                        || !state.completed_chats.is_empty())
                     && local.conversations != incoming.domains.conversations
             });
             let chat_target = pending.unwrap_or(incoming);
@@ -823,15 +824,21 @@ async fn exchange_bound(
                     chats.plan_independent_change(
                         &incoming_workspace.git.history,
                         state.previous_targets(log, |s| s.conversations == base.conversations),
-                        base.conversations,
-                        pending
-                            .map(|target| {
-                                let publication = log
-                                    .git_target_for(&target.head.revision)
-                                    .ok_or(ExchangeError::ApplyInterrupted)?;
-                                Ok::<_, ExchangeError>((publication, target.domains.conversations))
-                            })
-                            .transpose()?,
+                        situate_core::sync_portable_conversations::ChatBatch {
+                            base: base.conversations,
+                            completed: &state.completed_chats,
+                            partial: pending
+                                .map(|target| {
+                                    let publication = log
+                                        .git_target_for(&target.head.revision)
+                                        .ok_or(ExchangeError::ApplyInterrupted)?;
+                                    Ok::<_, ExchangeError>((
+                                        publication,
+                                        target.domains.conversations,
+                                    ))
+                                })
+                                .transpose()?,
+                        },
                         capture.staging.path(),
                         MAX_STAGED_BYTES,
                     )?
@@ -865,6 +872,7 @@ async fn exchange_bound(
                         },
                         kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
                         partial_base: Some(progress),
+                        received_chat: change.received_chat,
                     };
                     let result = change.copy_details().map_or(
                         Exchange::ConversationIntegrated,
@@ -1120,6 +1128,7 @@ async fn exchange_bound(
                         after: fingerprint::with_roots(capture, plan.roots()),
                         kind: ResolutionKind::Files,
                         partial_base: None,
+                        received_chat: None,
                     };
                     let checkpoint = apply::Checkpoint {
                         cursor: &cursor,

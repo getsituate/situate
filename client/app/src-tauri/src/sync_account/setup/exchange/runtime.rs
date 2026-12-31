@@ -1480,7 +1480,7 @@ async fn cycle<R: Runtime>(
     if cache.log.as_ref().is_some_and(|cache| {
         cursor
             .as_ref()
-            .is_ok_and(|state| !cache.matches_cursor(*state))
+            .is_ok_and(|state| !cache.matches_cursor(state))
     }) {
         outcome = Outcome::failed(Failure::new("sync_checkpoint", "client_mismatch"));
     }

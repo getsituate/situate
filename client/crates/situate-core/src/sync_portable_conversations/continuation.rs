@@ -73,11 +73,17 @@ impl ConversationChange<'_> {
 
 pub(super) fn chat_stamp(directory: &Dir, id: &str) -> io::Result<impl Eq> {
     let chat = directory.open_dir_nofollow(id)?;
-    use crate::conversation_history::portable::record_stamp;
     use situate_host::{SyncStorage, SyncStorageHost};
-    let identity = |name| Ok::<_, io::Error>(record_stamp(&chat, name)?.map(|(stamp, _)| stamp));
     Ok((
         SyncStorage::change_stamp(&chat.try_clone()?.into_std_file())?,
+        file_stamps(&chat)?,
+    ))
+}
+
+pub(super) fn file_stamps(chat: &Dir) -> io::Result<impl Eq + use<>> {
+    use crate::conversation_history::portable::record_stamp;
+    let identity = |name| Ok::<_, io::Error>(record_stamp(chat, name)?.map(|(stamp, _)| stamp));
+    Ok((
         identity("metadata.json")?.ok_or_else(invalid_bundle)?,
         identity("history.jsonl")?.ok_or_else(invalid_bundle)?,
         identity("archive.json")?,

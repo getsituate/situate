@@ -346,6 +346,86 @@ fn an_already_published_copy_does_not_duplicate_the_same_local_edit() {
 }
 
 #[test]
+fn a_published_copy_can_advance_before_the_original_editor_syncs() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store.create_conversation("chat", "Original").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    rename(&local, "chat", "Shared edit");
+    remote.delete_conversation("chat").unwrap();
+    let edited = capture(&local);
+    let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let copy = step(&deleted, &base, &edited).unwrap();
+    let id = copy.copy_details().unwrap().0.to_owned();
+    copy.install(&remote, &peer).unwrap();
+    let entry = crate::conversation_history::HistoryEntry::new(
+        "later",
+        None,
+        "message",
+        json!({"message":{"role":"user","timestamp":1,"content":"Later"}}),
+    );
+    remote
+        .append_conversation_entries(&id, 1, &[entry], Some("later"))
+        .unwrap();
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for last in [false, true] {
+        let plan = step(&capture(&local), &base, &published).unwrap();
+        assert_eq!(plan.complete, last);
+        plan.install(&local, &ChatTrees::default()).unwrap();
+    }
+    assert_eq!(capture(&local).digest(), published.digest());
+    assert_eq!(
+        local
+            .read_conversation_metadata("chat")
+            .unwrap()
+            .unwrap()
+            .selected_entry_id
+            .as_deref(),
+        Some("later")
+    );
+}
+
+#[test]
+fn a_local_continuation_follows_a_remotely_preserved_origin() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let here = a.storage();
+    let remote = b.storage();
+    let other = c.storage();
+    for store in [&here, &remote, &other] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    other.delete_conversation("retained").unwrap();
+    rename(&remote, "retained", "Preserved");
+    let edited = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    step(&edited, &base, &capture(&other))
+        .unwrap()
+        .install(&remote, &peer)
+        .unwrap();
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&published.open().unwrap()).unwrap();
+    append_messages(&here, ["local".into()]);
+    for _ in 0..4 {
+        let change = step(&capture(&here), &base, &published).expect("retain the local message");
+        let done = change.complete;
+        change.install(&here, &ChatTrees::default()).unwrap();
+        if done {
+            break;
+        }
+    }
+    append_messages(&remote, ["local".into()]);
+    assert_eq!(capture(&here).digest(), capture(&remote).digest());
+}
+
+#[test]
 fn shared_deletion_can_be_confirmed_despite_an_unpublished_local_chat() {
     let a = Fixture::new();
     let b = Fixture::new();

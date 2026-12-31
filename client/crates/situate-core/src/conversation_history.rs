@@ -540,10 +540,14 @@ impl Storage {
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let _lock = self.lock_conversation(true)?;
-        self.delete_conversation_unlocked(id)
+        self.delete_conversation_unlocked(id, |_, _| Ok(()))
     }
 
-    pub(crate) fn delete_conversation_unlocked(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn delete_conversation_unlocked(
+        &self,
+        id: &str,
+        verify: impl FnOnce(&Dir, &str) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(());
         };
@@ -554,18 +558,22 @@ impl Storage {
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(id)?;
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
-        self.navigation_directory_change(&root, id, || root.rename(id, &self.dir, &retired))
-            .map_err(|_| STORAGE)?;
+        self.navigation_directory_change(&root, id, || {
+            crate::durable_storage::rename_noreplace(&root, id, &self.dir, &retired)
+        })
+        .map_err(|_| STORAGE)?;
         let durable = (|| {
             #[cfg(test)]
             fail_if(|fault| matches!(fault, Fault::DirectorySync))?;
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
-            crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)
+            crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)?;
+            verify(&self.dir, &retired).map_err(|_| CONFLICT)
         })();
         if let Err(error) = durable {
-            self.dir
-                .rename(&retired, &root, id)
-                .map_err(|_| DURABILITY)?;
+            self.navigation_directory_change(&root, id, || {
+                crate::durable_storage::rename_noreplace(&self.dir, &retired, &root, id)
+            })
+            .map_err(|_| DURABILITY)?;
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)?;
             return Err(error.into());

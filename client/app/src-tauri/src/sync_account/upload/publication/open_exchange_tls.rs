@@ -1275,14 +1275,25 @@ async fn a_local_continuation_during_a_partial_receive_survives_the_successor() 
     partial_receive(Interruption::ContinueLocally).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_deleted_conflict_copy_stays_deleted_while_receiving_the_next_chat() {
+    partial_receive(Interruption::DeleteCopy).await;
+}
+
 enum Interruption {
+    DeleteCopy,
     AfterChats,
     BetweenChats,
     ContinueLocally,
 }
 
 async fn partial_receive(interruption: Interruption) {
-    let interrupt_chats = !matches!(interruption, Interruption::AfterChats);
+    let delete_copy = matches!(interruption, Interruption::DeleteCopy);
+    let interrupt_chats = matches!(
+        interruption,
+        Interruption::BetweenChats | Interruption::ContinueLocally
+    );
     let continue_locally = matches!(interruption, Interruption::ContinueLocally);
     use situate_core::plugins::{self, device_activation::DeviceActivation, runtime, sources};
     let mut s = Scenario::new(false);
@@ -1352,6 +1363,17 @@ async fn partial_receive(interruption: Interruption) {
             .unwrap();
     };
     append(&peer_root, "first", None);
+    if delete_copy {
+        let storage = Storage::open(&peer_root, "writer").unwrap();
+        let mut chat = storage
+            .read_conversation_metadata("retired")
+            .unwrap()
+            .unwrap();
+        chat.title = "Renamed".into();
+        storage
+            .update_conversation_metadata(&chat, chat.revision)
+            .unwrap();
+    }
     if interrupt_chats {
         Storage::open(&peer_root, "writer")
             .unwrap()
@@ -1416,6 +1438,32 @@ async fn partial_receive(interruption: Interruption) {
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
+    if delete_copy {
+        let local = Storage::open(&root, "reader").unwrap();
+        local.delete_conversation("planning").unwrap();
+        local.delete_conversation("retired").unwrap();
+        let mut removed = None;
+        for _ in 0..2 {
+            let (result, ()) = tokio::join!(run(), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&middle)).await;
+                retained(&mut tls, s.scope, &middle_units, true).await;
+            });
+            let Exchange::ConversationForked { id, .. } = result.unwrap() else {
+                panic!("expected a preserved edit")
+            };
+            if let Some(first) = removed.as_deref() {
+                assert_ne!(first, id);
+                assert!(local.read_conversation(first).unwrap().is_none());
+                assert!(local.read_conversation(&id).unwrap().is_some());
+            } else {
+                local.delete_conversation(&id).unwrap();
+                removed = Some(id);
+            }
+        }
+        tls.stop().await;
+        return;
+    }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&middle)).await;

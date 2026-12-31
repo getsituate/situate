@@ -87,11 +87,11 @@ impl Checkpoint<'_> {
     }
 
     fn integrate(&self, incoming: Integrated) -> Result<Cursor, ExchangeError> {
-        let mut next = self.old;
+        let mut next = self.old.clone();
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
-        self.cursor.save(next)?;
+        self.cursor.save(next.clone())?;
         Ok(next)
     }
 }
@@ -124,7 +124,7 @@ pub(super) fn install_portable(
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
         install(root, id)?;
         #[cfg(sync_smoke)]
@@ -151,7 +151,7 @@ pub(super) fn install_fast_forward(
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
         plan.apply(store).map_err(apply_error)?;
         checkpoint.finish_receive(store, resolution)
@@ -169,7 +169,7 @@ impl Checkpoint<'_> {
         {
             self.retain(store)?;
         }
-        let mut next = self.old;
+        let mut next = self.old.clone();
         next.finish_receive(resolution);
         Ok(self.cursor.save(next)?)
     }
@@ -271,11 +271,11 @@ pub(super) fn resolve_locally(
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
         match plan.apply(store) {
             Err(ApplyError::Stale) => {
-                checkpoint.cursor.save(checkpoint.old)?;
+                checkpoint.cursor.save(checkpoint.old.clone())?;
                 Err(ExchangeError::Apply(ApplyError::Stale))
             }
             result => result.map_err(apply_error),
@@ -291,7 +291,10 @@ fn with_current<T>(
     action: impl FnOnce(&Path, &str, &mut ContentStore) -> Result<T, ExchangeError>,
 ) -> Result<T, ExchangeError> {
     let Checkpoint {
-        cursor, old, pin, ..
+        cursor,
+        ref old,
+        pin,
+        ..
     } = *checkpoint;
     let stamp = session
         .workspaces
@@ -320,7 +323,7 @@ fn with_current<T>(
                 {
                     return Err(capture_error(PrepareError::SourceChanged));
                 }
-                if cursor.load()? != old
+                if &cursor.load()? != old
                     || MutationJournal::open(binding.data(), binding.id())?
                         .pending()?
                         .is_some()

@@ -77,6 +77,28 @@ pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>>
         .and_then(|d| d.origin_conversation_id))
 }
 
+pub(super) fn local_origin_update(
+    repo: &Repository,
+    base: Oid,
+    here: Oid,
+    there: Oid,
+    target: &git2::Tree<'_>,
+) -> io::Result<Option<Oid>> {
+    if !translated_origin(repo, base, there, target)? {
+        return Ok(None);
+    }
+    let old = origin(repo, base)?.ok_or_else(invalid_bundle)?;
+    let new = origin(repo, there)?.ok_or_else(invalid_bundle)?;
+    if reidentify(repo, base, &old, &new)?.0 != there {
+        return Ok(None);
+    }
+    match origin(repo, here)? {
+        Some(id) if id == old => Ok(Some(reidentify(repo, here, &old, &new)?.0)),
+        Some(id) if id == new => Ok(Some(here)),
+        _ => Ok(None),
+    }
+}
+
 pub(super) fn translated_origin(
     repo: &Repository,
     current: Oid,
@@ -124,6 +146,7 @@ pub(super) fn link_origins(
                 id.to_owned(),
                 PendingChat {
                     id: id.to_owned(),
+                    position: None,
                     existed: true,
                     current: Some(entry.id()),
                     next: Some(next),
@@ -171,6 +194,7 @@ pub(super) fn keep_local(
     Ok(ChatStep {
         after,
         complete: change.complete,
+        received_chat: None,
         copy: Some((local.identities.physical(wire).to_owned(), title)),
         action: ChatAction::Change(ChatChange {
             before: local.digest(),
@@ -182,6 +206,54 @@ pub(super) fn keep_local(
             },
         }),
     })
+}
+
+fn checked_files(root: &cap_std::fs::Dir, id: &str) -> io::Result<impl Eq + use<>> {
+    let chat = root.open_dir_nofollow(id)?;
+    for entry in chat.entries()? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !matches!(
+                entry.file_name().to_str(),
+                Some("metadata.json" | "history.jsonl" | "archive.json")
+            )
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    continuation::file_stamps(&chat)
+}
+
+#[test]
+fn an_external_save_at_retirement_restores_the_directory_instead_of_removing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".situate")).unwrap();
+    let storage = Storage::open(&dir.path().canonicalize().unwrap(), "receiver").unwrap();
+    for file in ["history.jsonl", "external.txt"] {
+        let id = if file == "history.jsonl" {
+            "first"
+        } else {
+            "second"
+        };
+        storage.create_conversation(id, "Keep").unwrap();
+        let _lock = storage.lock_conversation(true).unwrap();
+        let root = storage.dir.open_dir_nofollow("conversations").unwrap();
+        let before = checked_files(&root, id).unwrap();
+        let result = storage.delete_conversation_unlocked(id, |parent, retired| {
+            parent
+                .open_dir_nofollow(retired)?
+                .write(file, "External edit")?;
+            if checked_files(parent, retired)? != before {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            root.open_dir_nofollow(id).unwrap().read(file).unwrap(),
+            b"External edit"
+        );
+    }
 }
 
 pub(super) fn install(
@@ -203,19 +275,11 @@ pub(super) fn install(
     let identities = identities::for_directory(&root)?;
     let physical = identities.physical(wire);
     let stamp = continuation::chat_stamp(&root, physical)?;
-    if keep.is_none() {
-        for entry in root.open_dir_nofollow(physical)?.entries()? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file()
-                || !matches!(
-                    entry.file_name().to_str(),
-                    Some("metadata.json" | "history.jsonl" | "archive.json")
-                )
-            {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-        }
-    }
+    let before_files = if keep.is_none() {
+        Some(checked_files(&root, physical)?)
+    } else {
+        None
+    };
     if digest(storage, limit)? != before || stamp != continuation::chat_stamp(&root, physical)? {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -234,8 +298,15 @@ pub(super) fn install(
         sync_directory(&destination)?;
         sync_directory(&aliases)?;
     } else {
+        let files = before_files.ok_or_else(invalid_bundle)?;
         storage
-            .delete_conversation_unlocked(physical)
+            .delete_conversation_unlocked(physical, |dir, retired| {
+                // A rename changes the directory stamp but not the contained files.
+                if checked_files(dir, retired)? != files {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            })
             .map_err(io::Error::other)?;
     }
     if digest(storage, limit)? != after {
