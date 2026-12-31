@@ -299,6 +299,7 @@ pub(super) fn install(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     if let Some((stage, copy)) = &keep {
+        identities.check_capacity()?;
         if identities.physical(copy) != copy || identities.wire(copy) != copy {
             return Err(io::ErrorKind::AlreadyExists.into());
         }

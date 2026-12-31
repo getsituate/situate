@@ -540,6 +540,9 @@ impl Storage {
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let _lock = self.lock_conversation(true)?;
+        if self.conversation_dir(id, false)?.is_some() {
+            self.record_copy_deletion(id)?;
+        }
         self.delete_conversation_unlocked(id, |_, _| Ok(()))
     }
 

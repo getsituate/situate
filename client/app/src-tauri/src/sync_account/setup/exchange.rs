@@ -314,6 +314,11 @@ fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
 }
 
 #[cfg(test)]
+tokio::task_local! {
+    pub(in crate::sync_account) static INTERRUPT_CHAT_COMMIT: ();
+}
+
+#[cfg(test)]
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
     cache: Caches,
@@ -592,8 +597,21 @@ async fn exchange_bound(
     if !check() {
         return Err(ExchangeError::Closed);
     }
-    // Capture rejects a partially applied workspace before this exact preimage check.
-    if state.discard_unapplied_resolution(local) {
+    let receive_target_known =
+        |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
+    let mut deleted_copy = false;
+    if let Some(intent) = state.resolution
+        && let ResolutionKind::ConversationFork(digest) = intent.kind
+        && intent.before.conversations == local.conversations
+        && receive_target_known(intent.predecessor)
+    {
+        deleted_copy =
+            situate_core::ai_storage::Storage::open(&source, session.authorization.workspace_id())
+                .map_err(io::Error::other)?
+                .received_copy_was_deleted(&digest)
+                .map_err(io::Error::other)?;
+    }
+    if !deleted_copy && state.discard_unapplied_resolution(local) {
         cursor.save(state.clone())?;
     }
     if !remote_pending
@@ -607,11 +625,13 @@ async fn exchange_bound(
         pin,
         history: None,
     };
-    let receive_target_known =
-        |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
     if let Some(mut intent) = state.resolution.filter(|intent| {
-        receive_target_known(intent.predecessor) && intent.received_postimage_matches(local)
+        receive_target_known(intent.predecessor)
+            && (deleted_copy || intent.received_postimage_matches(local))
     }) {
+        if deleted_copy {
+            intent.kind = ResolutionKind::ConversationAddition;
+        }
         if intent.predecessor != incoming {
             // Confirm the installed owner without acknowledging a superseded revision.
             intent.partial_base = Some(intent.partial_base.unwrap_or(intent.predecessor.domains));

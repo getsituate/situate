@@ -123,6 +123,7 @@ pub(super) fn publish(
     before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let identities = identities::for_directory(target)?;
+    identities.check_capacity()?;
     if identities.physical(fork) != fork {
         return Err(io::ErrorKind::AlreadyExists.into());
     }

@@ -1281,7 +1281,14 @@ async fn a_deleted_conflict_copy_stays_deleted_while_receiving_the_next_chat() {
     partial_receive(Interruption::DeleteCopy).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn deleting_a_copy_offline_after_an_interrupted_install_does_not_restore_it() {
+    partial_receive(Interruption::BeforeCommit).await;
+}
+
 enum Interruption {
+    BeforeCommit,
     DeleteCopy,
     AfterChats,
     BetweenChats,
@@ -1289,7 +1296,11 @@ enum Interruption {
 }
 
 async fn partial_receive(interruption: Interruption) {
-    let delete_copy = matches!(interruption, Interruption::DeleteCopy);
+    let before_commit = matches!(interruption, Interruption::BeforeCommit);
+    let delete_copy = matches!(
+        interruption,
+        Interruption::DeleteCopy | Interruption::BeforeCommit
+    );
     let interrupt_chats = matches!(
         interruption,
         Interruption::BetweenChats | Interruption::ContinueLocally
@@ -1442,27 +1453,60 @@ async fn partial_receive(interruption: Interruption) {
         let local = Storage::open(&root, "reader").unwrap();
         local.delete_conversation("planning").unwrap();
         local.delete_conversation("retired").unwrap();
+        let _runtime = situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
         let mut removed = None;
+        if before_commit {
+            use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+            let ids = || {
+                local
+                    .list_conversations_for_navigation()
+                    .unwrap()
+                    .into_iter()
+                    .map(|chat| chat.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = ids();
+            let (result, ()) = tokio::join!(INTERRUPT_CHAT_COMMIT.scope((), run()), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&middle)).await;
+                retained(&mut tls, s.scope, &middle_units, true).await;
+            });
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            let id = ids().difference(&before).next().unwrap().clone();
+            drop(_runtime);
+            let reopened =
+                situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
+            local.delete_conversation(&id).unwrap();
+            drop(reopened);
+            removed = Some(id);
+        }
+        let _resumed = before_commit
+            .then(|| situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap());
         for _ in 0..2 {
             let (result, ()) = tokio::join!(run(), async {
                 s.identify(&mut tls).await;
                 s.send_log(&mut tls, Some(&middle)).await;
                 retained(&mut tls, s.scope, &middle_units, true).await;
             });
-            let Exchange::ConversationForked { id, .. } = result.unwrap() else {
+            let result = result.unwrap();
+            if before_commit && matches!(result, Exchange::ConversationIntegrated) {
+                continue;
+            }
+            let Exchange::ConversationForked { id, .. } = result else {
                 panic!("expected a preserved edit")
             };
             if let Some(first) = removed.as_deref() {
                 assert_ne!(first, id);
                 assert!(local.read_conversation(first).unwrap().is_none());
                 assert!(local.read_conversation(&id).unwrap().is_some());
+                tls.stop().await;
+                return;
             } else {
                 local.delete_conversation(&id).unwrap();
                 removed = Some(id);
             }
         }
-        tls.stop().await;
-        return;
+        panic!("missing second copy");
     }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;

@@ -172,6 +172,60 @@ fn a_third_device_receives_an_origin_change_and_a_continuation_together() {
 }
 
 #[test]
+fn opposing_deletions_keep_the_child_linked_to_the_retained_origin() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    local.delete_conversation("retained").unwrap();
+    append_messages(&local, ["keep".into()]);
+    rename(&remote, "retained", "Preserved");
+    remote.delete_conversation(DEVELOPMENT).unwrap();
+    let first = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let second = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for (store, incoming) in [(&local, &second), (&remote, &first)] {
+        let mut completed = [0u8];
+        for index in 0..5 {
+            let plan = capture(store)
+                .plan_batch(
+                    incoming.open().unwrap().path(),
+                    base.tree,
+                    (incoming.tree, &incoming.verified),
+                    &std::env::temp_dir(),
+                    STREAM_LIMIT,
+                    &completed,
+                )
+                .unwrap()
+                .unwrap();
+            if let Some(position) = plan.received_chat {
+                completed[0] |= 1 << position;
+            }
+            let done = plan.complete;
+            assert!(done || index < 4);
+            plan.install(store, &ChatTrees::default()).unwrap();
+            if done {
+                break;
+            }
+        }
+        let chats = store.list_conversations_for_navigation().unwrap();
+        let origin = chats.iter().find(|c| c.title == "Preserved").unwrap();
+        let development = chats.iter().find_map(|c| c.development.as_ref()).unwrap();
+        assert_eq!(
+            development.origin_conversation_id.as_ref(),
+            Some(&origin.id)
+        );
+    }
+    assert_eq!(capture(&local).digest(), capture(&remote).digest());
+}
+
+#[test]
 fn simultaneous_delete_edit_copies_converge_regardless_of_origin_order() {
     for parent in ["000", "zzz"] {
         let a = Fixture::new();

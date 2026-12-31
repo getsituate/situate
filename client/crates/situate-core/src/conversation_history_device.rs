@@ -240,6 +240,62 @@ fn key(parts: &[&[u8]]) -> String {
         .collect()
 }
 
+// A copy can be installed and then deleted offline before the receive cursor
+// commits. The portable tree alone then looks exactly like a failed install.
+const COPY_RECEIPT: &str = "received-copy-v1";
+
+fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
+    let mut record = [0; 33];
+    record[..32].copy_from_slice(digest);
+    record[32] = u8::from(observed);
+    if !Storage::replace_in(
+        dir,
+        COPY_RECEIPT,
+        &uuid::Uuid::new_v4().to_string(),
+        &record,
+    )? {
+        return Err(DURABILITY.into());
+    }
+    Ok(())
+}
+
+fn matches_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<bool, String> {
+    let Some(mut input) = file(dir, COPY_RECEIPT, false, false)? else {
+        return Ok(false);
+    };
+    let mut record = [0; 33];
+    input.read_exact(&mut record).map_err(|_| INVALID)?;
+    Ok(&record[..32] == digest && record[32] == u8::from(observed))
+}
+
+impl Storage {
+    pub fn watch_received_copy(&self, digest: &[u8; 32]) -> Result<(), String> {
+        if let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? {
+            write_receipt(&dir, digest, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn received_copy_was_deleted(&self, digest: &[u8; 32]) -> Result<bool, String> {
+        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
+            return Ok(false);
+        };
+        matches_receipt(&dir, digest, true)
+    }
+
+    pub(super) fn record_copy_deletion(&self, id: &str) -> Result<(), String> {
+        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
+            return Ok(());
+        };
+        let digest = ring::digest::digest(&SHA256, id.as_bytes());
+        let hash = digest.as_ref().try_into().map_err(|_| INVALID)?;
+        if matches_receipt(&dir, hash, false)? {
+            write_receipt(&dir, hash, true)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Runtime {
     pub(super) dir: Arc<Dir>,
     chat: String,

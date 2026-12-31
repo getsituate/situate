@@ -51,8 +51,25 @@ pub(crate) struct BranchAlias {
     pub(crate) wire: String,
 }
 
+const MAX_ALIASES: usize = 16_384;
+
 #[derive(Default)]
-pub(crate) struct Identities(BTreeMap<String, String>);
+pub(crate) struct Identities {
+    mapping: BTreeMap<String, String>,
+    count: usize,
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[test]
+fn alias_capacity_counts_retained_records_not_live_chats() {
+    let mut identities = Identities {
+        count: MAX_ALIASES - 1,
+        ..Default::default()
+    };
+    identities.check_capacity().unwrap();
+    identities.count += 1;
+    assert!(identities.check_capacity().is_err());
+}
 
 impl Identities {
     pub(crate) fn read(root: &Dir, ids: &[String]) -> io::Result<Self> {
@@ -88,7 +105,7 @@ impl Identities {
                     .map_err(|_| invalid())?;
             validate_portable_id(&alias.previous)?;
             validate_portable_id(&alias.wire)?;
-            if alias.previous == id || alias.wire == id || aliases.len() >= 16_384 {
+            if alias.previous == id || alias.wire == id || aliases.len() >= MAX_ALIASES {
                 return Err(invalid());
             }
             known.extend([id.to_owned(), alias.previous.clone()]);
@@ -136,20 +153,31 @@ impl Identities {
         if placed.len() != known.len() || !transfers.is_empty() {
             return Err(invalid());
         }
-        Ok(Self(current))
+        Ok(Self {
+            mapping: current,
+            count: aliases.len(),
+        })
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn check_capacity(&self) -> io::Result<()> {
+        if self.count >= MAX_ALIASES {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn is_mapped(&self) -> bool {
-        !self.0.is_empty()
+        self.count != 0
     }
 
     pub(crate) fn wire<'a>(&'a self, physical: &'a str) -> &'a str {
-        self.0.get(physical).map_or(physical, String::as_str)
+        self.mapping.get(physical).map_or(physical, String::as_str)
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn physical<'a>(&'a self, wire: &'a str) -> &'a str {
-        self.0
+        self.mapping
             .iter()
             .find_map(|(key, value)| (value == wire).then_some(key.as_str()))
             .unwrap_or(wire)

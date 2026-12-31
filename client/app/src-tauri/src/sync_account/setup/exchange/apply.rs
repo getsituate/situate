@@ -121,12 +121,22 @@ pub(super) fn install_portable(
     install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<(), ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
+        if let ResolutionKind::ConversationFork(digest) = resolution.kind {
+            Storage::open(root, id)
+                .map_err(std::io::Error::other)?
+                .watch_received_copy(&digest)
+                .map_err(std::io::Error::other)?;
+        }
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
             ..checkpoint.old.clone()
         })?;
         install(root, id)?;
+        #[cfg(test)]
+        if super::INTERRUPT_CHAT_COMMIT.try_with(|_| ()).is_ok() {
+            return Err(ExchangeError::ApplyInterrupted);
+        }
         #[cfg(sync_smoke)]
         if matches!(
             resolution.kind,
