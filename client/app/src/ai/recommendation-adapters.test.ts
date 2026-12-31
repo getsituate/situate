@@ -73,7 +73,10 @@ for (const scenario of scenarios) {
         modelError: null,
         reason: null,
       });
-      await selectConversationModel("workspace", "conversation", scenario.id);
+      await selectConversationModel("workspace", "conversation", {
+        connectionId: "work",
+        model: scenario.id,
+      });
       await selectConversationThinking("workspace", "conversation", thinking, {
         connectionId: "work",
         model: scenario.id,
@@ -89,6 +92,7 @@ for (const scenario of scenarios) {
           {
             scope: "workspace",
             conversation: "conversation",
+            connectionId: "work",
             model: scenario.id,
           },
         ],

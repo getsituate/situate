@@ -97,6 +97,7 @@ pub async fn ai_preview_conversation_status(
     window: tauri::WebviewWindow,
     scope: String,
     model: Option<String>,
+    connection_id: Option<String>,
     thinking: Option<String>,
     expected: Option<model::ModelOverride>,
 ) -> Result<Status, String> {
@@ -118,7 +119,7 @@ pub async fn ai_preview_conversation_status(
                 &storage,
                 &config,
                 status,
-                model,
+                model.filter(|_| connection_id == config.connection_id),
                 thinking.zip(expected),
             ))
         })
@@ -320,6 +321,7 @@ pub async fn ai_select_conversation_model(
     scope: String,
     conversation: String,
     model: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<Status, String> {
     let authorization =
         crate::workspaces::storage_authorization_session(&app, window.label(), &scope)?;
@@ -331,7 +333,14 @@ pub async fn ai_select_conversation_model(
             } else {
                 None
             };
-            model::select_conversation_model(storage, connection.as_ref(), &conversation, model)?;
+            let target = match model {
+                Some(model) => Some(model::ModelOverride {
+                    connection_id: connection_id.ok_or("native.ai.model.selectionChanged")?,
+                    model,
+                }),
+                None => None,
+            };
+            model::select_conversation_model(storage, connection.as_ref(), &conversation, target)?;
             conversation_status(storage, &app, &scope, &conversation)
         })
     })

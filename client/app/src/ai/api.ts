@@ -65,9 +65,13 @@ export const renameConnection = (
 export const selectConversationModel = (
   scope: string,
   conversation: string,
-  model: string | null,
+  target: ConversationModel | null,
 ): Promise<Status> =>
-  invoke("ai_select_conversation_model", { scope, conversation, model });
+  invoke("ai_select_conversation_model", {
+    scope,
+    conversation,
+    ...(target ?? { model: null }),
+  });
 export interface ConversationModel {
   connectionId: string;
   model: string;

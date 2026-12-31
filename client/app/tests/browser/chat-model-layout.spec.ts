@@ -309,7 +309,12 @@ for (const width of [320, 375, 800, 1280]) {
         (call) => call.command === "ai_select_conversation_model",
       );
       expect(selected.map((call) => call.args)).toEqual([
-        { scope: "garden", conversation: "legacy", model: "gpt-4.1" },
+        {
+          scope: "garden",
+          conversation: "legacy",
+          connectionId: "personal",
+          model: "gpt-4.1",
+        },
       ]);
       expect(
         (await calls(page)).filter((call) =>

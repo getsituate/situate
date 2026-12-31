@@ -12,8 +12,8 @@ struct ConversationPreferences {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ModelOverride {
-    connection_id: String,
-    model: String,
+    pub(super) connection_id: String,
+    pub(super) model: String,
 }
 fn preferences(storage: &Storage, conversation: &str) -> Result<ConversationPreferences, String> {
     storage
@@ -123,7 +123,7 @@ fn conversation_model(
     let mut choice = match saved {
         Some(saved) => {
             if config.connection_id.as_deref() != Some(&saved.connection_id) {
-                return Err(MODEL_ERROR.into());
+                return Err("native.ai.model.selectionChanged".into());
             }
             Choice {
                 version: 1,
@@ -295,35 +295,19 @@ pub(super) fn select_conversation_model(
     storage: &Storage,
     connection: Option<&Connection>,
     conversation: &str,
-    model: Option<String>,
+    target: Option<ModelOverride>,
 ) -> Result<(), String> {
     let mut saved = preferences(storage, conversation)?;
-    saved.model = match model {
-        Some(model) => {
-            let connection = connection.ok_or(CHOOSE)?;
-            let config = &connection.config;
-            if model != "recommended" {
-                discovery::catalog(connection).admits_selection(config, &model)?;
-            }
-            resolve_choice(
-                Choice {
-                    version: 1,
-                    connection: config.association(),
-                    model: model.clone(),
-                    thinking: "recommended".into(),
-                    catalog_revision: None,
-                    discovered: None,
-                },
-                &discovery::catalog(connection),
-                "chat",
-            )?;
-            Some(ModelOverride {
-                connection_id: config.connection_id.clone().ok_or(MODEL_ERROR)?,
-                model,
-            })
+    if let Some(target) = &target {
+        let connection = connection.ok_or(CHOOSE)?;
+        let config = &connection.config;
+        let catalog = discovery::catalog(connection);
+        if target.model != "recommended" {
+            catalog.admits_selection(config, &target.model)?;
         }
-        None => None,
-    };
+        conversation_model(storage, config, Some(target), &catalog)?;
+    }
+    saved.model = target;
     save_preferences(storage, conversation, &saved)
 }
 pub(super) fn select_conversation_thinking(

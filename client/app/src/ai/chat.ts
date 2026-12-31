@@ -152,7 +152,7 @@ interface Session {
   deletion?: Promise<void>;
   statusVersion: number;
   statusCompletion?: Promise<void>;
-  draftModel?: string | null;
+  draftModel?: ConversationModel;
   draftThinking?: { value: string; expected: ConversationModel };
   refreshAfterSelection?: boolean;
   creationAttempted?: boolean;
@@ -1091,25 +1091,26 @@ export function workspaceChat(
   function statusForDraft(): Promise<Status> {
     return invoke("ai_preview_conversation_status", {
       scope,
-      model: current.draftModel ?? null,
+      model: current.draftModel?.model ?? null,
+      connectionId: current.draftModel?.connectionId,
       thinking: current.draftThinking?.value ?? null,
       expected: current.draftThinking?.expected,
     });
   }
-  function refresh(confirmSelection = false): Promise<void> {
+  function refresh(): Promise<void> {
     if (!live()) return Promise.resolve();
     if (current.state.selectingModel) {
       current.refreshAfterSelection = true;
       return Promise.resolve();
     }
-    const task = refreshStatus(confirmSelection).finally(() => {
+    const task = refreshStatus().finally(() => {
       if (current.statusCompletion === task)
         current.statusCompletion = undefined;
     });
     current.statusCompletion = task;
     return task;
   }
-  async function refreshStatus(confirmSelection: boolean): Promise<void> {
+  async function refreshStatus(): Promise<void> {
     const version = ++current.statusVersion;
     const results = await Promise.allSettled([
       (current.state.ephemeral
@@ -1126,10 +1127,8 @@ export function workspaceChat(
           !matchesModel(status, current.draftThinking.expected)
         )
           current.draftThinking = undefined;
-        if (confirmSelection) {
-          current.state.selectionUncertain = false;
-          current.state.selectionError = "";
-        }
+        current.state.selectionUncertain = false;
+        current.state.selectionError = "";
       }),
       load(),
       owner.unread.ready,
@@ -1168,10 +1167,20 @@ export function workspaceChat(
       let status: Status;
       if (current.state.ephemeral) {
         status = await statusForDraft();
-        if (expected && !matchesModel(status, expected))
+        if (
+          expected &&
+          (expected.connectionId !== status.config?.connectionId ||
+            (kind === "thinking" && !matchesModel(status, expected)))
+        )
           throw "native.ai.model.selectionChanged";
       } else if (kind === "model") {
-        status = await selectConversationModel(scope, conversation, value);
+        if (value !== null && !expected)
+          throw "native.ai.model.selectionChanged";
+        status = await selectConversationModel(
+          scope,
+          conversation,
+          expected ?? null,
+        );
       } else {
         if (!expected) throw "native.ai.model.selectionChanged";
         status = await selectConversationThinking(
@@ -1191,8 +1200,10 @@ export function workspaceChat(
       return !status.modelError;
     } catch (reason) {
       if (!live()) return false;
-      if (reason === "native.ai.model.selectionChanged" && kind === "thinking")
+      if (reason === "native.ai.model.selectionChanged") {
+        if (kind === "model") current.draftModel = undefined;
         current.draftThinking = undefined;
+      }
       current.state.selectionError =
         "ai.theChatModelCouldNotBeChangedFinishAny";
       current.state.selectionUncertain = true;
@@ -1222,15 +1233,16 @@ export function workspaceChat(
   ): Promise<boolean> {
     if (current.state.selectingModel) return Promise.resolve(false);
     const connectionId = current.state.status?.config?.connectionId;
-    const model = current.state.status?.selectedModel;
+    const model =
+      kind === "model" ? value : current.state.status?.selectedModel;
     const expected =
-      kind === "thinking" && connectionId && model
-        ? { connectionId, model }
-        : undefined;
+      connectionId && model ? { connectionId, model } : undefined;
     if (current.state.ephemeral || current.initialConversation) {
-      if (kind === "model") current.draftModel = value;
+      if (kind === "model") current.draftModel = expected;
       current.draftThinking =
-        value && expected ? { value, expected } : undefined;
+        kind === "thinking" && value && expected
+          ? { value, expected }
+          : undefined;
     }
     current.selectionCompletion = selectPreference(kind, value, expected);
     return current.selectionCompletion;
@@ -1394,7 +1406,13 @@ export function workspaceChat(
         updateSummary(owner, stored, true);
       }
       if (current.draftModel != null) {
-        if (!(await selectPreference("model", current.draftModel)))
+        if (
+          !(await selectPreference(
+            "model",
+            current.draftModel.model,
+            current.draftModel,
+          ))
+        )
           throw new Error("ai.theChatModelCouldNotBeChangedFinishAny");
       }
       if (current.draftThinking != null) {
@@ -1742,7 +1760,7 @@ export function workspaceChat(
     refresh: async () => {
       if (!current.state.ephemeral && current.client.snapshot)
         await current.client.refresh();
-      await refresh(true);
+      await refresh();
     },
     saveDraft,
     deleteConversation(): Promise<void> {

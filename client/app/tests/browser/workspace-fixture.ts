@@ -13,7 +13,7 @@ import type {
   FirstDaySnapshot,
   FirstStepChoice,
 } from "../../src/onboarding/first-day";
-import type { Config, ModelCatalog } from "../../src/ai/api";
+import type { Config, ConversationModel, ModelCatalog } from "../../src/ai/api";
 import inventory from "../../src/ai/catalog.generated.json" with { type: "json" };
 import recommendations from "../../src/ai/model-recommendations.json" with { type: "json" };
 import type { DiscoveredModel } from "../../src/ai/connection-types";
@@ -601,7 +601,12 @@ export async function workspaceFixture(
         scope: string,
         conversationId?: string,
         savedConfig?: Config,
-        preview?: { model: string | null; thinking: string | null },
+        preview?: {
+          model: string | null;
+          thinking: string | null;
+          expected?: ConversationModel;
+          connectionId?: string;
+        },
       ) => {
         const preferences = conversationId
           ? localChoices.get(`${scope}:${conversationId}`)
@@ -636,16 +641,26 @@ export async function workspaceFixture(
         const settings = config
           ? settingsFor(scope, config.connectionId)
           : undefined;
+        const previewModel =
+          preview?.connectionId === config?.connectionId
+            ? preview?.model
+            : null;
         const preference =
-          preview?.model ?? override?.model ?? settings?.chat?.model;
+          previewModel ?? override?.model ?? settings?.chat?.model;
         const selectedModel = config
           ? preference === "recommended"
             ? recommendedModel(config)
             : (preference ?? null)
           : null;
         const thinkingKey = `${config?.connectionId}/${selectedModel}`;
+        const previewThinking =
+          preview?.expected &&
+          preview.expected.connectionId === config?.connectionId &&
+          preview.expected.model === selectedModel
+            ? preview.thinking
+            : null;
         const thinkingPreference =
-          preview?.thinking ??
+          previewThinking ??
           preferences?.thinking[thinkingKey] ??
           settings?.chat?.thinking ??
           "recommended";
@@ -665,10 +680,10 @@ export async function workspaceFixture(
             ? "native.ai.access.required"
             : (options.aiReason ?? null),
           selectedModel,
-          modelInherited: !preview?.model && !override,
+          modelInherited: !previewModel && !override,
           modelPreference: preference ?? null,
           thinkingInherited:
-            !preview?.thinking &&
+            !previewThinking &&
             preferences?.thinking[thinkingKey] === undefined,
           thinkingPreference,
           thinkingLevel,
@@ -2857,16 +2872,15 @@ export async function workspaceFixture(
                 else {
                   if (!current.config?.connectionId)
                     throw "native.ai.access.required";
+                  if (args.connectionId !== current.config.connectionId)
+                    throw "native.ai.model.selectionChanged";
                   preferences.model = {
                     connectionId: current.config.connectionId,
                     model: String(args.model),
                   };
                 }
               } else {
-                const expected = args.expected as {
-                  connectionId: string;
-                  model: string;
-                };
+                const expected = args.expected as ConversationModel;
                 if (
                   expected.connectionId !== current.config?.connectionId ||
                   expected.model !== current.selectedModel
@@ -3156,6 +3170,8 @@ export async function workspaceFixture(
               return status(String(args.scope), undefined, undefined, {
                 model: args.model as string | null,
                 thinking: args.thinking as string | null,
+                expected: args.expected as ConversationModel | undefined,
+                connectionId: args.connectionId as string | undefined,
               });
             if (command === "ai_create_conversation") {
               const initial = args.initial as

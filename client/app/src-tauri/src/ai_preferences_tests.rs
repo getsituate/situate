@@ -211,7 +211,7 @@ fn account_bound_overrides_survive_default_changes_and_orphans_can_restore_inher
         Some(b_id)
     );
     let conversation = storage.create_conversation("one", "").unwrap();
-    select_conversation_model(&storage, Some(&a), "one", Some("gpt-4o-mini".into())).unwrap();
+    select_conversation_model(&storage, Some(&a), "one", Some(target(&a, "gpt-4o-mini"))).unwrap();
     storage.select_connection(b_id).unwrap();
     assert_eq!(
         effective_record(&storage, Some("one")).unwrap().unwrap().id,
@@ -223,7 +223,7 @@ fn account_bound_overrides_survive_default_changes_and_orphans_can_restore_inher
     );
     let snapshot = admit_conversation(&storage, &a, "one").unwrap();
     assert_eq!(snapshot.model, "gpt-4o-mini");
-    select_conversation_model(&storage, Some(&a), "one", Some("recommended".into())).unwrap();
+    select_conversation_model(&storage, Some(&a), "one", Some(target(&a, "recommended"))).unwrap();
     let reopened = fixture.storage();
     let status = conversation_status(
         &reopened,
@@ -282,6 +282,12 @@ fn stale_thinking_writes_and_resets_cannot_change_another_model_or_account() {
     storage.create_conversation("one", "").unwrap();
     let initial = target(&connection, "gpt-6.1-sol");
     let other_account = target(&other, "gpt-4o-mini");
+    assert_eq!(
+        select_conversation_model(&storage, Some(&other), "one", Some(target(&connection, "gpt-6.1-sol")))
+            .err().as_deref(),
+        Some("native.ai.model.selectionChanged")
+    );
+    assert!(preferences(&storage, "one").unwrap().model.is_none());
     connection.catalog = Some(discovery::Catalog {
         source: discovery::Source::Account,
         models: vec!["gpt-4o-mini".into()],
@@ -346,7 +352,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
         &storage,
         Some(&connection),
         "one",
-        Some("gpt-4o-mini".into()),
+        Some(target(&connection, "gpt-4o-mini")),
     )
     .unwrap();
     assert_eq!(
@@ -359,7 +365,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
         &storage,
         Some(&connection),
         "one",
-        Some("gpt-6.1-sol".into()),
+        Some(target(&connection, "gpt-6.1-sol")),
     )
     .unwrap();
     assert_eq!(
@@ -449,7 +455,7 @@ fn next_request_changes_do_not_modify_running_or_unsaved_snapshots() {
             &storage,
             Some(&connection),
             "one",
-            Some("gpt-4o-mini".into()),
+            Some(target(&connection, "gpt-4o-mini")),
         )
         .unwrap();
         let active = state.active.lock().unwrap();
@@ -473,7 +479,7 @@ fn override_settings_remain_usable_after_the_workspace_default_is_removed() {
     let a_id = a.config.connection_id.as_deref().unwrap();
     let b_id = b.config.connection_id.as_deref().unwrap();
     storage.create_conversation("one", "").unwrap();
-    select_conversation_model(&storage, Some(&a), "one", Some("gpt-4o-mini".into())).unwrap();
+    select_conversation_model(&storage, Some(&a), "one", Some(target(&a, "gpt-4o-mini"))).unwrap();
     storage.select_connection(b_id).unwrap();
     storage
         .remove_connection(&fixture.keys, Some(b_id))
@@ -519,7 +525,7 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     let a_id = a.config.connection_id.as_deref().unwrap();
     let b_id = b.config.connection_id.as_deref().unwrap();
     storage.create_conversation("one", "").unwrap();
-    select_conversation_model(&storage, Some(&a), "one", Some("gpt-4o-mini".into())).unwrap();
+    select_conversation_model(&storage, Some(&a), "one", Some(target(&a, "gpt-4o-mini"))).unwrap();
     storage.select_connection(b_id).unwrap();
     let state = Ai::default();
     state
@@ -623,7 +629,7 @@ fn recommendations_follow_observation_but_explicit_choices_never_fall_back() {
         &storage,
         Some(&connection),
         "one",
-        Some("gpt-4o-mini".into()),
+        Some(target(&connection, "gpt-4o-mini")),
     )
     .unwrap();
     connection.catalog.as_mut().unwrap().models = vec!["gpt-6.1-sol".into()];

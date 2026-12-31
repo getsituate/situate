@@ -1715,11 +1715,17 @@ test.each(["saving", "error"] as const)(
   },
 );
 test("model changes are device-local commands independent of conversation content", async () => {
-  const chat = workspaceChat("scope", "chat");
+  const chat = await ready();
+  mock.invoke.mockClear();
   await chat.selectModel("another");
   expect(mock.invoke).toHaveBeenCalledExactlyOnceWith(
     "ai_select_conversation_model",
-    { scope: "scope", conversation: "chat", model: "another" },
+    {
+      scope: "scope",
+      conversation: "chat",
+      model: "another",
+      connectionId: "connection",
+    },
   );
   expect(actionCalls()).toEqual([]);
 });
@@ -1797,7 +1803,54 @@ test("a draft thinking override is not saved for a different recommendation", as
   ).toHaveLength(0);
 });
 
+test("a deferred status read settles an uncertain selection after failed readback", async () => {
+  const chat = await ready();
+  const response = deferred<unknown>();
+  let first = true;
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_select_conversation_model") return response.promise;
+    if (command === "ai_status" && first) {
+      first = false;
+      throw new Error("readback unavailable");
+    }
+    return native(command, args);
+  });
+  const saving = chat.selectModel("chosen");
+  await refreshWorkspaceChats("scope");
+  response.reject(new Error("uncertain"));
+  expect(await saving).toBe(false);
+  expect(chat.state.selectionUncertain).toBe(false);
+  expect(chat.state.status?.selectedModel).toBe("chosen");
+});
+
+test("materializing a draft cannot silently transfer its model to another account", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = await ready("scope", id);
+  await chat.selectModel("chosen");
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_select_conversation_model")
+      throw "native.ai.model.selectionChanged";
+    if (command === "ai_status")
+      return Promise.resolve({
+        ...status,
+        config: { ...status.config, connectionId: "new" },
+      });
+    return native(command, args);
+  });
+  chat.state.draft = "Not for the other account";
+  await chat.send();
+  expect(mock.invoke).toHaveBeenCalledWith("ai_select_conversation_model", {
+    scope: "scope",
+    conversation: id,
+    connectionId: "connection",
+    model: "chosen",
+  });
+  expect(actionCalls("submit")).toHaveLength(0);
+  expect(chat.state.draft).toBe("Not for the other account");
+});
+
 test("stale status refresh cannot overwrite a newer chosen model", async () => {
+  const chat = await ready();
   let statusReply!: (value: unknown) => void;
   mock.invoke.mockImplementation((command, args) =>
     command === "ai_status"
@@ -1806,8 +1859,8 @@ test("stale status refresh cannot overwrite a newer chosen model", async () => {
         })
       : native(command, args),
   );
-  const chat = workspaceChat("scope", "chat"),
-    refresh = chat.refresh();
+  const refresh = chat.refresh();
+  await flushPromises();
   await chat.selectModel("new-choice");
   statusReply({ ...status, selectedModel: "old" });
   await refresh;

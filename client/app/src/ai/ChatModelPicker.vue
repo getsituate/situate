@@ -416,7 +416,6 @@ async function retry(): Promise<void> {
         props.workspaceScope,
         props.status?.config?.connectionId,
       );
-      if (alive && request === revision) emit("retry");
     } catch (reason) {
       if (alive && request === revision) discoveryError.value = reason;
     } finally {
