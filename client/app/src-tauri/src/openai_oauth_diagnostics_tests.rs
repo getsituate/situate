@@ -250,6 +250,72 @@ async fn model_refresh_records_http_failure_without_tokens_or_body() {
 }
 
 #[tokio::test]
+async fn refresh_errors_reach_reports_without_copying_oauth_responses() {
+    use situate_core::diagnostics::{FileDestination, ReportLog};
+
+    let old = credential(&tokens(), "client".into(), "subject".into(), now()).unwrap();
+    for (status, body, expected, code) in [
+        (
+            400,
+            json!({"error":"invalid_grant"}),
+            "native.ai.access.rejected",
+            "invalid_grant",
+        ),
+        (
+            401,
+            json!({"error":{"code":"refresh_token_reused"}}),
+            "native.ai.access.rejected",
+            "refresh_token_reused",
+        ),
+        (
+            400,
+            json!({"error":"invalid_client"}),
+            ERROR,
+            "invalid_client",
+        ),
+        (
+            503,
+            json!({"error":"invalid_grant"}),
+            ERROR,
+            "invalid_grant",
+        ),
+        (
+            400,
+            json!({"error":"PRIVATE_CODE"}),
+            ERROR,
+            "token_refresh_failed",
+        ),
+    ] {
+        let capture = Capture::new();
+        let trace =
+            capture.operation_kind(OperationKind::Model(crate::ai::RequestKind::Main), None);
+        let mut response = body;
+        response["error_description"] = json!("PRIVATE_DETAIL refresh_token_expired");
+        let (endpoint, task) = server(status, response.to_string()).await;
+        let result = refresh_at(&endpoint, &old, &CancellationToken::new(), Some(&trace)).await;
+        task.await.unwrap();
+        assert_eq!(result.err().as_deref(), Some(expected));
+        trace.model_result(&Err(expected.into()));
+        let records = capture.records();
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = FileDestination::open(dir.path()).unwrap();
+        for record in &records {
+            writer.write(format!("{record}\n").as_bytes()).unwrap();
+        }
+        drop(writer);
+        let report = serde_json::to_value(ReportLog::read(dir.path()).unwrap()).unwrap();
+        let events = &report["events"];
+        assert_eq!(events[0]["code"], code);
+        assert_eq!(events[1]["httpStatus"], status);
+        assert_eq!(events[1]["stage"], "token_refresh");
+        for private in ["PRIVATE_", "refresh_token_expired", "synthetic-refresh"] {
+            assert!(!report.to_string().contains(private));
+            assert!(!serde_json::to_string(&records).unwrap().contains(private));
+        }
+    }
+}
+
+#[tokio::test]
 async fn exchange_records_correlated_stages_and_status_without_credentials_or_payloads() {
     let capture = Capture::new();
     let trace = capture.operation(Some(OperationContext {
@@ -344,6 +410,29 @@ async fn exchange_records_correlated_stages_and_status_without_credentials_or_pa
     ] {
         assert!(!serialized.contains(private));
     }
+}
+
+#[tokio::test]
+async fn exchange_rejection_does_not_invalidate_an_existing_session() {
+    let capture = Capture::new();
+    let trace = capture.operation(None);
+    let (url, task) = server(400, json!({"error":"invalid_grant"}).to_string()).await;
+    let result = request_json_diagnosed(
+        &url,
+        None,
+        &CancellationToken::new(),
+        Some(&trace),
+        "token_exchange",
+    )
+    .await;
+    task.await.unwrap();
+    assert_eq!(result.as_ref().unwrap_err(), ERROR);
+    trace.result(&result);
+    let records = capture.records();
+    assert_eq!(
+        records.last().unwrap()["attributes"]["provider_code"],
+        "invalid_grant"
+    );
 }
 
 #[tokio::test]

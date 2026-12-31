@@ -7,6 +7,7 @@ test.each([
   "native.ai.protocol.unsupported",
   "native.ai.response.idleTimeout",
   "native.ai.access.rejected",
+  "native.ai.request.refreshFailed",
 ])("native model failure %s retains its localized error identity", (key) => {
   expect(modelRequestError(key)).toBe(key);
 });

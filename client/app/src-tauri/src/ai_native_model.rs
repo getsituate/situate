@@ -103,17 +103,6 @@ pub(super) async fn execute(
         }
     };
     state.finish_request(&request.key, &request.run_id, &request.request_id)?;
-    if result.as_ref().is_err_and(|error| error == REJECTED)
-        && let Ok(mut rejected) = state.rejected.lock()
-        && let Some(connection) = state
-            .active
-            .lock()
-            .ok()
-            .and_then(|runs| runs.get(&request.key).and_then(|run| run.choice.clone()))
-            .and_then(|choice| choice.connection.connection_id)
-    {
-        rejected.insert((context.scope.clone(), connection));
-    }
     if let Some(diagnostic) = diagnostic {
         diagnostic.model_result(&result);
     }
@@ -291,6 +280,12 @@ async fn execute_admitted(
         }
     };
     if let Err(error) = &result {
+        if error == REJECTED
+            && let Some(id) = choice.connection.connection_id.as_deref()
+            && state.set_access_issue(&context.scope, id, Some(AccessIssue::RequestRejected))?
+        {
+            access_changed(context);
+        }
         if !token.is_cancelled() {
             if let (Some(diagnostic), Some(code)) = (diagnostic, assembler.provider_code) {
                 diagnostic.provider_failure(code);
@@ -352,6 +347,41 @@ impl StreamTiming {
     }
 }
 
+fn access_changed(context: &Context) {
+    let _ = context
+        .app
+        .emit_to(&context.window, "ai-models-changed", &context.scope);
+}
+
+impl Ai {
+    pub(super) async fn renew_access(
+        &self,
+        scope: &str,
+        id: &str,
+        renew: impl Future<Output = Result<Connection, String>>,
+        changed: impl FnOnce(),
+    ) -> Result<Connection, String> {
+        // Other requests may have been admitted before the previous refresh finished.
+        if self.access_issue(scope, Some(id))? == Some(AccessIssue::RefreshRejected) {
+            return Err(REJECTED.into());
+        }
+        let result = renew.await;
+        let issue = match &result {
+            Ok(_) => None,
+            Err(error) if error == REJECTED => Some(AccessIssue::RefreshRejected),
+            Err(error) if error == crate::openai_oauth::ERROR => Some(AccessIssue::RefreshFailed),
+            Err(_) => return result,
+        };
+        if self.set_access_issue(scope, id, issue)? {
+            changed();
+        }
+        if issue == Some(AccessIssue::RefreshFailed) {
+            return Err(REFRESH_FAILED.into());
+        }
+        result
+    }
+}
+
 pub(super) async fn refresh(
     context: &Context,
     storage: Storage,
@@ -359,8 +389,11 @@ pub(super) async fn refresh(
     token: CancellationToken,
     diagnostic: Option<&crate::diagnostics::Operation>,
 ) -> Result<Connection, String> {
-    let needs_refresh = connection.oauth.as_ref().is_some_and(|c| c.expired());
-    if needs_refresh {
+    let Some(old) = connection.oauth.clone().filter(|c| c.expired()) else {
+        return Ok(connection);
+    };
+    let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;
+    let renew = async {
         if token.is_cancelled() {
             return Err("native.ai.response.stopped".into());
         }
@@ -379,11 +412,8 @@ pub(super) async fn refresh(
             return Err("native.ai.response.stopped".into());
         }
         // Rotating credentials must be retained even when Stop arrives after dispatch.
-        if let Some(old) = connection.oauth.clone() {
-            connection.oauth = Some(
-                crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await?,
-            );
-        }
+        connection.oauth =
+            Some(crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await?);
         let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
         let save_context = context.clone();
         context
@@ -392,8 +422,13 @@ pub(super) async fn refresh(
                     .with_location(|_| save_rotated_credentials(&storage, &keys, expected, &bytes))
             })
             .await?;
-    }
-    Ok(connection)
+        Ok(connection)
+    };
+    context
+        .app
+        .state::<Ai>()
+        .renew_access(&context.scope, &id, renew, || access_changed(context))
+        .await
 }
 
 #[cfg(test)]
@@ -409,6 +444,7 @@ mod tests {
             ("native.ai.protocol.incompleteStream", "incomplete_stream"),
             ("native.ai.protocol.invalidData", "invalid_response"),
             ("native.ai.access.keyStorage", "credential_unavailable"),
+            ("native.ai.request.refreshFailed", "token_refresh_failed"),
             ("PRIVATE_MESSAGE", "unknown"),
         ] {
             let capture = Capture::new();

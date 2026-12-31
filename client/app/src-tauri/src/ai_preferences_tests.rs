@@ -491,10 +491,8 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     storage.select_connection(b_id).unwrap();
     let state = Ai::default();
     state
-        .rejected
-        .lock()
-        .unwrap()
-        .insert(("scope".into(), a_id.into()));
+        .set_access_issue("scope", a_id, Some(AccessIssue::RequestRejected))
+        .unwrap();
     assert!(!state.is_rejected("scope", Some(b_id)).unwrap());
     assert!(!state.is_rejected("other", Some(a_id)).unwrap());
     assert!(
@@ -507,10 +505,13 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     );
     let effective = effective_record(&storage, Some("one")).unwrap().unwrap();
     assert!(state.is_rejected("scope", Some(&effective.id)).unwrap());
-    assert!(!discovery::status(&storage, &a, true).available);
+    let mut status = discovery::status(&storage, &a, false);
+    state.apply_access_issue("scope", a_id, &mut status).unwrap();
+    assert!(!status.available);
+    assert_eq!(status.reason.as_deref(), Some(REJECTED));
     state.clear_rejected("scope", Some(b_id)).unwrap();
     assert!(state.is_rejected("scope", Some(a_id)).unwrap());
-    state.clear_rejected("scope", Some(a_id)).unwrap();
+    state.model_changed("scope", Some(a_id)).unwrap();
     assert!(!state.is_rejected("scope", Some(a_id)).unwrap());
 }
 #[test]

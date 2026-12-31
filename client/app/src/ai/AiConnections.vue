@@ -33,7 +33,11 @@ import {
   type Status,
 } from "./api";
 const id = useId();
-const props = defineProps<{ scope: string; disabled?: boolean }>();
+const props = defineProps<{
+  scope: string;
+  disabled?: boolean;
+  statusRevision?: number;
+}>();
 const emit = defineEmits<{
   changed: [];
   editing: [value: boolean];
@@ -108,6 +112,7 @@ watch(
   },
   { immediate: true },
 );
+watch(() => props.statusRevision, refresh);
 watch(editing, (value) => emit("editing", value));
 onBeforeUnmount(() => {
   revision++;

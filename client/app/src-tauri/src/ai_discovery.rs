@@ -411,13 +411,24 @@ fn refresh_catalog(
                 scope.into(),
                 session.clone(),
             );
-            connection = tauri::async_runtime::block_on(native_model::refresh(
+            let diagnostic = crate::diagnostics::Operation::begin(
+                app,
+                window,
+                scope,
+                crate::diagnostics::OperationKind::OpenAiLogin,
+                None,
+            );
+            let result = tauri::async_runtime::block_on(native_model::refresh(
                 &context,
                 storage,
                 connection,
                 token.clone(),
-                None,
-            ))?;
+                diagnostic.as_ref(),
+            ));
+            if let Some(operation) = diagnostic {
+                operation.result(&result);
+            }
+            connection = result?;
         } else {
             // A second iOS workspace write claim waits for the first one to end.
             drop(storage);
@@ -449,10 +460,7 @@ fn refresh_catalog(
             &mut connection,
             observed,
         )?;
-        if state.is_rejected(scope, Some(&record.id))? {
-            status.available = false;
-            status.reason = Some(REJECTED.into());
-        }
+        state.apply_access_issue(scope, &record.id, &mut status)?;
         Ok(Some((status, changed)))
     })
 }

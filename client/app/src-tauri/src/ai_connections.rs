@@ -26,10 +26,9 @@ fn record_status(
     record: &situate_core::ai_storage::connections::Record,
     scope: &str,
 ) -> Result<Status, String> {
-    let rejected = app.state::<Ai>().is_rejected(scope, Some(&record.id))?;
     let config: Config =
         serde_json::from_value(record.config.clone()).map_err(|_| "native.ai.storage.invalid")?;
-    let mut status = model::status(storage, &config, rejected);
+    let mut status = model::status(storage, &config, false);
     if storage
         .conflicting_connection_publication()?
         .is_some_and(|pending| pending.id == record.id)
@@ -45,7 +44,11 @@ fn record_status(
         decode_connection(&bytes)
     });
     match available {
-        Ok(connection) => status = discovery::status(storage, &connection, rejected),
+        Ok(connection) => {
+            status = discovery::status(storage, &connection, false);
+            app.state::<Ai>()
+                .apply_access_issue(scope, &record.id, &mut status)?;
+        }
         Err(reason) => {
             status.available = false;
             status.reason = Some(reason);
@@ -195,6 +198,8 @@ pub async fn ai_forget_connection(
     tauri::async_runtime::spawn_blocking(move || {
         discard_connection_access(&app, window.label(), &scope, |storage| {
             storage.forget_connection(&OsKeys(app.clone()), &connection_id)?;
+            app.state::<Ai>()
+                .clear_rejected(&scope, Some(&connection_id))?;
             match storage
                 .connection_manifest()?
                 .and_then(|m| m.connections.into_iter().find(|r| r.id == connection_id))

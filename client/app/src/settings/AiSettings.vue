@@ -72,6 +72,7 @@ const service = computed(() =>
 );
 const status = ref<Status | null>(null);
 const editingConnection = ref(false);
+const connectionStatusRevision = ref(0);
 const refreshingModels = ref(false);
 const refreshError = ref<unknown>("");
 const refreshBlocked = computed(
@@ -99,8 +100,10 @@ async function discoverModels(): Promise<void> {
     if (alive && request === revision && scope === props.workspaceScope)
       await refreshWorkspaceChats(scope);
   } catch (reason) {
-    if (alive && request === revision && scope === props.workspaceScope)
+    if (alive && request === revision && scope === props.workspaceScope) {
       refreshError.value = reason;
+      if (reason === "native.ai.access.rejected") await refresh();
+    }
   } finally {
     if (alive && request === revision && scope === props.workspaceScope)
       refreshingModels.value = false;
@@ -134,11 +137,9 @@ onMounted(async () => {
   const stop = await listenInWindow<string>(
     "ai-models-changed",
     ({ payload }) => {
-      if (
-        (!payload || payload === props.workspaceScope) &&
-        !refreshBlocked.value
-      )
-        void refresh();
+      if (payload && payload !== props.workspaceScope) return;
+      if (payload) connectionStatusRevision.value++;
+      if (!refreshBlocked.value) void refresh();
     },
   ).catch(() => undefined);
   if (alive) stopCatalogListener = stop;
@@ -347,6 +348,7 @@ function thinking(event: Event): void {
       v-if="workspaceScope"
       :key="workspaceScope"
       :scope="workspaceScope"
+      :status-revision="connectionStatusRevision"
       :disabled="service?.state.saving || refreshingModels"
       @changed="connectionsChanged"
       @editing="editingConnection = $event"

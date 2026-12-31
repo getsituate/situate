@@ -96,6 +96,7 @@
   "native.ai.request.rejected": "The model service rejected this request. Wait and try again, or choose another model.",
   "native.ai.response.idleTimeout": "No response data arrived for five minutes, so the request was stopped. Review completed actions, then ask to continue.",
   "native.ai.response.interrupted": "The model response ended before it was complete. Review completed actions, then ask to continue.",
+  "native.ai.request.refreshFailed": "Couldn’t renew your ChatGPT sign-in. Try again or reconnect.",
   "native.ai.request.failed": "The model request failed. Check your connection, choose another model or reconnect AI access, then try again.",
   "native.ai.access.rejected": "AI access was rejected or has expired. Reconnect in AI access settings.",
   "native.ai.access.keyStorage": "Secure OS key storage is unavailable. AI access was not saved.",

@@ -511,6 +511,27 @@ async fn request_json_diagnosed(
             );
         }
         if !status.is_success() {
+            if (status.is_client_error() || status.is_server_error())
+                && let Some(code) = crate::ai::rejection_code(response).await
+            {
+                if let Some(trace) = trace {
+                    trace.provider_failure(code);
+                }
+                if stage == "token_refresh"
+                    && matches!(status.as_u16(), 400 | 401)
+                    && matches!(
+                        code,
+                        "invalid_grant"
+                            | "invalid_refresh_token"
+                            | "token_expired"
+                            | "refresh_token_expired"
+                            | "refresh_token_invalidated"
+                            | "refresh_token_reused"
+                    )
+                {
+                    return Err(crate::ai::REJECTED.into());
+                }
+            }
             return Err(ERROR.to_owned());
         }
         use futures_util::StreamExt;

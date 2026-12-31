@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   getStatus,
   loadModelCatalog,
+  listConnections,
   refreshModels,
   type Status,
 } from "../ai/api";
@@ -14,6 +15,8 @@ import AiConnections from "../ai/AiConnections.vue";
 import { defaultAiSettings, workspaceAiSettings } from "../ai/settings";
 import AiSettings from "./AiSettings.vue";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const listen = vi.hoisted(() => vi.fn());
+vi.mock("../window-events", () => ({ listenInWindow: listen }));
 const refreshChat = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../ai/chat", () => ({
   refreshWorkspaceChats: refreshChat,
@@ -31,6 +34,8 @@ vi.mock("../ai/api", async (original) => ({
 }));
 enableAutoUnmount(afterEach);
 beforeEach(() => {
+  listen.mockReset().mockResolvedValue(vi.fn());
+  vi.mocked(listConnections).mockReset().mockResolvedValue([]);
   vi.mocked(refreshModels).mockReset();
   vi.mocked(workspaceChatActivity)
     .mockReset()
@@ -570,6 +575,52 @@ test.each(["account", "provider"] as const)(
     });
   },
 );
+test("an open connection list reflects failed renewal and recovery only in its workspace", async () => {
+  const personal: Status = {
+    config: {
+      provider: "openai",
+      endpoint: null,
+      connectionId: "personal",
+      auth: "oauth",
+    },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  const work = {
+    ...personal,
+    config: { ...personal.config!, connectionId: "work" },
+  };
+  vi.mocked(getStatus).mockResolvedValue(personal);
+  vi.mocked(listConnections).mockResolvedValue([personal, work]);
+  const wrapper = mount(AiSettings, { props: { workspaceScope: "garden" } });
+  await flushPromises();
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  const rows = () =>
+    wrapper.findAll(".connections li").map((row) => row.text());
+  const ready = "⟦ai.connections.ready⟧";
+  expect(rows()[1]).toContain(ready);
+  vi.mocked(listConnections).mockResolvedValue([
+    personal,
+    { ...work, available: false, reason: "native.ai.access.rejected" },
+  ]);
+  changed({ payload: "elsewhere" });
+  await flushPromises();
+  expect(rows()[1]).toContain(ready);
+  changed({ payload: "garden" });
+  await flushPromises();
+  expect(rows()[0]).toContain(ready);
+  expect(rows()[1]).not.toContain(ready);
+  expect(rows()[1]).toContain("⟦native.ai.access.rejected⟧");
+  vi.mocked(listConnections).mockResolvedValue([personal, work]);
+  changed({ payload: "garden" });
+  await flushPromises();
+  expect(rows()[1]).toContain(ready);
+});
+
 test("explicit refresh failure keeps the saved model but offers no unobserved models", async () => {
   const initial: Status = {
     config: { provider: "openai", endpoint: null, connectionId: "work" },

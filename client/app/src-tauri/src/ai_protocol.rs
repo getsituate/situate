@@ -620,6 +620,7 @@ pub(crate) fn provider_error_code(frame: &Value) -> Option<&'static str> {
         &frame["error"]["code"],
         &frame["code"],
         &frame["error"]["type"],
+        &frame["error"],
     ]
     .into_iter()
     .filter_map(Value::as_str)
