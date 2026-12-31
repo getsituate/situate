@@ -2182,8 +2182,8 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
             digest,
         )
     };
-    let transfer = |host: &Fixture| {
-        let (before, left) = stage(&peer);
+    let transfer = |host: &Fixture, peer: &Fixture| {
+        let (before, left) = stage(peer);
         let (after, right) = stage(host);
         after
             .plan_live_change(&before, left, right, LIMIT)
@@ -2202,7 +2202,7 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
             false,
         )
         .unwrap();
-    transfer(&host);
+    transfer(&host, &peer);
     assert_eq!(
         peer.storage
             .read_conversation("recovered")
@@ -2222,7 +2222,7 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
         )
         .await
         .unwrap();
-    transfer(&host);
+    transfer(&host, &peer);
     let received = peer
         .storage
         .read_conversation("recovered")
@@ -2230,13 +2230,15 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
         .unwrap();
     assert_eq!(received.draft, "Edited");
     assert_eq!(received.title, "Notes");
+    let peer = Fixture::at_root(Arc::try_unwrap(peer).ok().unwrap().root, "recovered");
+    let editor = Owner::open(peer.clone()).await.unwrap();
     owner
         .submit("submit".into(), "Edited".into(), 1)
         .await
         .unwrap();
     owner.settled().await.unwrap();
     assert!(host.durable().draft.is_empty());
-    transfer(&host);
+    transfer(&host, &peer);
     let received = peer
         .storage
         .read_conversation("recovered")
@@ -2244,6 +2246,13 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
         .unwrap();
     assert!(received.draft.is_empty());
     assert_eq!(received.messages, host.durable().messages);
+    editor.refresh_retained().await.unwrap();
+    editor.apply("local-edit".into(), json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":"Still editing"},"retain":true})).await.unwrap();
+    drop(editor);
+    let reopened = Owner::open(peer).await.unwrap();
+    let state = reopened.snapshot().await.unwrap();
+    assert_eq!(state.record.draft, "Still editing");
+    assert_eq!(state.record.messages, received.messages);
 }
 
 #[tokio::test]

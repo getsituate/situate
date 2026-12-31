@@ -111,6 +111,54 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
     Ok(chats.get_name(id).map(|entry| entry.id()))
 }
 
+// Different deletion baselines can give the same continuation two IDs.
+// Only unpublished copies of this exact signed chat can share an identity.
+pub(super) fn equivalent_copies(
+    repo: &Repository,
+    id: &str,
+    original: Oid,
+    prior: &git2::Tree<'_>,
+    local: &git2::Tree<'_>,
+    target: &git2::Tree<'_>,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<Option<(String, String)>> {
+    let mut here = None;
+    let mut there = None;
+    let mut last = None;
+    for version in std::iter::once(Ok(Some(original)))
+        .chain(publications.map(|root| published_chat(repo, root, id)))
+    {
+        let Some(version) = version? else { break };
+        if last == Some(version) {
+            continue;
+        }
+        last = Some(version);
+        let copy = copy_id(version);
+        if prior.get_name(&copy).is_some() {
+            continue;
+        }
+        let left = local.get_name(&copy);
+        let right = target.get_name(&copy);
+        if left.is_none() && right.is_none() {
+            continue;
+        }
+        if !stream::git_tree::retains_copy(repo, version, original)? {
+            continue;
+        }
+        let expected = reidentify(repo, original, id, &copy)?.0;
+        if left.is_some_and(|entry| entry.id() == expected) {
+            here.get_or_insert_with(|| copy.clone());
+        }
+        if right.is_some_and(|entry| entry.id() == expected) {
+            there.get_or_insert(copy);
+        }
+        if here.is_some() && there.is_some() {
+            break;
+        }
+    }
+    Ok(here.zip(there))
+}
+
 // A copy keeps the ID of the first signed edit we preserved, even when
 // the peer publishes more turns before learning of the deletion.
 pub(super) fn preserved_continuation(
@@ -335,12 +383,11 @@ pub(super) fn link_origins(
 // records keep their physical chat, as they do for a branch split.
 pub(super) fn keep_local(
     local: &ChatSnapshot,
-    change: &PendingChat,
+    wire: &str,
+    copy: String,
     parent: &Path,
     limit: u64,
 ) -> io::Result<ChatStep> {
-    let wire = &change.id;
-    let copy = copy_id(change.current.ok_or_else(invalid_bundle)?);
     if local.verified.contains(&copy) {
         return Err(invalid_bundle());
     }
@@ -363,15 +410,15 @@ pub(super) fn keep_local(
     let after = ChatTrees::default().git_snapshot(&storage, limit)?.digest();
     Ok(ChatStep {
         after,
-        complete: change.complete,
-        received_chat: change.position,
+        complete: false,
+        received_chat: None,
         copy: Some((local.identities.physical(wire).to_owned(), title)),
         action: ChatAction::Change(ChatChange {
             before: local.digest(),
             after,
             limit,
             change: Change::Delete {
-                wire: wire.clone(),
+                wire: wire.to_owned(),
                 retain: Some((stage, copy)),
             },
         }),

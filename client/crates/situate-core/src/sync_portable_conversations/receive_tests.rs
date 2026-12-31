@@ -2826,6 +2826,92 @@ fn multiple_deletions_leave_a_local_addition_and_skip_a_shared_deletion() {
 }
 
 #[test]
+fn deletions_from_different_publications_converge_on_one_preserved_chat() {
+    for earlier_publishes in [true, false] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let earlier = a.storage();
+        let writer = b.storage();
+        let later = c.storage();
+        for store in [&earlier, &writer, &later] {
+            development_chat(store);
+            append_messages(store, ["start".into()]);
+        }
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        earlier.delete_conversation(DEVELOPMENT).unwrap();
+        append_messages(&writer, ["first".into()]);
+        let first = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        step(&capture(&later), &base, &first)
+            .unwrap()
+            .install(&later, &ChatTrees::default())
+            .unwrap();
+        later.delete_conversation(DEVELOPMENT).unwrap();
+        append_messages(&writer, ["second".into()]);
+        let second = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        for (store, before) in [(&earlier, &base), (&later, &first)] {
+            capture(store)
+                .plan_batch(
+                    second.open().unwrap().path(),
+                    (before.tree, [first.tree, base.tree].into_iter()),
+                    (second.tree, &second.verified),
+                    &std::env::temp_dir(),
+                    STREAM_LIMIT,
+                    &[],
+                )
+                .unwrap()
+                .unwrap()
+                .install(store, &ChatTrees::default())
+                .unwrap();
+        }
+        let (sender, receiver) = if earlier_publishes {
+            (&earlier, &later)
+        } else {
+            (&later, &earlier)
+        };
+        let local = receiver
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.title == "Garden")
+            .unwrap()
+            .id;
+        let published = capture(sender);
+        let repo = published.open().unwrap();
+        for tree in [&base, &first, &second] {
+            tree.install(&repo).unwrap();
+        }
+        let receive = capture(receiver)
+            .plan_batch(
+                repo.path(),
+                (
+                    second.tree,
+                    [second.tree, first.tree, base.tree].into_iter(),
+                ),
+                (published.tree, &published.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .expect("recognize the published continuation");
+        receive.install(receiver, &ChatTrees::default()).unwrap();
+        assert_eq!(
+            receiver
+                .list_conversations_for_navigation()
+                .unwrap()
+                .iter()
+                .filter(|chat| chat.title == "Garden")
+                .count(),
+            1
+        );
+        assert!(receiver.read_conversation(&local).unwrap().is_some());
+        assert_eq!(snapshot(receiver), snapshot(sender));
+    }
+}
+
+#[test]
 fn a_later_publication_advances_the_preserved_continuation_in_place() {
     receive_later_turn(false, false);
 }

@@ -1292,13 +1292,16 @@ export function workspaceChat(
     expected: ConversationInput,
     value: ConversationInput,
   ) {
+    const changedDuringEdit = !sameInput(expected, current.draftBase);
     const preserveExpected =
-      !sameInput(expected, current.draftBase) &&
+      changedDuringEdit &&
       !!(
         expected.text ||
         expected.attachments.length ||
         expected.references.length
       );
+    const retain =
+      current.retainInitialDraft || (changedDuringEdit && !preserveExpected);
     current.writingDraft = value;
     try {
       await current.client.action({
@@ -1307,7 +1310,7 @@ export function workspaceChat(
         expected,
         input: value,
         ...(preserveExpected ? { preserveExpected: true } : {}),
-        ...(current.retainInitialDraft ? { retain: true } : {}),
+        ...(retain ? { retain: true } : {}),
       });
       current.retainInitialDraft = false;
     } finally {

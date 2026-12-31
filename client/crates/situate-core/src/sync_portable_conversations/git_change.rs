@@ -380,12 +380,27 @@ impl ChatSnapshot {
         let mut pending = match next_chat(&repo, base, self, target, completed, publications)? {
             Some(Selection::Apply(change)) => change,
             Some(Selection::Confirm) => return self.confirm_step(limit),
+            Some(Selection::AlignCopy {
+                wire,
+                copy,
+                position,
+            }) => {
+                let mut step = deletion::keep_local(self, &wire, copy, parent, limit)?;
+                step.copy = None;
+                step.complete = step.after == target.1.fingerprint(target.0, limit)?.1;
+                step.received_chat = Some(position);
+                return Ok(Some(step));
+            }
             None => return Ok(None),
         };
         let complete = pending.complete;
         let diverged = pending.diverged;
         if diverged && pending.next.is_none() {
-            return deletion::keep_local(self, &pending, parent, limit).map(Some);
+            let copy = deletion::copy_id(pending.current.ok_or_else(invalid_bundle)?);
+            let mut step = deletion::keep_local(self, &pending.id, copy, parent, limit)?;
+            step.complete = complete;
+            step.received_chat = pending.position;
+            return Ok(Some(step));
         }
         let original = pending.id.clone();
         let copy = pending.copy.take();
@@ -599,6 +614,11 @@ fn merge_archive(
 
 enum Selection {
     Apply(PendingChat),
+    AlignCopy {
+        wire: String,
+        copy: String,
+        position: u32,
+    },
     Confirm,
 }
 
@@ -668,6 +688,15 @@ fn next_chat(
             left.as_ref()
                 .is_some_and(|tree| tree.get_name(id).is_some())
         };
+        let has_new_copy = |tree: &git2::Tree<'_>| {
+            tree.iter().any(|entry| {
+                entry.name().is_ok_and(|id| {
+                    uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
+                        && prior.get_name(id).is_none()
+                })
+            })
+        };
+        let compare_copies = left.as_ref().is_some_and(has_new_copy) && has_new_copy(right);
         for original in prior.iter() {
             let id = original.name().map_err(|_| invalid_bundle())?;
             if !local_has(id) && right.get_name(id).is_none() {
@@ -676,6 +705,33 @@ fn next_chat(
                     && (local_has(&copy) || snapshot.deleted_copy(&copy)?.is_some())
                 {
                     shared_copies.insert(id.to_owned(), copy);
+                } else if compare_copies
+                    && let Some(local) = &left
+                    && let Some((wire, copy)) = deletion::equivalent_copies(
+                        repo,
+                        id,
+                        original.id(),
+                        prior,
+                        local,
+                        right,
+                        publications.clone(),
+                    )?
+                    && wire != copy
+                    && !local_has(&copy)
+                    && right.get_name(&wire).is_none()
+                    && !received.contains(&copy)
+                    && snapshot.deleted_copy(&copy)?.is_none()
+                {
+                    let position = right
+                        .iter()
+                        .position(|chat| chat.name_bytes() == copy.as_bytes())
+                        .and_then(|index| u32::try_from(index).ok())
+                        .ok_or_else(invalid_bundle)?;
+                    return Ok(Some(Selection::AlignCopy {
+                        wire,
+                        copy,
+                        position,
+                    }));
                 }
             }
         }

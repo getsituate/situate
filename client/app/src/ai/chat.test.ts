@@ -1469,6 +1469,32 @@ test("a delayed initial attachment never replaces a locally entered draft", asyn
   await chat.saveDraft();
   expect(ensure().record.draft).toBe("Entered now");
 });
+test("an edit before a synchronized submission survives closing and reopening", async () => {
+  vi.useFakeTimers();
+  const shared = ensure();
+  shared.record.draft = "Shared";
+  shared.draftStored = true;
+  const chat = await ready();
+  chat.state.draft = "Still editing";
+  const submitted = ensure();
+  submitted.record.messages.push({
+    role: "user",
+    content: "Shared",
+    timestamp: 1,
+  });
+  submitted.record.draft = "";
+  submitted.draftStored = false;
+  publish(submitted);
+  await vi.advanceTimersByTimeAsync(301);
+  await saveChatDrafts("scope");
+  closeChats([]);
+  expect(actionCalls("draft")).toHaveLength(1);
+  expect(actionCalls("draft")[0][1].action.retain).toBe(true);
+  const reopened = await ready();
+  expect(reopened.state.draft).toBe("Still editing");
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
 test("an incoming draft before autosave preserves both independent edits", async () => {
   vi.useFakeTimers();
   ensure().record.draft = "Shared";
