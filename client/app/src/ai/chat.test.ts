@@ -1746,6 +1746,34 @@ test.each(["high", null])(
   },
 );
 
+test("renewal updates access without replacing the subscription to a running reply", async () => {
+  const chat = await ready();
+  chat.state.draft = "Continue";
+  const send = chat.send();
+  await started(send);
+  mock.invoke.mockClear().mockImplementation((command, args) => {
+    if (command === "ai_conversation_subscribe")
+      return Promise.reject(
+        new Error("Cannot replace the active subscription"),
+      );
+    if (command === "ai_status")
+      return Promise.resolve({ ...status, selectedModel: "renewed" });
+    return native(command, args);
+  });
+
+  await refreshWorkspaceChats("scope");
+  expect(chat.state.status?.selectedModel).toBe("renewed");
+  expect(chat.state.running).toBe(true);
+  expect(mock.invoke).not.toHaveBeenCalledWith(
+    "ai_conversation_subscribe",
+    expect.anything(),
+  );
+  finish();
+  await send;
+  expect(chat.state.messages.at(-1)?.text).toBe("Finished");
+  expect(chat.state.running).toBe(false);
+});
+
 test("renewal notifications during model selection reconcile the status once after the response", async () => {
   const chat = await ready();
   const response = deferred<unknown>();

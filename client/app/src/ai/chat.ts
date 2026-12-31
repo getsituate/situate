@@ -1763,6 +1763,7 @@ export function workspaceChat(
         if (live()) current.state.historyLoading = false;
       }
     },
+    refreshAccess: refresh,
     refresh: async () => {
       if (!current.state.ephemeral && current.client.snapshot)
         await current.client.refresh();
@@ -2187,7 +2188,7 @@ export async function refreshWorkspaceChats(scope: string): Promise<void> {
   await Promise.all([
     owner.connectionInventory.refreshIfChecked(),
     ...[...owner.sessions.keys()].map((id) =>
-      workspaceChat(scope, id).refresh(),
+      workspaceChat(scope, id).refreshAccess(),
     ),
   ]);
 }
