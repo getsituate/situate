@@ -111,13 +111,69 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
     Ok(chats.get_name(id).map(|entry| entry.id()))
 }
 
+// An intervening publication can remove the original before either receiver
+// publishes its copy. Start each comparison at the last signed version that
+// still contained the original, never at an unrelated local checkpoint.
+pub(super) fn copy_sources(
+    repo: &Repository,
+    prior: Option<&git2::Tree<'_>>,
+    local: Option<&git2::Tree<'_>>,
+    target: &git2::Tree<'_>,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<std::collections::BTreeMap<String, (Oid, usize)>> {
+    let mut pending = std::collections::BTreeSet::new();
+    for entry in target.iter() {
+        let id = entry.name().map_err(|_| invalid_bundle())?;
+        if uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
+            && prior.is_none_or(|tree| tree.get_name(id).is_none())
+        {
+            pending.insert(id.to_owned());
+        }
+    }
+    let mut latest = std::collections::BTreeMap::new();
+    let mut sources = std::collections::BTreeMap::new();
+    let mut previous = None;
+    for (offset, tree) in std::iter::once(Ok(prior.cloned()))
+        .chain(publications.map(|root| {
+            let root = repo.find_tree(root).map_err(io::Error::other)?;
+            root.get_name("chats")
+                .map(|entry| repo.find_tree(entry.id()))
+                .transpose()
+                .map_err(io::Error::other)
+        }))
+        .enumerate()
+    {
+        if pending.is_empty() {
+            break;
+        }
+        let Some(tree) = tree? else { continue };
+        if previous == Some(tree.id()) {
+            continue;
+        }
+        previous = Some(tree.id());
+        for entry in tree.iter() {
+            let id = entry.name().map_err(|_| invalid_bundle())?;
+            if local.is_some_and(|tree| tree.get_name(id).is_some())
+                || target.get_name(id).is_some()
+            {
+                continue;
+            }
+            let source = latest.entry(id.to_owned()).or_insert((entry.id(), offset));
+            if pending.remove(&copy_id(entry.id())) {
+                sources.insert(id.to_owned(), *source);
+            }
+        }
+    }
+    Ok(sources)
+}
+
 // Different deletion baselines can give the same continuation two IDs.
 // Check the common signed version before reconciling later edits and archive flags.
 pub(super) fn equivalent_copies(
     repo: &Repository,
     id: &str,
     original: Oid,
-    prior: &git2::Tree<'_>,
+    prior: Option<&git2::Tree<'_>>,
     (snapshot, local): (&ChatSnapshot, Option<&git2::Tree<'_>>),
     target: &git2::Tree<'_>,
     publications: impl Iterator<Item = Oid>,
@@ -134,7 +190,7 @@ pub(super) fn equivalent_copies(
         }
         last = Some(version);
         let copy = copy_id(version);
-        if prior.get_name(&copy).is_some() {
+        if prior.is_some_and(|tree| tree.get_name(&copy).is_some()) {
             continue;
         }
         let left = local.and_then(|tree| tree.get_name(&copy));

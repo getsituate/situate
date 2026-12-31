@@ -2091,6 +2091,42 @@ async fn a_renamed_draft_copy_does_not_block_the_next_save_or_lose_its_title() {
 }
 
 #[tokio::test]
+async fn both_drafts_reopen_after_an_incoming_save_over_a_local_memory_edit() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Local edit".into()).await.unwrap();
+    assert!(host.durable().draft.is_empty());
+    let mut incoming = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    incoming.legacy_draft = Some(json!({"text":"Remote edit","attachments":[],"references":[]}));
+    host.storage
+        .update_conversation_metadata(&incoming, incoming.revision)
+        .unwrap();
+    owner.refresh_retained().await.unwrap();
+    owner.refresh_retained().await.unwrap();
+    drop(owner);
+    let reopened = Owner::open(host.clone()).await.unwrap();
+    assert_eq!(
+        reopened.snapshot().await.unwrap().record.draft,
+        "Local edit"
+    );
+    let chats = host.storage.list_conversations_for_navigation().unwrap();
+    assert_eq!(chats.len(), 2);
+    let copy = chats.iter().find(|chat| chat.id != "chat").unwrap();
+    assert_eq!(
+        host.storage
+            .read_conversation(&copy.id)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Remote edit"
+    );
+}
+
+#[tokio::test]
 async fn an_incoming_draft_survives_shortening_an_oversized_local_edit() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

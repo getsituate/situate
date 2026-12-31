@@ -2853,7 +2853,7 @@ fn deletions_from_different_publications_converge_on_one_preserved_chat() {
         (true, Some(false)),
         (false, Some(false)),
     ] {
-        reconcile_copies(earlier_publishes, archived, false, false);
+        reconcile_copies(earlier_publishes, archived, None, false);
     }
 }
 
@@ -2861,12 +2861,26 @@ fn deletions_from_different_publications_converge_on_one_preserved_chat() {
 fn deletion_of_an_equivalent_copy_survives_different_publication_baselines() {
     for earlier_publishes in [true, false] {
         for edited in [false, true] {
-            reconcile_copies(earlier_publishes, None, true, edited);
+            reconcile_copies(earlier_publishes, None, Some(edited), false);
         }
     }
 }
 
-fn reconcile_copies(earlier_publishes: bool, archived: Option<bool>, deleted: bool, edited: bool) {
+#[test]
+fn equivalent_copies_survive_an_intervening_deletion_publication() {
+    for earlier_publishes in [true, false] {
+        for deletion in [None, Some(false), Some(true)] {
+            reconcile_copies(earlier_publishes, None, deletion, true);
+        }
+    }
+}
+
+fn reconcile_copies(
+    earlier_publishes: bool,
+    archived: Option<bool>,
+    deletion: Option<bool>,
+    intervening: bool,
+) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -2929,11 +2943,23 @@ fn reconcile_copies(earlier_publishes: bool, archived: Option<bool>, deleted: bo
         .unwrap()
         .id;
 
-    if deleted {
+    let common = if intervening {
+        writer.delete_conversation(DEVELOPMENT).unwrap();
+        let removed = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        for store in [sender, receiver] {
+            let confirm = step(&capture(store), &second, &removed).unwrap();
+            assert!(confirm.complete && confirm.copy_details().is_none());
+            confirm.install(store, &ChatTrees::default()).unwrap();
+        }
+        removed
+    } else {
+        second.clone()
+    };
+    if let Some(edited) = deletion {
         receiver.delete_conversation(&local).unwrap();
-    }
-    if edited {
-        rename(sender, &sender_id, "New edit");
+        if edited {
+            rename(sender, &sender_id, "New edit");
+        }
     }
     match archived {
         Some(true) => receiver.set_conversation_archived(&local, true).unwrap(),
@@ -2942,7 +2968,7 @@ fn reconcile_copies(earlier_publishes: bool, archived: Option<bool>, deleted: bo
     }
     let published = capture(sender);
     let repo = published.open().unwrap();
-    for tree in [&base, &first, &second] {
+    for tree in [&base, &first, &second, &common] {
         tree.install(&repo).unwrap();
     }
     for index in 0..2 {
@@ -2950,8 +2976,8 @@ fn reconcile_copies(earlier_publishes: bool, archived: Option<bool>, deleted: bo
             .plan_batch(
                 repo.path(),
                 (
-                    second.tree,
-                    [second.tree, first.tree, base.tree].into_iter(),
+                    common.tree,
+                    [common.tree, second.tree, first.tree, base.tree].into_iter(),
                 ),
                 (published.tree, &published.verified),
                 &std::env::temp_dir(),
@@ -2967,7 +2993,7 @@ fn reconcile_copies(earlier_publishes: bool, archived: Option<bool>, deleted: bo
         }
         assert_eq!(index, 0);
     }
-    if deleted {
+    if let Some(edited) = deletion {
         let chats = receiver.list_conversations_for_navigation().unwrap();
         assert!(!chats.iter().any(|chat| chat.title == "Garden"));
         let new = chats.iter().find(|chat| chat.title == "New edit");

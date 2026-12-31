@@ -674,62 +674,52 @@ fn next_chat(
     // Two receivers can independently preserve the same signed edit. Its
     // original tree, not the larger local revision number, proves their base.
     let mut shared_copies = std::collections::BTreeMap::new();
-    if let (Some(prior), Some(right)) = (&prior, &right) {
+    let mut copy_bases = std::collections::BTreeMap::new();
+    if let Some(right) = &right {
         let local_has = |id: &str| {
             left.as_ref()
                 .is_some_and(|tree| tree.get_name(id).is_some())
         };
-        let has_new_copy = |tree: &git2::Tree<'_>| {
-            tree.iter().any(|entry| {
-                entry.name().is_ok_and(|id| {
-                    uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
-                        && prior.get_name(id).is_none()
-                })
-            })
-        };
-        let compare_copies = has_new_copy(right);
-        for original in prior.iter() {
-            let id = original.name().map_err(|_| invalid_bundle())?;
-            if !local_has(id) && right.get_name(id).is_none() {
-                let copy = deletion::copy_id(original.id());
-                if right.get_name(&copy).is_some()
-                    && (local_has(&copy) || snapshot.deleted_copy(&copy)?.is_some())
+        let sources = deletion::copy_sources(
+            repo,
+            prior.as_ref(),
+            left.as_ref(),
+            right,
+            publications.clone(),
+        )?;
+        for (id, &(original, offset)) in &sources {
+            let copy = deletion::copy_id(original);
+            if right.get_name(&copy).is_some()
+                && (local_has(&copy) || snapshot.deleted_copy(&copy)?.is_some())
+            {
+                shared_copies.insert(id.clone(), copy);
+            } else if let Some((wire, copy)) = deletion::equivalent_copies(
+                repo,
+                id,
+                original,
+                prior.as_ref(),
+                (snapshot, left.as_ref()),
+                right,
+                publications.clone().skip(offset),
+            )? && !received.contains(&copy)
+            {
+                if wire == copy || !local_has(&wire) {
+                    shared_copies.insert(id.clone(), copy);
+                } else if !local_has(&copy)
+                    && right.get_name(&wire).is_none()
+                    && snapshot.deleted_copy(&copy)?.is_none()
                 {
-                    shared_copies.insert(id.to_owned(), copy);
-                } else if compare_copies
-                    && let Some((wire, copy)) = deletion::equivalent_copies(
-                        repo,
-                        id,
-                        original.id(),
-                        prior,
-                        (snapshot, left.as_ref()),
-                        right,
-                        publications.clone(),
-                    )?
-                    && !received.contains(&copy)
-                {
-                    if wire == copy || !local_has(&wire) {
-                        shared_copies.insert(id.to_owned(), copy);
-                    } else if !local_has(&copy)
-                        && right.get_name(&wire).is_none()
-                        && snapshot.deleted_copy(&copy)?.is_none()
-                    {
-                        // Only align identities here. The next comparison still
-                        // needs to reconcile the copy against the signed base.
-                        return Ok(Some(Selection::AlignCopy { wire, copy }));
-                    }
+                    // Only align identities here. The next comparison still
+                    // needs to reconcile the copy against the signed base.
+                    return Ok(Some(Selection::AlignCopy { wire, copy }));
                 }
             }
         }
-    }
-    let mut copy_bases = std::collections::BTreeMap::new();
-    for (id, copy) in &shared_copies {
-        let original = prior
-            .as_ref()
-            .and_then(|tree| entry(tree, id))
-            .ok_or_else(invalid_bundle)?;
-        let (_, tree, _) = deletion::copy_incoming(repo, id, original, &shared_copies)?;
-        copy_bases.insert(copy.as_str(), tree);
+        for (id, copy) in &shared_copies {
+            let (original, _) = sources[id];
+            let (_, tree, _) = deletion::copy_incoming(repo, id, original, &shared_copies)?;
+            copy_bases.insert(copy.as_str(), tree);
+        }
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut confirm = false;

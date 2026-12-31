@@ -189,14 +189,15 @@ impl<H: Host> Owner<H> {
                         let draft = actions::draft(&state.snapshot.record);
                         let base = persistence::stored_draft(&state.metadata)?;
                         if state.snapshot.draft_too_large || draft != base {
+                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             let incoming = actions::draft(&fresh.snapshot.record);
                             if incoming != base && incoming != draft && incoming != Input::default()
                             {
                                 // Adopting this revision would let a later local edit
                                 // replace an incoming draft the editor never saw.
                                 self.host.preserve_draft(json!(incoming)).await?;
+                                self.save_retained_input(&mut fresh, &draft).await?;
                             }
-                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             actions::set_draft(&mut fresh.snapshot.record, draft);
                         }
                         let mut accepted = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
