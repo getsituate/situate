@@ -1,7 +1,11 @@
+<script lang="ts">
+const connectionViews = new Set<(scope: string) => void>();
+</script>
 <script setup lang="ts">
 import {
   computed,
   defineAsyncComponent,
+  inject,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -9,6 +13,7 @@ import {
   watch,
   useId,
 } from "vue";
+import { paneVisibility } from "../layout/pane-visibility";
 import { listenInWindow } from "../window-events";
 import { t, localizeError } from "@situate/localization";
 import {
@@ -81,8 +86,12 @@ const service = computed(() =>
     : null,
 );
 const status = ref<Status | null>(null);
+const paneVisible = inject(paneVisibility, undefined);
 useCatalogRefresh(
-  () => (props.visible ? props.workspaceScope : undefined),
+  () =>
+    props.visible && paneVisible?.value !== false
+      ? props.workspaceScope
+      : undefined,
   () => status.value?.config?.connectionId,
 );
 const editingConnection = ref(false);
@@ -102,8 +111,14 @@ const refreshBusy = computed(
 const refreshBlocked = computed(
   () => !status.value?.config || refreshBusy.value || connectionsLoading.value,
 );
+function notifyOtherViews(scope: string): void {
+  for (const view of connectionViews) {
+    if (view !== invalidate) view(scope);
+  }
+}
 async function connectionsChanged(): Promise<void> {
   const scope = props.workspaceScope;
+  if (scope) notifyOtherViews(scope);
   await refresh();
   if (alive && scope && scope === props.workspaceScope) {
     await refreshWorkspaceChats(scope);
@@ -124,15 +139,17 @@ let refreshPending = false;
 watch(refreshBusy, (busy) => {
   if (!busy && refreshPending) void refresh();
 });
+function invalidate(scope: string): void {
+  if (scope && scope !== props.workspaceScope) return;
+  if (!listenerReady.value) return;
+  if (refreshBusy.value) refreshPending = true;
+  else void refresh();
+}
 onMounted(async () => {
+  connectionViews.add(invalidate);
   const stop = await listenInWindow<string>(
     "ai-models-changed",
-    ({ payload }) => {
-      if (payload && payload !== props.workspaceScope) return;
-      if (!listenerReady.value) return;
-      if (refreshBusy.value) refreshPending = true;
-      else void refresh();
-    },
+    ({ payload }) => invalidate(payload),
   ).catch(() => undefined);
   if (alive) {
     stopCatalogListener = stop;
@@ -140,6 +157,7 @@ onMounted(async () => {
   } else stop?.();
 });
 onBeforeUnmount(() => {
+  connectionViews.delete(invalidate);
   stopCatalogListener?.();
   alive = false;
   revision++;
@@ -164,7 +182,9 @@ async function refresh(
       if (request === revision) refreshError.value = reason;
     }
     if (request !== revision) return;
+    if (discovered) notifyOtherViews(scope);
   }
+  const reloadPreferences = mode !== "saved" || refreshPending;
   refreshPending = false;
   connectionsLoading.value = true;
   connectionError.value = "";
@@ -196,7 +216,7 @@ async function refresh(
     }));
     connectionError.value = items.reason;
   }
-  if (mode !== "saved" || previous !== service.value)
+  if (reloadPreferences || previous !== service.value)
     await service.value?.refresh();
   if (discovered && request === revision) {
     try {

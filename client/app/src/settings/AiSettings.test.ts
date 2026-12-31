@@ -1,5 +1,7 @@
+import { paneVisibility } from "../layout/pane-visibility";
 import { chooseSelect } from "../ui/select-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ref } from "vue";
 import { mount, flushPromises, enableAutoUnmount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -545,6 +547,38 @@ test("a late status read after saving cannot override a newer renewal failure", 
   ).toBeDefined();
 });
 
+test("a catalog change during save reloads thinking for the new recommended model", async () => {
+  const scope = "recommendation-change";
+  const updated = {
+    ...defaultAiSettings(),
+    chat: {
+      model: "recommended",
+      thinking: "high" as const,
+      catalogRevision: null,
+    },
+    showInlineModel: true,
+  };
+  const initial = {
+    ...updated,
+    showInlineModel: false,
+    chat: { ...updated.chat, thinking: "low" as const },
+  };
+  let current: typeof updated | typeof initial = initial;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "ai_settings_save") {
+      current = updated;
+      listen.mock.calls[0][1]({ payload: scope });
+      return (args as { settings: unknown }).settings;
+    }
+    return current;
+  });
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  await wrapper.get("[id^='settings-inline-']").setValue(true);
+  await flushPromises();
+  expect(workspaceAiSettings(scope).state.settings).toEqual(updated);
+});
+
 test("a renewal notification during save preserves the confirmed edit and updates access", async () => {
   const scope = "saving-renewal";
   let finish!: () => void;
@@ -711,6 +745,22 @@ function twoConnections() {
   vi.mocked(listConnections).mockResolvedValue([first, second]);
   return { first, second };
 }
+test("selecting a connection updates other settings panes in the same workspace only", async () => {
+  const { second } = twoConnections();
+  const open = (workspaceScope: string) =>
+    mount(AiSettings, { props: { workspaceScope } });
+  const firstPane = open("shared-selection");
+  const secondPane = open("shared-selection");
+  const other = open("other-selection");
+  await flushPromises();
+  vi.mocked(selectConnection).mockResolvedValueOnce(second);
+  vi.mocked(getStatus).mockResolvedValue(second);
+  await firstPane.get(".connections select").setValue("work");
+  await flushPromises();
+  expect(secondPane.getComponent(AiConnections).props("selected")).toBe("work");
+  expect(other.getComponent(AiConnections).props("selected")).toBe("personal");
+});
+
 test("opening settings and changing the chat connection each read one shared snapshot", async () => {
   const { second } = twoConnections();
   const scope = "select-connection";
@@ -1151,7 +1201,9 @@ test("a retained settings page checks the catalog when it becomes visible", asyn
     selectedModel: null,
     modelError: null,
   });
+  const visible = ref(true);
   const wrapper = mount(AiSettings, {
+    global: { provide: { [paneVisibility]: visible } },
     props: { workspaceScope: "hidden-catalog", visible: false },
   });
   await flushPromises();
@@ -1165,6 +1217,14 @@ test("a retained settings page checks the catalog when it becomes visible", asyn
   await wrapper.setProps({ visible: false });
   await wrapper.setProps({ visible: true });
   expect(checks()).toHaveLength(2);
+  visible.value = false;
+  await flushPromises();
+  await wrapper.setProps({ visible: false });
+  await wrapper.setProps({ visible: true });
+  expect(checks()).toHaveLength(2);
+  visible.value = true;
+  await flushPromises();
+  expect(checks()).toHaveLength(3);
 });
 
 test("model refresh keeps a selection changed without an event during discovery", async () => {
