@@ -117,6 +117,7 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
+    pub draft_too_large: bool,
     pub message_entry_ids: Vec<String>,
     pub retained_run_id: Option<String>,
     pub reply_entry_id: Option<String>,
@@ -812,6 +813,11 @@ impl<H: Host> Owner<H> {
             Ok(()) => {
                 state.pending = None;
                 state.snapshot.record = record;
+                if state.snapshot.draft_too_large
+                    && actions::draft(&state.snapshot.record) == Input::default()
+                {
+                    state.snapshot.draft_too_large = false;
+                }
                 state.snapshot.record.revision = state.metadata.revision;
                 state.snapshot.phase = phase;
                 state.snapshot.error = None;

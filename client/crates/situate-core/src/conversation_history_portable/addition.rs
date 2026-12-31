@@ -169,6 +169,9 @@ fn metadata_update(mut before: ConversationMetadata, after: &ConversationMetadat
     before.revision = after.revision;
     before.title.clone_from(&after.title);
     before.title_input.clone_from(&after.title_input);
+    if before.legacy_draft.is_some() && after.legacy_draft.is_some() {
+        before.legacy_draft.clone_from(&after.legacy_draft);
+    }
     if !compatible_mode(&before, after, true) {
         return false;
     }

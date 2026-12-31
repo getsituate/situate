@@ -50,7 +50,7 @@ pub(crate) fn record_stamp(
 const MAX_RECORDS: usize = 64;
 const MAX_V1_ENTRIES: usize = 1024;
 const MAX_JSON_VALUES: usize = 128 * 1024;
-const MAX_METADATA: usize = 64 * 1024;
+pub(super) const MAX_METADATA: usize = 64 * 1024;
 const MAX_HISTORY: usize = 4 * 1024 * 1024;
 const MAX_ATTACHMENT_METADATA: usize = 4096;
 const MAX_TOTAL: usize = 12 * 1024 * 1024;

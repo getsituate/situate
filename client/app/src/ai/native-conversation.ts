@@ -66,6 +66,7 @@ export interface ConversationSnapshot {
   messageOffset?: number;
   eventOffset?: number;
   hasHistory?: boolean;
+  draftTooLarge?: boolean;
   phase: "idle" | "running" | "persistenceFailed" | "interrupted";
   error: string | null;
   taskActive: boolean;
@@ -133,6 +134,8 @@ export function readSnapshot(
       typeof snapshot.activityComment !== "string") ||
     (snapshot.questionBusy !== undefined &&
       typeof snapshot.questionBusy !== "boolean") ||
+    (snapshot.draftTooLarge !== undefined &&
+      typeof snapshot.draftTooLarge !== "boolean") ||
     (snapshot.hasHistory !== undefined &&
       typeof snapshot.hasHistory !== "boolean") ||
     [snapshot.messageOffset, snapshot.eventOffset].some(

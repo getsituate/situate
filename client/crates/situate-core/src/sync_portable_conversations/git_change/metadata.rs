@@ -11,6 +11,12 @@ pub(super) fn read(repo: &Repository, chat: Oid) -> io::Result<ConversationMetad
     serde_json::from_slice(blob.content()).map_err(|_| invalid_bundle())
 }
 
+pub(super) fn different_inputs(repo: &Repository, here: Oid, there: Oid) -> io::Result<bool> {
+    let here = read(repo, here)?;
+    let there = read(repo, there)?;
+    Ok(here.title != there.title || here.legacy_draft != there.legacy_draft)
+}
+
 fn rename_only(base: &ConversationMetadata, next: &ConversationMetadata) -> bool {
     let mut renamed = base.clone();
     renamed.title.clone_from(&next.title);

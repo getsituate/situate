@@ -289,6 +289,10 @@ impl<H: Host> Owner<H> {
                 if draft(&record) != expected {
                     return Err("native.ai.conversation.conflict".into());
                 }
+                if state.metadata.legacy_draft.is_some() || state.snapshot.draft_too_large {
+                    self.save_retained_input(&mut state, &input).await?;
+                    record.revision = state.metadata.revision;
+                }
                 set_draft(&mut record, input);
                 if state.draft_receipts.len() >= 256 {
                     state.draft_receipts.clear();

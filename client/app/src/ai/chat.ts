@@ -924,7 +924,9 @@ export function workspaceChat(
     current.state.unsaved =
       snapshot.phase === "persistenceFailed" ||
       current.client.hasUncertainAction;
-    const error = snapshot.error ?? current.actionError ?? "";
+    const error = snapshot.draftTooLarge
+      ? "native.ai.conversation.tooLargeToSave"
+      : (snapshot.error ?? current.actionError ?? "");
     current.state.activityComment = snapshot.activityComment ?? "";
     current.state.pending = current.runtime.pending;
     current.state.startingInputId =
@@ -1397,6 +1399,13 @@ export function workspaceChat(
               conversation,
             );
           } catch (error) {
+            if (error === "native.ai.conversation.tooLargeToSave") {
+              // Size validation precedes creation, so a retry can use the edited input.
+              current.creationAttempted = undefined;
+              current.initialInput = undefined;
+              current.initialConversation = undefined;
+              throw error;
+            }
             try {
               stored = readConversationRecord(
                 await invoke("ai_conversation_read", { scope, conversation }),
@@ -2144,7 +2153,7 @@ export function workspaceChat(
       await current.attachmentWrites;
       await current.draftWrites;
       if (current.state.ephemeral || current.initialConversation) {
-        await startConversation();
+        await startConversation(undefined, live, "");
         current.state.unsaved = false;
         current.state.error = "";
       }
@@ -2236,6 +2245,8 @@ export async function saveChatDrafts(scope?: string): Promise<void> {
         await session.attachmentWrites;
         await session.selectionCompletion;
         await workspaceChat(id, conversation).saveDraft();
+        if (session.client.snapshot?.draftTooLarge)
+          throw new Error("native.ai.conversation.tooLargeToSave");
         if (
           session.state.running ||
           session.state.questionBusy ||
@@ -2257,6 +2268,7 @@ export async function saveChatDrafts(scope?: string): Promise<void> {
           session.state.questionBusy ||
           session.state.selectingModel ||
           session.state.unsaved ||
+          session.client.snapshot?.draftTooLarge ||
           (!session.state.ephemeral && !sameInput(local, nativeDraft(session)))
         )
           throw new Error("ai.saveTheConversationBeforeClosing");

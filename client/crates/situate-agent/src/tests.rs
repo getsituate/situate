@@ -1789,6 +1789,35 @@ async fn an_older_hexadecimal_fork_can_pause_existing_development() {
 }
 
 #[tokio::test]
+async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
+    for text in ["a".repeat(70 * 1024), "\"".repeat(34 * 1024)] {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", text.clone()).await.unwrap();
+        assert!(!owner.checkpoint_retained_draft().await.unwrap());
+        assert!(owner.snapshot().await.unwrap().draft_too_large);
+        assert_eq!(owner.snapshot().await.unwrap().record.draft, text);
+        assert!(host.durable().draft.is_empty());
+        owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":text},"input":{"text":"Short"}})).await.unwrap();
+        assert_eq!(host.durable().draft, "Short");
+    }
+}
+
+#[tokio::test]
+async fn a_retained_draft_stays_edited_or_empty_after_reopening() {
+    for value in ["Revised", ""] {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", "Keep this".into()).await.unwrap();
+        owner.checkpoint_retained_draft().await.unwrap();
+        owner.apply("edit".into(),json!({"version":1,"type":"draft","expected":{"text":"Keep this"},"input":{"text":value}})).await.unwrap();
+        drop(owner);
+        let reopened = Owner::open(host).await.unwrap();
+        assert_eq!(reopened.snapshot().await.unwrap().record.draft, value);
+    }
+}
+
+#[tokio::test]
 async fn a_retained_draft_reopens_before_preserving_a_deleted_chat() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

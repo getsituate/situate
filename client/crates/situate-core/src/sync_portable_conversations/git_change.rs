@@ -720,8 +720,7 @@ fn next_chat(
                 continue;
             }
             (None, Some(here), Some(there))
-                if here != there
-                    && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title =>
+                if here != there && metadata::different_inputs(repo, here, there)? =>
             {
                 // With a deleted base, revision order cannot establish title ancestry.
                 competing_titles = previous != id;
@@ -824,7 +823,7 @@ fn next_chat(
                 };
         if diverged
             && let (Some(here), Some(there), Some(target)) = (current, incoming, &right)
-            && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title
+            && metadata::different_inputs(repo, here, there)?
             && let Some(copy) = deletion::published_title_fork(repo, id, here, target)?
         {
             title_forks.insert(copy);

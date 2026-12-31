@@ -68,7 +68,7 @@ pub(crate) fn stage_fork(
             return Ok(None);
         }
         let fork_id = if let Some(copy) = title_copy.as_ref()
-            && metadata.title != incoming.title
+            && (metadata.title != incoming.title || metadata.legacy_draft != incoming.legacy_draft)
             && if old.length <= next.length {
                 super::addition::matches_prefix(&mut old, &mut next)?
             } else {

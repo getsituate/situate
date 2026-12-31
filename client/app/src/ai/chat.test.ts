@@ -1794,6 +1794,49 @@ test("a temporary assignment first sent in chat retains its plugin without enter
   await send;
 });
 
+test("an oversized retained draft stays editable and prevents a silent close", async () => {
+  const chat = await ready();
+  const snapshot = ensure();
+  snapshot.draftTooLarge = true;
+  snapshot.record.draft = "a".repeat(70 * 1024);
+  publish(snapshot);
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "native.ai.conversation.tooLargeToSave",
+  );
+  expect(chat.state.error).toBe("native.ai.conversation.tooLargeToSave");
+  expect(chat.state.draft).toBe(snapshot.record.draft);
+  expect(chat.state.unsaved).toBe(false);
+  snapshot.draftTooLarge = false;
+  snapshot.record.draft = "Short";
+  publish(snapshot);
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+});
+
+test("a recovered draft can be shortened after creation rejects its size", async () => {
+  const chat = await ready();
+  chat.state.draft = "a".repeat(70 * 1024);
+  snapshots.delete(key("scope", "chat"));
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    return native(command, args);
+  });
+  const id = await workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  const recovered = workspaceChat("scope", id);
+  await expect(saveChatDrafts("scope")).rejects.toThrow();
+  recovered.state.draft = "Short";
+  await recovered.retrySave();
+  expect(ensure("scope", id).record.draft).toBe("Short");
+  expect(ensure("scope", id).record.title).toBe("");
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+});
+
 test("input recovered after a remote deletion survives closing and reopening without sending", async () => {
   const chat = await ready();
   chat.state.draft = "Notes before deletion";

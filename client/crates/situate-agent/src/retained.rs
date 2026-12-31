@@ -33,6 +33,7 @@ pub(super) async fn load_state<H: Host>(
     let state = State {
         snapshot: Snapshot {
             context_estimate: None,
+            draft_too_large: false,
             phase: if last_run.is_some_and(|run| run.state != "completed") {
                 Phase::Interrupted
             } else {
@@ -109,22 +110,42 @@ impl<H: Host> Owner<H> {
         if input == Input::default() {
             return Ok(false);
         }
+        let changed = self.save_retained_input(&mut state, &input).await?;
+        if changed || state.snapshot.draft_too_large {
+            self.publish(&mut state);
+        }
+        Ok(changed)
+    }
+
+    pub(super) async fn save_retained_input(
+        &self,
+        state: &mut State,
+        input: &Input,
+    ) -> Result<bool, String> {
         let draft = json!(input);
         if state.metadata.legacy_draft.as_ref() == Some(&draft) {
+            state.snapshot.draft_too_large = false;
             return Ok(false);
         }
         let mut metadata = state.metadata.clone();
         metadata.legacy_draft = Some(draft);
-        let saved = self
+        let saved = match self
             .host
             .update_metadata(metadata, state.metadata.revision)
             .await
-            .map_err(|failure| failure.error)?;
+        {
+            Ok(saved) => saved,
+            Err(failure) if failure.error == "native.ai.conversation.tooLargeToSave" => {
+                state.snapshot.draft_too_large = true;
+                return Ok(false);
+            }
+            Err(failure) => return Err(failure.error),
+        };
+        state.snapshot.draft_too_large = false;
         state.snapshot.record.revision = saved.revision;
         state.saved.revision = saved.revision;
-        actions::set_draft(&mut state.saved, input);
+        actions::set_draft(&mut state.saved, input.clone());
         state.metadata = saved;
-        self.publish(&mut state);
         Ok(true)
     }
 
@@ -169,7 +190,8 @@ impl<H: Host> Owner<H> {
                             accepted.entry(id).or_insert(receipt);
                         }
                         let draft = actions::draft(&state.snapshot.record);
-                        if draft != actions::draft(&state.saved) {
+                        if state.snapshot.draft_too_large || draft != actions::draft(&state.saved) {
+                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             actions::set_draft(&mut fresh.snapshot.record, draft);
                         }
                         fresh.snapshot.position = state.snapshot.position;

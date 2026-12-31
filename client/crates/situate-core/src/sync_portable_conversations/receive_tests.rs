@@ -1401,6 +1401,82 @@ fn shared_deletion_can_be_confirmed_despite_an_unpublished_local_chat() {
 }
 
 #[test]
+fn independent_edits_to_a_retained_draft_keep_both_inputs() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "draft",
+                "",
+                "First".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let trees = ChatTrees::default();
+    let base = trees.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for (store, text) in [(&local, "Local"), (&remote, "Remote")] {
+        let mut metadata = store.read_conversation_metadata("draft").unwrap().unwrap();
+        metadata.legacy_draft = Some(json!({"text":text,"attachments":[],"references":[]}));
+        store
+            .update_conversation_metadata(&metadata, metadata.revision)
+            .unwrap();
+    }
+    let incoming = trees.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let change = step(&capture(&local), &base, &incoming).expect("retain both drafts");
+    let copy = change.copy_details().unwrap().0.to_owned();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(
+        local.read_conversation("draft").unwrap().unwrap().draft,
+        "Local"
+    );
+    assert_eq!(
+        local.read_conversation(&copy).unwrap().unwrap().draft,
+        "Remote"
+    );
+}
+
+#[test]
+fn a_recovered_draft_edit_syncs_without_a_submission() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "draft",
+                "",
+                "First".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    for text in ["Second", ""] {
+        let mut metadata = remote.read_conversation_metadata("draft").unwrap().unwrap();
+        metadata.legacy_draft = Some(json!({"text":text,"attachments":[],"references":[]}));
+        remote
+            .update_conversation_metadata(&metadata, metadata.revision)
+            .unwrap();
+        direct(&capture(&local), &capture(&remote))
+            .expect("receive draft edit")
+            .install(&local, &ChatTrees::default())
+            .unwrap();
+        assert_eq!(
+            local.read_conversation("draft").unwrap().unwrap().draft,
+            text
+        );
+    }
+}
+
+#[test]
 fn a_history_extension_without_a_submission_cannot_clear_a_retained_draft() {
     let a = Fixture::new();
     let b = Fixture::new();
