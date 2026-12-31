@@ -231,42 +231,9 @@ fn extends_rename(
     before: &ConversationMetadata,
     after: &ConversationMetadata,
 ) -> io::Result<bool> {
-    let mut left = old.lines()?;
-    let mut right = next.lines()?;
-    let mut common = 0;
-    let mut previous = None;
-    let mut start = before.clone();
-    while let Some(line) = left.next()? {
-        let mut candidate = right.next()?;
-        if previous.is_none() && candidate == Some(line) {
-            common += line.len() as u64;
-            continue;
-        }
-        let action: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
-        if !rename_action(&action) {
-            return Ok(false);
-        }
-        if previous.is_none() {
-            start.selected_entry_id = action.parent_id;
-            while candidate.is_some() && candidate != Some(line) {
-                candidate = right.next()?;
-            }
-        } else if action.parent_id != previous {
-            return Ok(false);
-        }
-        if candidate != Some(line) {
-            return Ok(false);
-        }
-        previous = Some(action.id);
-    }
-    if previous.is_none() {
+    let Some((common, start)) = displaced_renames(old.lines()?, next.lines()?, before)? else {
         return Ok(false);
-    }
-    if previous != before.selected_entry_id {
-        start
-            .selected_entry_id
-            .clone_from(&before.selected_entry_id);
-    }
+    };
     use std::io::{Seek, SeekFrom};
     next.history.seek(SeekFrom::Start(common))?;
     extends_selected_tip(
@@ -278,7 +245,50 @@ fn extends_rename(
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn extends_selected_tip(
+pub(super) fn displaced_renames(
+    mut left: stream::Lines<impl Read>,
+    mut right: stream::Lines<impl Read>,
+    before: &ConversationMetadata,
+) -> io::Result<Option<(u64, ConversationMetadata)>> {
+    let mut common = 0;
+    let mut previous = None;
+    let mut start = before.clone();
+    while let Some(line) = left.next()? {
+        let mut candidate = right.next()?;
+        if previous.is_none() && candidate == Some(line) {
+            common += line.len() as u64;
+            continue;
+        }
+        let action: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if !rename_action(&action) {
+            return Ok(None);
+        }
+        if previous.is_none() {
+            start.selected_entry_id = action.parent_id;
+            while candidate.is_some() && candidate != Some(line) {
+                candidate = right.next()?;
+            }
+        } else if action.parent_id != previous {
+            return Ok(None);
+        }
+        if candidate != Some(line) {
+            return Ok(None);
+        }
+        previous = Some(action.id);
+    }
+    if previous.is_none() {
+        return Ok(None);
+    }
+    if previous != before.selected_entry_id {
+        start
+            .selected_entry_id
+            .clone_from(&before.selected_entry_id);
+    }
+    Ok(Some((common, start)))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn extends_selected_tip(
     mut suffix: stream::Lines<impl Read>,
     before: &ConversationMetadata,
     after: &ConversationMetadata,

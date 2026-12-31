@@ -309,6 +309,31 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
     append_messages(&offline, ["start".into()]);
     append_messages(&offline, ["offline".into()]);
     let published = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let deleted_fixture = Fixture::new();
+    let deleted = deleted_fixture.storage();
+    development_chat(&deleted);
+    append_messages(&deleted, ["start".into()]);
+    deleted.delete_conversation(DEVELOPMENT).unwrap();
+    let preserve = step(&capture(&deleted), &base, &renamed).unwrap();
+    let copy = preserve.copy_details().unwrap().0.to_owned();
+    preserve.install(&deleted, &ChatTrees::default()).unwrap();
+    let advance = step(&capture(&deleted), &renamed, &published).expect("advance the renamed copy");
+    assert!(advance.complete && advance.copy_details().is_none());
+    advance.install(&deleted, &ChatTrees::default()).unwrap();
+    let record = deleted.read_conversation_metadata(&copy).unwrap().unwrap();
+    assert_eq!(record.selected_entry_id.as_deref(), Some("two"));
+    assert_eq!(record.title, "My garden");
+    assert_eq!(
+        deleted
+            .read_conversation_entry(&copy, "rename-entry")
+            .unwrap()
+            .as_ref(),
+        Some(&action)
+    );
+    assert!(deleted.read_conversation(DEVELOPMENT).unwrap().is_none());
+    let installed = capture(&deleted);
+    let replay = step(&installed, &renamed, &published).unwrap();
+    assert_eq!(replay.after, installed.digest());
     let author = open_records(&renamed_branch, "author").unwrap();
     append_messages(&author, ["after-rename".into()]);
     let split = step(&capture(&author), &renamed, &published)

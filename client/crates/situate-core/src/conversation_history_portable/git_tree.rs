@@ -604,7 +604,25 @@ pub(crate) fn retains_copy(repo: &Repository, original: Oid, installed: Oid) -> 
         return Ok(false);
     }
     let length = u64::from(prefix.length);
-    super::super::addition::same_prefix(prefix, history, length)
+    use super::super::addition;
+    let next_length = u64::from(history.length);
+    if addition::same_prefix(prefix, history, length)? {
+        return Ok(true);
+    }
+    if length == next_length {
+        return Ok(false);
+    }
+    let Some((common, start)) = addition::displaced_renames(
+        Lines::new(open_chat(repo, original)?.2, length),
+        Lines::new(open_chat(repo, installed)?.2, next_length),
+        &before,
+    )?
+    else {
+        return Ok(false);
+    };
+    let mut next = open_chat(repo, installed)?.2;
+    io::copy(&mut next.by_ref().take(common), &mut io::sink())?;
+    addition::extends_selected_tip(Lines::new(next, next_length - common), &start, &after, true)
 }
 
 fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attachment> {
