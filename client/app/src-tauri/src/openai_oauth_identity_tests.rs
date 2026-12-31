@@ -140,10 +140,10 @@ async fn returning_login_reuses_client_and_rejects_client_replacement_before_exc
 #[test]
 fn returning_callback_uses_only_the_pending_registrations_client_when_omitted() {
     let url = format!("{REDIRECT}?state=expected&code=synthetic-code");
-    let returned = callback(&url, "expected", 1455, Some("issued-client")).unwrap();
+    let returned = callback(&url, "expected", 1455, Some("issued-client"), None).unwrap();
     assert_eq!(returned.client_id, "issued-client");
     assert_eq!(returned.code, "synthetic-code");
-    assert!(callback(&url, "expected", 1455, None).is_err());
+    assert!(callback(&url, "expected", 1455, None, None).is_err());
     for invalid in [
         url.replace("expected", "stale"),
         url.replace("1455", "1456"),
@@ -153,7 +153,7 @@ fn returning_callback_uses_only_the_pending_registrations_client_when_omitted() 
         format!("{url}&client_id=bad%0Avalue"),
         format!("{url}&client_id=issued-client&client_id=issued-client"),
     ] {
-        assert!(callback(&invalid, "expected", 1455, Some("issued-client")).is_err());
+        assert!(callback(&invalid, "expected", 1455, Some("issued-client"), None).is_err());
     }
     assert_eq!(
         callback(
@@ -161,6 +161,7 @@ fn returning_callback_uses_only_the_pending_registrations_client_when_omitted() 
             "expected",
             1455,
             Some("issued-client"),
+            None,
         )
         .err()
         .unwrap(),
@@ -210,7 +211,7 @@ async fn returning_login_accepts_a_loopback_callback_without_client_id_on_a_new_
     });
     let (returned, browser_response) = tokio::time::timeout(
         Duration::from_secs(3),
-        auth.listen(listener, situate_core::localization::Language::En),
+        auth.listen(listener, situate_core::localization::Language::En, None),
     )
     .await
     .expect("loopback callback must settle")

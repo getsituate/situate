@@ -406,6 +406,26 @@ impl Ai {
     }
 }
 
+fn rotation_bytes(connection: &mut Connection) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
+    if bytes.len() <= 65_536 {
+        return Ok(bytes);
+    }
+    // A marker or a longer grant can displace the cached catalog, never the credentials.
+    let catalog = connection.catalog.take().ok_or(KEY_ERROR)?;
+    let reduced = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
+    if matches!(
+        connection
+            .oauth
+            .as_ref()
+            .and_then(|grant| grant.refresh_block),
+        Some(crate::openai_oauth::RefreshBlock::Unconfirmed)
+    ) {
+        connection.catalog = Some(catalog);
+    }
+    Ok(reduced)
+}
+
 pub(super) fn begin_rotation(
     storage: &Storage,
     keys: &impl KeyStore,
@@ -416,7 +436,7 @@ pub(super) fn begin_rotation(
     // A provider can consume the old grant even if the app stops before saving its replacement.
     connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
         Some(crate::openai_oauth::RefreshBlock::Unconfirmed);
-    let bytes = serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?;
+    let bytes = rotation_bytes(connection)?;
     save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
     Ok(snapshot)
 }
@@ -440,7 +460,7 @@ pub(super) fn finish_rotation(
             Err(error)
         }
     };
-    let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
+    let bytes = rotation_bytes(&mut connection)?;
     save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
     outcome.map(|()| connection)
 }

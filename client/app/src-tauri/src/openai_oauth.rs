@@ -156,12 +156,14 @@ impl Authorization {
         &self,
         listener: TcpListener,
         language: situate_core::localization::Language,
+        trace: Trace<'_>,
     ) -> Result<(Callback, BrowserResponse), String> {
         listen(
             listener,
             &self.state,
             self.previous.as_ref().map(|old| old.client_id.as_str()),
             language,
+            trace,
         )
         .await
     }
@@ -279,6 +281,7 @@ fn callback(
     state: &str,
     port: u16,
     registered_client: Option<&str>,
+    trace: Trace<'_>,
 ) -> Result<Callback, String> {
     if input.len() > 8192 {
         return Err(INVALID.into());
@@ -306,7 +309,12 @@ fn callback(
     if fields.get("state").map(String::as_str) != Some(state) {
         return Err(INVALID.into());
     }
-    if fields.contains_key("error") {
+    if let Some(error) = fields.get("error") {
+        if let Some(trace) = trace
+            && let Some(code) = situate_core::diagnostics::provider_code(error)
+        {
+            trace.provider_failure(code);
+        }
         return Err("native.ai.login.denied".into());
     }
     let get = |name| {
@@ -331,6 +339,7 @@ async fn listen(
     state: &str,
     registered_client: Option<&str>,
     language: situate_core::localization::Language,
+    trace: Trace<'_>,
 ) -> Result<(Callback, BrowserResponse), String> {
     let address = listener.local_addr().map_err(|_| ERROR)?;
     let authority = format!("127.0.0.1:{}", address.port());
@@ -391,6 +400,7 @@ async fn listen(
                 state,
                 address.port(),
                 registered_client,
+                trace,
             )
         };
         let result = tokio::time::timeout(Duration::from_secs(2), read).await;
@@ -529,27 +539,14 @@ async fn request_json_diagnosed(
                 Some(status.as_u16()),
             );
         }
-        if !status.is_success() {
-            if (status.is_client_error() || status.is_server_error())
+        // Grant rejection is an authentication decision, not a best-effort model diagnostic.
+        let check_grant = stage == "token_refresh" && matches!(status.as_u16(), 400 | 401);
+        if !status.is_success() && !check_grant {
+            if let Some(trace) = trace
+                && (status.is_client_error() || status.is_server_error())
                 && let Some(code) = crate::ai::rejection_code(response).await
             {
-                if let Some(trace) = trace {
-                    trace.provider_failure(code);
-                }
-                if stage == "token_refresh"
-                    && matches!(status.as_u16(), 400 | 401)
-                    && matches!(
-                        code,
-                        "invalid_grant"
-                            | "invalid_refresh_token"
-                            | "token_expired"
-                            | "refresh_token_expired"
-                            | "refresh_token_invalidated"
-                            | "refresh_token_reused"
-                    )
-                {
-                    return Err(crate::ai::REJECTED.into());
-                }
+                trace.provider_failure(code);
             }
             return Err(ERROR.to_owned());
         }
@@ -569,7 +566,29 @@ async fn request_json_diagnosed(
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| unreadable("response_invalid"))
+        let value = serde_json::from_slice(&bytes);
+        if check_grant {
+            let code = value
+                .as_ref()
+                .ok()
+                .and_then(crate::ai_protocol::provider_error_code);
+            if let (Some(trace), Some(code)) = (trace, code) {
+                trace.provider_failure(code);
+            }
+            return Err(match code {
+                Some(
+                    "invalid_grant"
+                    | "invalid_refresh_token"
+                    | "token_expired"
+                    | "refresh_token_expired"
+                    | "refresh_token_invalidated"
+                    | "refresh_token_reused",
+                ) => crate::ai::REJECTED,
+                _ => ERROR,
+            }
+            .into());
+        }
+        value.map_err(|_| unreadable("response_invalid"))
     };
     tokio::select! { biased; _ = cancel.cancelled() => Err(CANCELLED.into()), result = operation => result }
 }
@@ -668,12 +687,13 @@ mod tests {
     }
     #[test]
     fn callback_rejects_wrong_origin_path_state_duplicates_and_denial_without_echoing_input() {
-        assert!(callback(&return_url(), "expected", 1455, None).is_ok());
+        assert!(callback(&return_url(), "expected", 1455, None, None).is_ok());
         assert!(
             callback(
                 &return_url().replace("1455", "48231"),
                 "expected",
                 48231,
+                None,
                 None
             )
             .is_ok()
@@ -692,7 +712,7 @@ mod tests {
             format!("{REDIRECT}?state=expected&error=secret-provider-detail"),
             format!("{REDIRECT}?state=expected&code=secret"),
         ] {
-            let error = callback(&value, "expected", 1455, None)
+            let error = callback(&value, "expected", 1455, None, None)
                 .err()
                 .expect("rejected");
             assert!(!error.contains("secret"));
@@ -700,7 +720,9 @@ mod tests {
         }
         let denied = format!("{REDIRECT}?state=wrong&error=access_denied");
         assert_eq!(
-            callback(&denied, "expected", 1455, None).err().unwrap(),
+            callback(&denied, "expected", 1455, None, None)
+                .err()
+                .unwrap(),
             INVALID
         );
     }
@@ -921,6 +943,7 @@ mod tests {
                 &state,
                 Some("synthetic-client"),
                 situate_core::localization::Language::En,
+                None,
             ),
         )
         .await
@@ -941,6 +964,7 @@ mod tests {
             "expected",
             None,
             situate_core::localization::Language::En,
+            None,
         ));
         for (host, path, origin) in [
             (
@@ -1011,6 +1035,7 @@ mod tests {
                 "expected",
                 None,
                 situate_core::localization::Language::En,
+                None,
             ));
             let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
             socket.write_all(format!("GET /auth/callback?state=expected&code=synthetic-code&client_id=issued HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes()).await.unwrap();
@@ -1051,6 +1076,7 @@ mod tests {
             "expected",
             None,
             situate_core::localization::Language::De,
+            None,
         ));
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
         socket.write_all(format!("GET /auth/callback?state=expected&error=synthetic-provider-denial HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes()).await.unwrap();
@@ -1075,6 +1101,7 @@ mod tests {
             "expected",
             None,
             situate_core::localization::Language::En,
+            None,
         ));
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
         socket.write_all(format!("GET /auth/callback?state=expected&code=synthetic-code&client_id=issued HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes()).await.unwrap();

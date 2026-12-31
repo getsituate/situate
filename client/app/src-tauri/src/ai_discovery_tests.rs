@@ -784,6 +784,62 @@ fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
 }
 
 #[test]
+fn rotation_fits_a_full_saved_catalog_and_restores_it_after_a_retryable_failure() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connection.catalog = Some(Catalog {
+        source: Source::Account,
+        models: (0..1800)
+            .map(|id| format!("synthetic-model-{id:017}"))
+            .collect(),
+        ..Catalog::default()
+    });
+    let extra = 65_536 - serde_json::to_vec(&connection).unwrap().len();
+    for model in connection
+        .catalog
+        .as_mut()
+        .unwrap()
+        .models
+        .iter_mut()
+        .take(extra)
+    {
+        model.push('x');
+    }
+    let full = serde_json::to_vec(&connection).unwrap();
+    assert_eq!(full.len(), 65_536);
+    workspace.save(&connection, false);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(crate::openai_oauth::ERROR.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(crate::openai_oauth::ERROR));
+    assert_eq!(serde_json::to_vec(&workspace.load(&id)).unwrap(), full);
+    let mut retry = workspace.load(&id);
+    let mut larger = retry.oauth.clone().unwrap();
+    larger.refresh = "longer-synthetic-refresh-token".into();
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(larger)).unwrap();
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    assert_eq!(
+        saved.oauth.unwrap().refresh,
+        "longer-synthetic-refresh-token"
+    );
+}
+
+#[test]
 fn retryable_failure_releases_the_grant_and_success_replaces_it() {
     let workspace = Workspace::new();
     let storage = workspace.storage();

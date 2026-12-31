@@ -468,6 +468,42 @@ test.each(["failed", "empty"])(
     ).toHaveLength(0);
   },
 );
+test("a renewal notification during save preserves the confirmed edit and updates access", async () => {
+  const scope = "saving-renewal";
+  let finish!: () => void;
+  let saved = defaultAiSettings();
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "ai_settings_save"
+      ? new Promise((resolve) => {
+          finish = () => {
+            saved = { ...saved, showInlineModel: true };
+            resolve(saved);
+          };
+        })
+      : saved,
+  );
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  await wrapper.get("[id^='settings-inline-']").setValue(true);
+  vi.mocked(getStatus).mockResolvedValue({
+    config: { provider: "openai", endpoint: null },
+    available: false,
+    reason: "native.ai.access.rejected",
+    selectedModel: null,
+    modelError: null,
+  });
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  changed({ payload: scope });
+  await flushPromises();
+  finish();
+  await flushPromises();
+  expect(wrapper.emitted("saved")).toEqual([[saved]]);
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+});
 test("an unmounted workspace settings view cannot emit completion from a pending save", async () => {
   let finish!: (value: unknown) => void;
   vi.mocked(invoke).mockImplementation(async (command) =>
@@ -735,6 +771,61 @@ test.each(["native.ai.storage.busy", "native.ai.catalog.connectionChanged"])(
     expect(refreshChat).not.toHaveBeenCalled();
   },
 );
+test("settings reconcile a renewal notification received while preferences load", async () => {
+  const scope = "loading-renewal";
+  const initial: Status = {
+    config: {
+      provider: "openai",
+      endpoint: null,
+      connectionId: "work",
+      auth: "oauth",
+    },
+    available: true,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+    catalog: { source: "account", models: ["gpt-4o-mini"] },
+  };
+  vi.mocked(getStatus).mockResolvedValue(initial);
+  vi.mocked(listConnections).mockResolvedValue([initial]);
+  let finish!: () => void;
+  vi.mocked(invoke).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve(defaultAiSettings());
+    }),
+  );
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  expect(workspaceAiSettings(scope, "work").state.loading).toBe(true);
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  const blocked = {
+    ...initial,
+    available: false,
+    reason: "native.ai.access.rejected",
+  };
+  vi.mocked(getStatus).mockResolvedValue(blocked);
+  vi.mocked(listConnections).mockResolvedValue([blocked]);
+  changed({ payload: scope });
+  await flushPromises();
+  finish();
+  await flushPromises();
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦native.ai.access.rejected⟧",
+  );
+  expect(
+    wrapper.get("[id^='settings-chat-model-']").attributes("disabled"),
+  ).toBeDefined();
+  vi.mocked(getStatus).mockResolvedValue(initial);
+  vi.mocked(listConnections).mockResolvedValue([initial]);
+  changed({ payload: scope });
+  await flushPromises();
+  expect(
+    wrapper.get("[id^='settings-chat-model-']").attributes("disabled"),
+  ).toBeUndefined();
+});
+
 test("unconfirmed sign-in renewal blocks model settings after a manual refresh", async () => {
   const scope = "unconfirmed-renewal";
   const initial: Status = {

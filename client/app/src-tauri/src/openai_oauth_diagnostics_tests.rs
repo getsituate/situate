@@ -217,6 +217,31 @@ fn failure(records: &[Value], stage: &str, reason: &str) {
     assert_eq!(records.last().unwrap()["attributes"]["outcome"], "failure");
 }
 
+#[test]
+fn correlated_callback_errors_record_only_allowlisted_codes() {
+    for (state, error, expected) in [
+        ("expected", "access_denied", Some("access_denied")),
+        ("wrong", "access_denied", None),
+        ("expected", "PRIVATE_CODE", None),
+    ] {
+        let capture = Capture::new();
+        let trace = capture.operation(None);
+        let url =
+            format!("{REDIRECT}?state={state}&error={error}&error_description=PRIVATE_DETAIL");
+        let result = callback(&url, "expected", 1455, None, Some(&trace));
+        assert!(result.is_err());
+        trace.result(&result);
+        let records = capture.records();
+        let attributes = &records.last().unwrap()["attributes"];
+        assert_eq!(attributes["provider_code"].as_str(), expected);
+        assert!(
+            !serde_json::to_string(&records)
+                .unwrap()
+                .contains("PRIVATE_")
+        );
+    }
+}
+
 #[tokio::test]
 async fn model_refresh_records_http_failure_without_tokens_or_body() {
     let capture = Capture::new();
@@ -258,6 +283,12 @@ async fn refresh_errors_reach_reports_without_copying_oauth_responses() {
         (
             400,
             json!({"error":"invalid_grant"}),
+            "native.ai.access.rejected",
+            "invalid_grant",
+        ),
+        (
+            400,
+            json!({"error":"invalid_grant","detail":"PRIVATE_".repeat(2400)}),
             "native.ai.access.rejected",
             "invalid_grant",
         ),

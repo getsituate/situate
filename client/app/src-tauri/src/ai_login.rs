@@ -381,7 +381,7 @@ async fn run(
     let mut browser_response = None;
     let operation = async {
         oauth::checkpoint(diagnostic, "callback_wait");
-        let (callback, response) = authorization.listen(listener, language).await?;
+        let (callback, response) = authorization.listen(listener, language, diagnostic).await?;
         browser_response = Some(response);
         oauth::checkpoint(diagnostic, "callback_received");
         let credential = authorization

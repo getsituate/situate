@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
   useId,
 } from "vue";
@@ -75,9 +76,11 @@ const editingConnection = ref(false);
 const connectionStatusRevision = ref(0);
 const refreshingModels = ref(false);
 const refreshError = ref<unknown>("");
+const savingService = shallowRef<ReturnType<typeof workspaceAiSettings>>();
 const refreshBlocked = computed(
   () =>
     !status.value?.config ||
+    savingService.value === service.value ||
     refreshingModels.value ||
     service.value?.state.saving ||
     service.value?.state.loading,
@@ -133,13 +136,18 @@ const statusError = ref(false);
 let revision = 0;
 let alive = true;
 let stopCatalogListener: (() => void) | undefined;
+let refreshPending = false;
+watch(refreshBlocked, (blocked) => {
+  if (!blocked && refreshPending) void refresh();
+});
 onMounted(async () => {
   const stop = await listenInWindow<string>(
     "ai-models-changed",
     ({ payload }) => {
       if (payload && payload !== props.workspaceScope) return;
       if (payload) connectionStatusRevision.value++;
-      if (!refreshBlocked.value) void refresh();
+      if (refreshBlocked.value) refreshPending = true;
+      else void refresh();
     },
   ).catch(() => undefined);
   if (alive) stopCatalogListener = stop;
@@ -151,6 +159,7 @@ onBeforeUnmount(() => {
   revision++;
 });
 async function refresh(): Promise<void> {
+  refreshPending = false;
   const scope = props.workspaceScope;
   const request = ++revision;
   refreshingModels.value = false;
@@ -269,7 +278,11 @@ const customComment = ref("");
 async function save(value: WorkspaceAiSettings): Promise<void> {
   const active = service.value;
   if (disabled.value || !active) return;
-  if ((await active.save(value)) && alive && active === service.value) {
+  savingService.value = active;
+  const saved = await active.save(value);
+  if (savingService.value === active) savingService.value = undefined;
+  if (saved && alive && active === service.value) {
+    refreshPending = false;
     const scope = props.workspaceScope;
     if (scope) {
       try {
