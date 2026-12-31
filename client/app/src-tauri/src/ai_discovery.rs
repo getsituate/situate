@@ -176,12 +176,13 @@ pub(super) fn catalog(connection: &Connection) -> Catalog {
 }
 
 pub(super) fn observed(connection: &Connection) -> Catalog {
-    connection
-        .catalog
-        .as_ref()
-        .filter(|catalog| catalog.source != Source::Static)
-        .cloned()
-        .unwrap_or_default()
+    match &connection.catalog {
+        Some(catalog) if catalog.source == Source::Static => Catalog {
+            checked_at: catalog.checked_at,
+            ..Catalog::default()
+        },
+        catalog => catalog.clone().unwrap_or_default(),
+    }
 }
 #[path = "ai_model_sources.rs"]
 mod sources;
@@ -492,12 +493,18 @@ fn refresh_catalog(
                 crate::diagnostics::OperationKind::OpenAiLogin,
                 None,
             );
-            let result = tauri::async_runtime::block_on(native_model::refresh(
-                &context,
-                storage,
-                connection,
-                token.clone(),
-                diagnostic.as_ref(),
+            let result = tauri::async_runtime::block_on(conversations::renew_for_catalog(
+                app,
+                window,
+                session,
+                &token,
+                native_model::refresh(
+                    &context,
+                    storage,
+                    connection,
+                    token.clone(),
+                    diagnostic.as_ref(),
+                ),
             ));
             if let Some(operation) = diagnostic {
                 operation.result(&result);
@@ -508,6 +515,9 @@ fn refresh_catalog(
             Ok(connection)
         };
         let snapshot = renewed.and_then(|connection| {
+            if token.is_cancelled() {
+                return Err("native.ai.response.stopped".into());
+            }
             with_authorization_session(app, window, session, |location| {
                 let storage = unrecovered_storage(app, location)?;
                 let record = capture_record(&storage, &connection)?;

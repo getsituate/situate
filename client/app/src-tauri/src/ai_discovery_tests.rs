@@ -118,6 +118,40 @@ fn legacy_cache_is_due_and_refresh_is_throttled_across_reopening() {
     assert!(due(&reopened, now - 1));
 }
 
+#[test]
+fn failed_refresh_of_a_legacy_static_catalog_is_throttled_after_reopen() {
+    let workspace = Workspace::new();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connection.catalog = Some(Catalog {
+        source: Source::Static,
+        models: vec!["obsolete".into()],
+        ..Catalog::default()
+    });
+    workspace.save(&connection, false);
+    {
+        let storage = workspace.storage();
+        let _lock = storage.lock_credentials().unwrap();
+        let record = capture_record(&storage, &connection).unwrap();
+        assert_eq!(
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                &mut connection,
+                Catalog::default()
+            )
+            .unwrap(),
+            RefreshResult::Failed
+        );
+    }
+    let checked = connection.catalog.unwrap().checked_at.unwrap();
+    let reopened = observed(&workspace.load(&id));
+    assert!(reopened.models.is_empty());
+    assert!(!due(&reopened, checked + REFRESH_INTERVAL - 1));
+    assert!(due(&reopened, checked + REFRESH_INTERVAL));
+}
+
 #[tokio::test]
 async fn openai_key_and_direct_account_contracts_have_distinct_shapes_and_provenance() {
     let key = server(
@@ -1895,6 +1929,96 @@ async fn caches_are_encrypted_per_connection_and_failure_or_reauth_preserves_exp
     assert_eq!(catalog(&workspace.load(&second_id)).models, ["gpt-6.1-sol"]);
     assert_eq!(storage.read_connection_settings(&first_id).unwrap(), before);
 }
+#[tokio::test]
+async fn closing_during_manual_discovery_waits_for_the_rotated_grant() {
+    let workspace = Workspace::new();
+    let scope = "discovery-test";
+    let app = tauri::test::mock_app();
+    app.manage(Ai::default());
+    app.manage(conversations::Conversations::default());
+    app.manage(crate::workspaces::test_workspaces(&[(
+        "main",
+        situate_core::workspaces::Location {
+            id: scope.into(),
+            name: "Workspace".into(),
+            display: "Workspace".into(),
+            kind: "path".into(),
+            handle: workspace.root.path().to_string_lossy().into_owned(),
+        },
+    )]));
+    let session =
+        crate::workspaces::control_authorization_session(app.handle(), "main", scope).unwrap();
+    let owners = app.state::<conversations::Conversations>();
+    let state = app.state::<Ai>();
+    let connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let cancel = CancellationToken::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let (dispatched, waiting) = tokio::sync::oneshot::channel();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    let renewal = conversations::renew_for_catalog(
+        app.handle(),
+        "main",
+        &session,
+        &cancel,
+        native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, scope),
+            storage,
+            connection,
+            cancel.clone(),
+            workspace.keys.clone(),
+            |mut old, provider_cancel| async move {
+                dispatched.send(()).unwrap();
+                response.await.unwrap();
+                assert!(!provider_cancel.is_cancelled());
+                old.access = "rotated-access".into();
+                old.refresh = "rotated-refresh".into();
+                Ok(old)
+            },
+        ),
+    );
+    let close = async {
+        waiting.await.unwrap();
+        state.closing.lock().unwrap().insert(scope.into());
+        assert!(owners.has_active(scope).unwrap());
+        assert!(!owners.has_active("other").unwrap());
+        owners.abort(Some(scope));
+        assert!(cancel.is_cancelled());
+        let settled = owners.wait_scope(scope);
+        tokio::pin!(settled);
+        tokio::select! {
+            biased;
+            _ = &mut settled => panic!("closure finished before the provider replied"),
+            _ = std::future::ready(()) => {}
+        }
+        reply.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), settled)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!owners.has_active(scope).unwrap());
+    };
+    let (result, ()) = tokio::join!(renewal, close);
+    result.unwrap();
+    drop(lock);
+    let late = conversations::renew_for_catalog(
+        app.handle(),
+        "main",
+        &session,
+        &CancellationToken::new(),
+        async { panic!("cannot start a second renewal during close") },
+    )
+    .await;
+    assert!(matches!(late, Err(reason) if reason == "native.ai.response.closing"));
+    let reopened = workspace.load(&id);
+    reopened.check_renewal().unwrap();
+    assert_eq!(request(&reopened).unwrap().secret, "rotated-access");
+    assert_eq!(reopened.oauth.unwrap().refresh, "rotated-refresh");
+}
+
 #[tokio::test]
 async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cache_write_failure() {
     let workspace = Workspace::new();
