@@ -42,6 +42,9 @@ export function renderHeroPreview(text) {
     ${spark}
   </div>`;
   const controls = `<div class="reel-controls" hidden>
+    <button class="reel-replay" type="button" hidden aria-label="${t("replay")}" title="${t("replay")}">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>
+    </button>
     <button class="reel-pause" type="button" aria-label="${t("pause")}" title="${t("pause")}" data-pause="${t("pause")}" data-resume="${t("resume")}">
       <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M4 3h4v14H4zm8 0h4v14h-4z"/><path d="M5 3l12 7-12 7z"/></svg>
     </button>

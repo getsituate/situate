@@ -94,14 +94,14 @@ test("Website layout, navigation and interactions", async () => {
     await page.waitForURL(origin + "/");
   }
 
-  async function inspectAgenda(page) {
+  async function inspectAgenda(page, canReplay = false) {
     const reel = page.locator(".hero-reel");
     assert.ok(
       await reel
         .getByRole("img", { name: /one click shows four meetings/ })
         .isVisible(),
     );
-    assert.ok(await reel.locator(".reel-controls").isHidden());
+    assert.equal(await reel.locator(".reel-controls").isVisible(), canReplay);
     assert.ok(await reel.locator(".reel-board").isVisible());
     assert.deepEqual(await reel.locator("time").allTextContents(), [
       "09:00",
@@ -178,7 +178,7 @@ test("Website layout, navigation and interactions", async () => {
     assert.ok(files.y < today.y && today.width > before.width * 0.45);
     if (mobile) {
       await button("Skip to the agenda").press("Enter");
-      assert.ok(await reel.locator(".reel-scene:focus").count());
+      assert.ok(await reel.locator(".reel-replay:focus").count());
     } else {
       await advance(1300);
       assert.equal(await opacity(".reel-morning"), 1);
@@ -193,10 +193,23 @@ test("Website layout, navigation and interactions", async () => {
       );
       await advance(2100);
     }
-    await inspectAgenda(page);
+    await inspectAgenda(page, true);
     assert.deepEqual(await stage.boundingBox(), before);
     await advance(20000);
     assert.ok(await reel.locator(".reel-chat").isHidden());
+    const replay = button("Replay animation");
+    await replay.press("Enter");
+    assert.ok(await reel.locator(".reel-pause:focus").count());
+    assert.ok(await reel.locator(".reel-chat").isVisible());
+    assert.equal(await opacity(".reel-response div:last-child"), 0);
+    await advance(2500);
+    assert.equal(await opacity(".reel-response div:last-child"), 1);
+    await button("Pause animation").press("Space");
+    await button("Skip to the agenda").press("Enter");
+    await replay.click();
+    assert.ok(await button("Pause animation").isVisible());
+    await advance(16500);
+    assert.ok(await replay.isVisible());
     assert.ok(
       await page.locator(".meeting-demo [data-screen=chat]").isVisible(),
     );
