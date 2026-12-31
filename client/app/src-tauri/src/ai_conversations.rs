@@ -581,6 +581,7 @@ impl Host for NativeHost {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> Result<ConversationMetadata, SaveFailure> {
         let context = self.context.clone();
         let conversation = self.conversation.clone();
@@ -603,11 +604,12 @@ impl Host for NativeHost {
                 run = Some(id.into());
             }
             let saved = state.save_history(&key, run.as_deref(), || {
-                storage.append_conversation_entries(
+                storage.append_conversation_batch(
                     &conversation,
                     expected_revision,
                     &entries,
                     selected_entry_id.as_deref(),
+                    clear_draft,
                 )
             })?;
             if let Some(id) = run.as_deref()

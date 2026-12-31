@@ -901,12 +901,19 @@ mod tests {
             revision: u64,
             entries: Vec<situate_core::conversation_history::HistoryEntry>,
             selected: Option<String>,
+            clear_draft: bool,
         ) -> Result<
             situate_core::conversation_history::ConversationMetadata,
             situate_agent::SaveFailure,
         > {
             self.storage
-                .append_conversation_entries("setup", revision, &entries, selected.as_deref())
+                .append_conversation_batch(
+                    "setup",
+                    revision,
+                    &entries,
+                    selected.as_deref(),
+                    clear_draft,
+                )
                 .map_err(Into::into)
         }
         async fn update_metadata(

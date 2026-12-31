@@ -352,8 +352,13 @@ impl ChatSnapshot {
         if let Some((id, _)) = &copy {
             pending.id.clone_from(id);
         }
+        let images = if pending.keeps_local_attachments(&repo)? {
+            &self.verified
+        } else {
+            target.1
+        };
         let Some(merged) = pending
-            .merge(&repo, self, target.1, &original)
+            .merge(&repo, self, images, &original)
             .map_err(io::Error::other)?
         else {
             return Ok(None);
@@ -934,6 +939,19 @@ fn next_chat(
 }
 
 impl PendingChat {
+    fn keeps_local_attachments(&self, repo: &Repository) -> io::Result<bool> {
+        let (Some(here), Some(next)) = (self.current, self.next) else {
+            return Ok(false);
+        };
+        let history = |oid| {
+            repo.find_tree(oid)
+                .map(|chat| chat.get_name("history").map(|entry| entry.id()))
+                .map_err(io::Error::other)
+        };
+        Ok(history(here)? == history(next)?
+            && metadata::read(repo, here)?.legacy_draft == metadata::read(repo, next)?.legacy_draft)
+    }
+
     fn merge(
         &self,
         repo: &Repository,
@@ -965,27 +983,11 @@ impl PendingChat {
         }
         let local_images = subtree("attachments")?;
         let mut images = repo.treebuilder(local_images.as_ref())?;
-        let history = |oid| {
-            repo.find_tree(oid)
-                .map(|chat| chat.get_name("history").map(|entry| entry.id()))
-        };
-        let keeps_local = match (self.current, self.next) {
-            (Some(here), Some(next)) => history(here)? == history(next)?,
-            _ => false,
-        };
-        // A fork is planned against a projection of the remote transcript.
-        // Its staging tree must not contain images unique to the local branch.
-        if !keeps_local {
-            for name in local.verified.exclusive_attachments(original) {
-                images.remove(name)?;
-            }
+        // A fork projection must not include images unique to the other branch.
+        for name in local.verified.exclusive_attachments(original) {
+            images.remove(name)?;
         }
-        let source = if keeps_local {
-            &local.verified
-        } else {
-            verified
-        };
-        for (name, oid) in source.attachments_for(original) {
+        for (name, oid) in verified.attachments_for(original) {
             if local_images
                 .as_ref()
                 .and_then(|tree| tree.get_name(name))

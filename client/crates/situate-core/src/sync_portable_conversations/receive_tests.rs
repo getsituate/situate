@@ -1442,6 +1442,58 @@ fn independent_edits_to_a_retained_draft_keep_both_inputs() {
 }
 
 #[test]
+fn a_batch_receives_an_image_added_to_a_draft_without_a_message() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "draft",
+                "",
+                "First".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let peer = ChatTrees::default();
+    let image = remote
+        .put_attachment("image/png", "image.png", b"\x89PNG\r\n\x1a\nsynthetic")
+        .unwrap();
+    for attachments in [vec![image.clone()], vec![]] {
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let mut metadata = remote.read_conversation_metadata("draft").unwrap().unwrap();
+        metadata.legacy_draft.as_mut().unwrap()["attachments"] = json!(attachments);
+        remote
+            .update_conversation_metadata(&metadata, metadata.revision)
+            .unwrap();
+        rename(
+            &remote,
+            "retained",
+            if attachments.is_empty() {
+                "Removed"
+            } else {
+                "Added"
+            },
+        );
+        let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        for _ in 0..2 {
+            let plan = step(&capture(&local), &base, &incoming).expect("receive draft attachments");
+            plan.install(&local, &ChatTrees::default()).unwrap();
+        }
+        assert_eq!(capture(&local).digest(), incoming.digest());
+        let record = local.read_conversation("draft").unwrap().unwrap();
+        assert_eq!(
+            record.runtime.unwrap_or_default().draft_attachments,
+            attachments
+        );
+    }
+}
+
+#[test]
 fn a_recovered_draft_edit_syncs_without_a_submission() {
     let a = Fixture::new();
     let b = Fixture::new();

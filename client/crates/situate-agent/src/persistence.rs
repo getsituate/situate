@@ -462,6 +462,7 @@ impl<H: Host> Owner<H> {
                     batch.expected_revision,
                     batch.entries.clone(),
                     batch.metadata.selected_entry_id.clone(),
+                    batch.clear_legacy_draft,
                 )
                 .await?;
             batch.expected_revision = batch.metadata.revision;
@@ -478,9 +479,6 @@ impl<H: Host> Owner<H> {
         let mut metadata = batch.metadata.clone();
         metadata.title = next.title.clone();
         metadata.title_input = next.title_input.clone();
-        if batch.clear_legacy_draft {
-            metadata.legacy_draft = None;
-        }
         if metadata != batch.metadata {
             metadata = self
                 .host

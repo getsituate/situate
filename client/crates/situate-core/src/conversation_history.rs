@@ -701,6 +701,26 @@ impl Storage {
         entries: &[HistoryEntry],
         selected_entry_id: Option<&str>,
     ) -> Result<ConversationMetadata, String> {
+        self.append_conversation_batch(id, expected_revision, entries, selected_entry_id, false)
+    }
+
+    pub fn append_conversation_batch(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        entries: &[HistoryEntry],
+        selected_entry_id: Option<&str>,
+        clear_draft: bool,
+    ) -> Result<ConversationMetadata, String> {
+        if clear_draft
+            && !entries.iter().any(|entry| {
+                entry.kind == "message"
+                    && entry.data["message"]["role"] == "user"
+                    && entry.data["input"]["id"].is_string()
+            })
+        {
+            return Err(INVALID.into());
+        }
         let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         let mut value = metadata(&dir, id)?.ok_or(CONFLICT)?;
@@ -830,6 +850,10 @@ impl Storage {
                     value.last_user_message_at =
                         Some(value.last_user_message_at.map_or(at, |old| old.max(at)));
                 }
+            }
+            // Publish the submitted message and retire its draft in one metadata swap.
+            if clear_draft {
+                value.legacy_draft = None;
             }
             self.invalidate_navigation(id);
             replace_metadata(&dir, &value)?;

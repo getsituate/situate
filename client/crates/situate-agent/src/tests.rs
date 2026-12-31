@@ -216,6 +216,7 @@ impl Host for Fixture {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> Result<ConversationMetadata, SaveFailure> {
         self.validate_session()?;
         let events: Vec<Value> = entries
@@ -279,11 +280,12 @@ impl Host for Fixture {
         };
         if let Some((_, published)) = fail {
             if published {
-                self.storage.append_conversation_entries(
+                self.storage.append_conversation_batch(
                     &self.conversation,
                     expected_revision,
                     &entries,
                     selected_entry_id.as_deref(),
+                    clear_draft,
                 )?;
                 let error = if self.lose_readback.swap(false, Ordering::SeqCst) {
                     "readback-failed-after-publication"
@@ -300,11 +302,12 @@ impl Host for Fixture {
             return Err(code.to_owned().into());
         }
         self.panic_if(point);
-        let saved = self.storage.append_conversation_entries(
+        let saved = self.storage.append_conversation_batch(
             &self.conversation,
             expected_revision,
             &entries,
             selected_entry_id.as_deref(),
+            clear_draft,
         )?;
         let checkpoint = events
             .last()
@@ -1789,6 +1792,32 @@ async fn an_older_hexadecimal_fork_can_pause_existing_development() {
 }
 
 #[tokio::test]
+async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
+    let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
+    let mut metadata = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    metadata.legacy_draft = Some(json!({"text":"","attachments":[],"references":[]}));
+    let input = "a".repeat(65536 - serde_json::to_vec(&metadata).unwrap().len());
+    metadata.legacy_draft.as_mut().unwrap()["text"] = json!(input);
+    host.storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("send".into(), input.clone(), 10)
+        .await
+        .unwrap();
+    owner.settled().await.unwrap();
+    drop(owner);
+    let reopened = Owner::open(host).await.unwrap().snapshot().await.unwrap();
+    assert!(reopened.record.draft.is_empty());
+    assert_eq!(reopened.record.messages[0]["content"], input);
+}
+
+#[tokio::test]
 async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
     for text in ["a".repeat(70 * 1024), "\"".repeat(34 * 1024)] {
         let host = Fixture::new();
@@ -1853,9 +1882,9 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
             digest,
         )
     };
-    let transfer = || {
+    let transfer = |host: &Fixture| {
         let (before, left) = stage(&peer);
-        let (after, right) = stage(&host);
+        let (after, right) = stage(host);
         after
             .plan_live_change(&before, left, right, LIMIT)
             .unwrap()
@@ -1873,7 +1902,7 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
             false,
         )
         .unwrap();
-    transfer();
+    transfer(&host);
     assert_eq!(
         peer.storage
             .read_conversation("recovered")
@@ -1885,20 +1914,29 @@ async fn a_recovered_draft_can_sync_before_and_after_submission() {
     let host = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "recovered");
     *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
     let owner = Owner::open(host.clone()).await.unwrap();
+    owner.apply("change".into(),json!({"version":1,"type":"draft","expected":{"text":"Keep this"},"input":{"text":"Edited"}})).await.unwrap();
     owner
-        .submit("submit".into(), "Keep this".into(), 1)
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"","title":"Notes"}),
+        )
+        .await
+        .unwrap();
+    transfer(&host);
+    let received = peer
+        .storage
+        .read_conversation("recovered")
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.draft, "Edited");
+    assert_eq!(received.title, "Notes");
+    owner
+        .submit("submit".into(), "Edited".into(), 1)
         .await
         .unwrap();
     owner.settled().await.unwrap();
     assert!(host.durable().draft.is_empty());
-    let (before, left) = stage(&peer);
-    let (after, right) = stage(&host);
-    after
-        .plan_live_change(&before, left, right, LIMIT)
-        .unwrap()
-        .expect("receive the submitted draft")
-        .install(&peer.storage)
-        .unwrap();
+    transfer(&host);
     let received = peer
         .storage
         .read_conversation("recovered")

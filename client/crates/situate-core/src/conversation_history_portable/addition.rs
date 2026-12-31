@@ -213,7 +213,7 @@ fn extends_selected_tip(
     one_sided: bool,
 ) -> io::Result<bool> {
     let draft_changed = before.legacy_draft != after.legacy_draft;
-    if draft_changed && (!one_sided || after.legacy_draft.is_some()) {
+    if draft_changed && (!one_sided || before.legacy_draft.is_none()) {
         return Ok(false);
     }
     let mut submitted = false;
@@ -228,7 +228,8 @@ fn extends_selected_tip(
             && entry.data["input"]["id"].is_string();
         tip = Some(entry.id);
     }
-    Ok(tip == after.selected_entry_id && (!draft_changed || submitted))
+    Ok(tip == after.selected_entry_id
+        && (!draft_changed || after.legacy_draft.is_some() || submitted))
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

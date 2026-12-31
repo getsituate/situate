@@ -133,6 +133,7 @@ pub trait Host: Send + Sync + 'static {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> impl Future<Output = Result<ConversationMetadata, SaveFailure>> + Send;
     fn update_metadata(
         &self,
