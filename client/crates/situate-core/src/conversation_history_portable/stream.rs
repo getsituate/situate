@@ -53,6 +53,13 @@ pub(crate) fn digest(storage: &Storage, byte_limit: u64) -> io::Result<[u8; 32]>
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn initial_copy_digest(id: &str, metadata: &str) -> io::Result<[u8; 32]> {
+    let mut meter = Meter::new(io::sink());
+    write_chat_header(&mut meter, id, metadata, None, 0)?;
+    Ok(meter.finish().1)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn copy_digest(
     root: &Dir,
     physical: &str,

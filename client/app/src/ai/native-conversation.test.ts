@@ -380,6 +380,18 @@ test("explicit domain rejection is reported but never retained as an uncertain e
   expect(owner.hasUncertainAction).toBe(false);
   expect(failed).toHaveBeenCalledWith("chatQuestion.stale");
 });
+test("a refused development assignment on an older alias is not an uncertain write", async () => {
+  const { client: owner } = client();
+  await owner.refresh();
+  mock.invoke
+    .mockRejectedValueOnce("pluginDevelopment.modeUnavailable")
+    .mockResolvedValue(snapshot(1));
+  await expect(
+    owner.action({ version: 1, type: "setDevelopmentMode", enabled: true }),
+  ).rejects.toBe("pluginDevelopment.modeUnavailable");
+  expect(owner.hasUncertainAction).toBe(false);
+});
+
 test("a rename rejected for draft size leaves the editor free to shorten it", async () => {
   const { client: owner } = client();
   await owner.refresh();

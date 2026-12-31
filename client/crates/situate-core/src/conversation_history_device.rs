@@ -353,12 +353,23 @@ impl Storage {
         if copy_deletion_name(id).is_none() {
             return Ok(());
         }
+        self.record_copy_base(id, || {
+            portable::stream::copy_digest(source, id, &Default::default())
+                .map_err(|_| INVALID.into())
+        })
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(super) fn record_copy_base(
+        &self,
+        id: &str,
+        digest: impl FnOnce() -> Result<[u8; 32], String>,
+    ) -> Result<(), String> {
         let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
             return Ok(());
         };
         let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
-        let digest =
-            portable::stream::copy_digest(source, id, &Default::default()).map_err(|_| INVALID)?;
+        let digest = digest()?;
         if !Storage::replace_in(&dir, &name, &uuid::Uuid::new_v4().to_string(), &digest)? {
             return Err(DURABILITY.into());
         }

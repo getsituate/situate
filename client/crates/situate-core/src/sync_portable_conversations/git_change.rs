@@ -731,7 +731,9 @@ fn next_chat(
             && right.as_ref().and_then(|tree| entry(tree, id)).is_none()
             && snapshot.has_draft(id)?;
         let mut one_sided = false;
-        let mut competing_titles = false;
+        // A deterministic copy can have a common creation point even if
+        // neither device published it before their first independent edits.
+        let shared_copy = previous != id || installed.is_some();
         let mut relink = false;
         let mut intermediate = false;
         let incoming = match (
@@ -747,7 +749,6 @@ fn next_chat(
                 if here != there && metadata::different_inputs(repo, here, there)? =>
             {
                 // With a deleted base, revision order cannot establish title ancestry.
-                competing_titles = previous != id || installed.is_some();
                 Some(there)
             }
             (None, Some(here), Some(there))
@@ -857,12 +858,12 @@ fn next_chat(
             PendingChat {
                 id: id.to_owned(),
                 position: None,
-                existed: old.is_some() || competing_titles,
+                existed: old.is_some() || shared_copy,
                 shared_empty_history: diverged
                     && old
                         .map(|oid| stream::git_tree::empty_history(repo, oid))
                         .transpose()?
-                        .unwrap_or(false),
+                        .unwrap_or(shared_copy),
                 current,
                 next: incoming,
                 diverged,

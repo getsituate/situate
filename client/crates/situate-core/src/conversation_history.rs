@@ -676,13 +676,21 @@ impl Storage {
         };
         #[cfg(any(target_vendor = "apple", windows))]
         let source = ids.wire(source);
-        let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, portable))
+        let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, &portable))
             .map_err(|_| INVALID)?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
         let id =
             uuid::Builder::from_custom_bytes(digest.as_ref()[..16].try_into().expect("SHA-256"))
                 .into_uuid()
                 .to_string();
+        // Record the exact creation state before publishing the editable copy.
+        #[cfg(any(target_vendor = "apple", windows))]
+        self.record_copy_base(&id, || {
+            let mut initial = ConversationMetadata::new(&id, "");
+            initial.legacy_draft = Some(portable);
+            let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
+            portable::stream::initial_copy_digest(&id, &metadata).map_err(|_| INVALID.into())
+        })?;
         #[cfg(any(target_vendor = "apple", windows))]
         let id = ids.physical(&id).to_owned();
         let mut copy = ConversationMetadata::new(&id, "");

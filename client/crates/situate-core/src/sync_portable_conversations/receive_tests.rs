@@ -1599,6 +1599,143 @@ fn shared_deletion_can_be_confirmed_despite_an_unpublished_local_chat() {
 }
 
 #[test]
+fn first_messages_on_independently_preserved_copies_keep_both_histories() {
+    for alias in [true, false] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let profile = tempfile::tempdir().unwrap();
+        let _device =
+            crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+        let local = a.storage();
+        let remote = b.storage();
+        let publisher = c.storage();
+        let peer = ChatTrees::default();
+        for store in [&local, &remote, &publisher] {
+            store.delete_conversation("retained").unwrap();
+            store.create_conversation("retained", "").unwrap();
+        }
+        let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        let changed = |store: &Storage| {
+            let mut m = store
+                .read_conversation_metadata("retained")
+                .unwrap()
+                .unwrap();
+            m.legacy_draft = Some(json!({"text":"First","attachments":[],"references":[]}));
+            store.update_conversation_metadata(&m, m.revision).unwrap();
+        };
+        if alias {
+            publisher.delete_conversation("retained").unwrap();
+        } else {
+            changed(&publisher);
+        }
+        let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        for store in [&local, &remote] {
+            if alias {
+                changed(store);
+            } else {
+                store.delete_conversation("retained").unwrap();
+            }
+            step(&capture(store), &base, &edit)
+                .unwrap()
+                .install(store, &ChatTrees::default())
+                .unwrap();
+        }
+        if !alias {
+            publisher.delete_conversation("retained").unwrap();
+        }
+        let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        let chat = local.list_conversations_for_navigation().unwrap()[0]
+            .id
+            .clone();
+        for (store, id) in [(&local, "local"), (&remote, "remote")] {
+            submit_first(store, &chat, id);
+        }
+        let published = capture(&remote);
+        deleted.install(&published.open().unwrap()).unwrap();
+        let change = step(&capture(&local), &deleted, &published)
+            .expect("retain both first messages on a preserved copy");
+        let copy = change.copy_details().unwrap().0.to_owned();
+        change.install(&local, &ChatTrees::default()).unwrap();
+        assert_eq!(
+            local.read_conversation(&chat).unwrap().unwrap().messages[0]["content"],
+            "local"
+        );
+        assert_eq!(
+            local.read_conversation(&copy).unwrap().unwrap().messages[0]["content"],
+            "remote"
+        );
+    }
+}
+
+#[test]
+fn independent_changes_to_recovered_drafts_before_first_publication_converge() {
+    for submit in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let profile = tempfile::tempdir().unwrap();
+        let _device =
+            crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+        let local = a.storage();
+        let remote = b.storage();
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        for (store, text) in [(&local, "Local"), (&remote, "Remote")] {
+            let id = store
+                .preserve_conversation_draft(
+                    "retained",
+                    json!({"text":"Shared","attachments":[],"references":[]}),
+                )
+                .unwrap();
+            if submit {
+                submit_first(store, &id, text);
+            } else {
+                let mut m = store.read_conversation_metadata(&id).unwrap().unwrap();
+                m.legacy_draft.as_mut().unwrap()["text"] = json!(text);
+                store.update_conversation_metadata(&m, m.revision).unwrap();
+            }
+        }
+        let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        step(&capture(&local), &base, &published)
+            .expect("retain both recovered inputs")
+            .install(&local, &ChatTrees::default())
+            .unwrap();
+        let mut inputs = local
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .filter(|chat| chat.id != "retained")
+            .map(|chat| {
+                let record = local.read_conversation(&chat.id).unwrap().unwrap();
+                if submit {
+                    record.messages[0]["content"].as_str().unwrap().to_owned()
+                } else {
+                    record.draft
+                }
+            })
+            .collect::<Vec<_>>();
+        inputs.sort();
+        assert_eq!(inputs, ["Local", "Remote"]);
+    }
+}
+
+fn submit_first(store: &Storage, chat: &str, id: &str) {
+    let entry = crate::conversation_history::HistoryEntry::new(
+        id,
+        None,
+        "message",
+        json!({
+            "message":{"role":"user","timestamp":1,"content":id},
+            "input":{"id":id,"kind":"followUp","state":"waiting","timestamp":1,"attachments":[]}
+        }),
+    );
+    let meta = store.read_conversation_metadata(chat).unwrap().unwrap();
+    store
+        .append_conversation_batch(chat, meta.revision, &[entry], Some(id), true)
+        .unwrap();
+}
+
+#[test]
 fn first_submissions_from_a_shared_draft_retain_both_messages() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -1620,19 +1757,7 @@ fn first_submissions_from_a_shared_draft_retain_both_messages() {
     }
     let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     for (store, id) in [(&local, "local"), (&remote, "remote")] {
-        let entry = crate::conversation_history::HistoryEntry::new(
-            id,
-            None,
-            "message",
-            json!({
-                "message":{"role":"user","timestamp":1,"content":id},
-                "input":{"id":id,"kind":"followUp","state":"waiting","timestamp":1,"attachments":[]}
-            }),
-        );
-        let meta = store.read_conversation_metadata("draft").unwrap().unwrap();
-        store
-            .append_conversation_batch("draft", meta.revision, &[entry], Some(id), true)
-            .unwrap();
+        submit_first(store, "draft", id);
     }
     let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     assert!(step(&capture(&local), &unrelated, &incoming).is_none());
