@@ -72,6 +72,40 @@ fn equivalent_renames_keep_the_higher_revision_and_independent_archive_change() 
 }
 
 #[test]
+fn a_retained_draft_protects_the_chat_even_after_deletion_was_planned() {
+    struct Draft(std::sync::atomic::AtomicBool);
+    impl RetainedChat for Draft {
+        fn has_draft(&self) -> io::Result<bool> {
+            Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let trees = ChatTrees::default();
+    let draft = std::sync::Arc::new(Draft(false.into()));
+    trees.watch_retained("retained", draft.clone());
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    remote.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let here = trees.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let plan = direct(&here, &deleted).unwrap();
+    draft.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(plan.install(&local, &trees).is_err());
+    assert!(direct(&here, &deleted).is_none());
+    let preserved = step(&here, &base, &deleted).unwrap();
+    assert_eq!(preserved.copy_details().unwrap().0, "retained");
+    preserved.install(&local, &trees).unwrap();
+    rename(&local, "retained", "Writable");
+    assert_eq!(
+        local.read_conversation("retained").unwrap().unwrap().title,
+        "Writable"
+    );
+}
+
+#[test]
 fn an_identical_rename_can_be_acknowledged_after_a_local_continuation() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -741,20 +775,26 @@ fn receive_title_fork(change: TitleChange) {
 
 #[test]
 fn deleting_a_preserved_copy_survives_publication_by_another_receiver() {
-    receive_deleted_copy(false, false);
+    receive_deleted_copy(false, false, false);
 }
 
 #[test]
 fn a_skipped_publication_does_not_restore_a_deleted_copy() {
-    receive_deleted_copy(true, false);
+    receive_deleted_copy(true, false, false);
 }
 
 #[test]
 fn an_unseen_edit_to_a_deleted_copy_survives_a_skipped_publication() {
-    receive_deleted_copy(true, true);
+    receive_deleted_copy(true, true, false);
 }
 
-fn receive_deleted_copy(skipped: bool, edited: bool) {
+#[test]
+fn an_older_publication_cannot_restore_a_copy_edited_before_deletion() {
+    receive_deleted_copy(true, false, true);
+    receive_deleted_copy(true, true, true);
+}
+
+fn receive_deleted_copy(skipped: bool, edited: bool, changed_before_deletion: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -778,6 +818,10 @@ fn receive_deleted_copy(skipped: bool, edited: bool) {
     let id = local.list_conversations_for_navigation().unwrap()[0]
         .id
         .clone();
+    if changed_before_deletion {
+        rename(&local, &id, "Local title");
+        local.set_conversation_archived(&id, true).unwrap();
+    }
     local.delete_conversation(&id).unwrap();
     drop(runtime);
     let _reopened = device();

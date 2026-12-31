@@ -231,6 +231,20 @@ impl<H: Host> Owner<H> {
         self.pending_mutations.load(Ordering::SeqCst) != 0 || self.busy.load(Ordering::SeqCst)
     }
 
+    pub fn has_unsent_input(&self) -> Option<bool> {
+        let state = self.state.try_lock().ok()?;
+        if self.is_busy() {
+            return None;
+        }
+        let record = &state.snapshot.record;
+        Some(
+            !record.draft.is_empty()
+                || record.runtime.as_ref().is_some_and(|runtime| {
+                    !runtime.draft_attachments.is_empty() || !runtime.draft_references.is_empty()
+                }),
+        )
+    }
+
     pub fn is_working(&self) -> bool {
         self.working.load(Ordering::SeqCst)
     }

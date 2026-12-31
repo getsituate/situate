@@ -1756,6 +1756,33 @@ fn install_received_turn(host: &Fixture) -> u64 {
 }
 
 #[tokio::test]
+async fn an_unsent_input_needs_the_retained_chat_even_without_a_portable_edit() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let revision = host.durable().revision;
+    assert_eq!(owner.has_unsent_input(), Some(false));
+    let empty = json!({"text":"","attachments":[],"references":[]});
+    let draft = json!({"text":"Keep this","attachments":[],"references":[]});
+    owner
+        .apply(
+            "write".into(),
+            json!({"version":1,"type":"draft","expected":empty,"input":draft}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(host.durable().revision, revision);
+    assert_eq!(owner.has_unsent_input(), Some(true));
+    owner
+        .apply(
+            "clear".into(),
+            json!({"version":1,"type":"draft","expected":draft,"input":empty}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner.has_unsent_input(), Some(false));
+}
+
+#[tokio::test]
 async fn retained_history_refresh_follows_an_origin_relink_without_a_new_revision() {
     let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
     let file = host

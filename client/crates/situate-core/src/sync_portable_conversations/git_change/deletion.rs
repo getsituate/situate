@@ -327,7 +327,7 @@ pub(super) fn install(
     before: [u8; 32],
     after: [u8; 32],
     limit: u64,
-    digest: impl Fn(&Storage, u64) -> io::Result<[u8; 32]>,
+    trees: &ChatTrees,
     keep: Option<(StagedConversations, String)>,
 ) -> io::Result<()> {
     let _chats = storage
@@ -345,7 +345,11 @@ pub(super) fn install(
     } else {
         None
     };
-    if digest(storage, limit)? != before || stamp != continuation::chat_stamp(&root, physical)? {
+    let snapshot = trees.check_destination(storage, limit, wire)?;
+    if snapshot.digest() != before
+        || stamp != continuation::chat_stamp(&root, physical)?
+        || (keep.is_none() && snapshot.has_draft(wire)?)
+    {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     if let Some((stage, copy)) = &keep {
@@ -368,14 +372,14 @@ pub(super) fn install(
         storage
             .delete_conversation_unlocked(physical, |dir, retired| {
                 // A rename changes the directory stamp but not the contained files.
-                if checked_files(dir, retired)? != files {
+                if snapshot.has_draft(wire)? || checked_files(dir, retired)? != files {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 Ok(())
             })
             .map_err(io::Error::other)?;
     }
-    if digest(storage, limit)? != after {
+    if trees.check_destination(storage, limit, wire)?.digest() != after {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(())

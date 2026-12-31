@@ -1317,7 +1317,14 @@ async fn deleting_an_updated_chat_before_commit_does_not_restore_it() {
     partial_receive(Interruption::DeleteUpdate).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_retained_draft_keeps_its_physical_chat_after_an_incoming_deletion() {
+    partial_receive(Interruption::RetainedDraft).await;
+}
+
 enum Interruption {
+    RetainedDraft,
     SingleRemoval,
     DeleteUpdate,
     DeleteTitleFork,
@@ -1332,7 +1339,8 @@ enum Interruption {
 
 async fn partial_receive(interruption: Interruption) {
     let title_fork = matches!(interruption, Interruption::DeleteTitleFork);
-    let single = matches!(interruption, Interruption::SingleRemoval);
+    let draft = matches!(interruption, Interruption::RetainedDraft);
+    let single = draft || matches!(interruption, Interruption::SingleRemoval);
     let delete_update = matches!(interruption, Interruption::DeleteUpdate);
     let removal = single || matches!(interruption, Interruption::RemoveChat);
     let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
@@ -1504,6 +1512,39 @@ async fn partial_receive(interruption: Interruption) {
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
+    if draft {
+        struct OpenDraft;
+        impl situate_core::sync_portable_conversations::RetainedChat for OpenDraft {
+            fn has_draft(&self) -> std::io::Result<bool> {
+                Ok(true)
+            }
+        }
+        let owner = Arc::new(OpenDraft);
+        source
+            .authorization
+            .chat_trees()
+            .watch_retained("retired", owner.clone());
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(
+            matches!(result.unwrap(), Exchange::ConversationForked {id, ..} if id == "retired")
+        );
+        let local = Storage::open(&root, "reader").unwrap();
+        let mut chat = local
+            .read_conversation_metadata("retired")
+            .unwrap()
+            .unwrap();
+        chat.title = "My retained conversation".into();
+        local
+            .update_conversation_metadata(&chat, chat.revision)
+            .unwrap();
+        drop(owner);
+        tls.stop().await;
+        return;
+    }
     if removal || title_fork || delete_update {
         use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
         let local = Storage::open(&root, "reader").unwrap();

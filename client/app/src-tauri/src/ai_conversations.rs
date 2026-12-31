@@ -1714,6 +1714,21 @@ struct Entry {
     start: tokio::sync::Mutex<()>,
     lifecycle: Arc<ConversationLifecycle>,
 }
+#[cfg(any(target_vendor = "apple", windows))]
+impl situate_core::sync_portable_conversations::RetainedChat for Entry {
+    fn has_draft(&self) -> std::io::Result<bool> {
+        if self.pending.load(Ordering::SeqCst) != 0 || self.starting.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        match self.owner.get() {
+            Some(Ok(owner)) => owner
+                .has_unsent_input()
+                .ok_or_else(|| std::io::ErrorKind::WouldBlock.into()),
+            _ => Ok(false),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Conversations {
     entries: Mutex<HashMap<OwnerKey, Arc<Entry>>>,
@@ -2089,6 +2104,11 @@ impl Conversations {
                 start: tokio::sync::Mutex::new(()),
                 lifecycle,
             });
+            #[cfg(any(target_vendor = "apple", windows))]
+            host.context
+                .authorization
+                .chat_trees()
+                .watch_retained(&host.conversation, entry.clone());
             let initializing = entry.clone();
             tokio::spawn(async move {
                 if let Some(warmup) = warmup {

@@ -117,7 +117,7 @@ impl ChatChange {
                 self.before,
                 self.after,
                 self.limit,
-                digest(wire.clone()),
+                trees,
                 retain,
             ),
             Change::Update(stage, changes) => {
@@ -447,6 +447,9 @@ impl ChatSnapshot {
             };
         };
         if self.verified.contains(&id) && !verified.contains(&id) {
+            if self.has_draft(&id)? {
+                return Ok(None);
+            }
             return Ok(plan(Change::Delete {
                 wire: id,
                 retain: None,
@@ -658,7 +661,9 @@ fn next_chat(
                 .is_none_or(|tree| tree.get_name(id).is_none())
             && let Some(deleted) = snapshot.deleted_copy(id)?
         {
-            if verified.chat_digest(id) == Some(deleted) {
+            if let Some(incoming) = verified.chat_digest(id)
+                && (incoming == deleted || snapshot.installed_copy(id, incoming)?)
+            {
                 confirm = true;
                 continue;
             }
@@ -680,6 +685,9 @@ fn next_chat(
             confirm = true;
             continue;
         }
+        let draft = current.is_some()
+            && right.as_ref().and_then(|tree| entry(tree, id)).is_none()
+            && snapshot.has_draft(id)?;
         let mut one_sided = false;
         let mut competing_titles = false;
         let mut relink = false;
@@ -758,7 +766,7 @@ fn next_chat(
                 }
                 Some(there)
             }
-            (Some(base), Some(here), None) if here != base => {
+            (Some(base), Some(here), None) if here != base || draft => {
                 // A third device may have published this exact edit under its
                 // copy ID already. Move the local identity instead of adding it twice.
                 if let Some(origin) = deletion::origin(repo, here)? {
@@ -777,16 +785,17 @@ fn next_chat(
             confirm = true;
             continue;
         }
-        let diverged = !one_sided
-            && match (old, current, incoming) {
-                (Some(base), Some(here), Some(_)) if here != base => {
-                    let base = repo.find_tree(base).map_err(io::Error::other)?;
-                    let here = repo.find_tree(here).map_err(io::Error::other)?;
-                    entry(&base, "metadata.json") != entry(&here, "metadata.json")
-                        || entry(&base, "history") != entry(&here, "history")
-                }
-                _ => old != current || deleted_alias,
-            };
+        let diverged = draft
+            || !one_sided
+                && match (old, current, incoming) {
+                    (Some(base), Some(here), Some(_)) if here != base => {
+                        let base = repo.find_tree(base).map_err(io::Error::other)?;
+                        let here = repo.find_tree(here).map_err(io::Error::other)?;
+                        entry(&base, "metadata.json") != entry(&here, "metadata.json")
+                            || entry(&base, "history") != entry(&here, "history")
+                    }
+                    _ => old != current || deleted_alias,
+                };
         if diverged
             && let (Some(here), Some(there), Some(target)) = (current, incoming, &right)
             && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title

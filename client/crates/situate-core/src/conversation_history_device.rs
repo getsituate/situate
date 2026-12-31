@@ -279,6 +279,17 @@ pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, Stri
     Ok(Some(record[32..].try_into().map_err(|_| INVALID)?))
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn installed_copy(dir: &Dir, id: &str, digest: [u8; 32]) -> Result<bool, String> {
+    let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
+    let Some(mut input) = file(dir, &name, false, false)? else {
+        return Ok(false);
+    };
+    let mut stored = [0; 32];
+    input.read_exact(&mut stored).map_err(|_| INVALID)?;
+    Ok(stored == digest)
+}
+
 fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
     let mut record = [0; 33];
     record[..32].copy_from_slice(digest);
@@ -332,6 +343,23 @@ impl Storage {
             }
         }
         Ok(false)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn record_installed_copy(&self, source: &Dir, id: &str) -> Result<(), String> {
+        if copy_deletion_name(id).is_none() {
+            return Ok(());
+        }
+        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
+            return Ok(());
+        };
+        let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
+        let digest =
+            portable::stream::copy_digest(source, id, &Default::default()).map_err(|_| INVALID)?;
+        if !Storage::replace_in(&dir, &name, &uuid::Uuid::new_v4().to_string(), &digest)? {
+            return Err(DURABILITY.into());
+        }
+        Ok(())
     }
 
     pub(super) fn record_copy_deletion(&self, id: &str) -> Result<(), String> {

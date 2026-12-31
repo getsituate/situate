@@ -10,7 +10,16 @@ mod worktree;
 
 /// The private Git index and scratch objects cannot authorize a workspace update.
 #[derive(Clone, Default)]
-pub struct ChatTrees(Arc<Mutex<Option<Index>>>);
+pub struct ChatTrees {
+    index: Arc<Mutex<Option<Index>>>,
+    retained: Retained,
+}
+
+type Retained = Arc<Mutex<BTreeMap<String, std::sync::Weak<dyn RetainedChat>>>>;
+
+pub trait RetainedChat: Send + Sync {
+    fn has_draft(&self) -> io::Result<bool>;
+}
 
 struct Index {
     cursor: Option<Cursor>,
@@ -24,6 +33,7 @@ struct Index {
 
 #[derive(Clone)]
 pub struct ChatSnapshot {
+    retained: Retained,
     objects: Arc<tempfile::TempDir>,
     backing: Option<Arc<(GitHistoryReader, Dir)>>,
     pub(crate) tree: Oid,
@@ -103,9 +113,15 @@ impl<'a> Store<'a> {
 }
 
 impl ChatTrees {
+    pub fn watch_retained(&self, id: &str, chat: Arc<dyn RetainedChat>) {
+        let mut owners = self.retained.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, owner| owner.strong_count() != 0);
+        owners.insert(id.to_owned(), Arc::downgrade(&chat));
+    }
+
     #[cfg(test)]
     pub(crate) fn tracked_files(&self) -> Vec<String> {
-        self.0
+        self.index
             .lock()
             .unwrap()
             .as_ref()
@@ -143,9 +159,11 @@ impl ChatTrees {
         let receiving = matches!(scan, Scan::Destination(_));
         let mut slot = if receiving {
             // Receive holds the writer lock. Do not queue behind a background scan.
-            self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?
+            self.index
+                .try_lock()
+                .map_err(|_| io::ErrorKind::WouldBlock)?
         } else {
-            self.0.lock().map_err(|_| invalid())?
+            self.index.lock().map_err(|_| invalid())?
         };
         let mut cursor = slot.as_ref().and_then(|old| old.cursor.clone());
         let registered = cursor.is_some();
@@ -435,6 +453,7 @@ impl ChatTrees {
         let tree = store.finish()?;
         let (length, digest) = verified.fingerprint(tree, limit)?;
         let snapshot = ChatSnapshot {
+            retained: self.retained.clone(),
             objects,
             backing,
             tree,
@@ -473,12 +492,29 @@ impl ChatTrees {
 }
 
 impl ChatSnapshot {
+    pub(crate) fn has_draft(&self, wire: &str) -> io::Result<bool> {
+        let owner = self
+            .retained
+            .lock()
+            .map_err(|_| invalid())?
+            .get(self.identities.physical(wire))
+            .and_then(std::sync::Weak::upgrade);
+        owner.map_or(Ok(false), |chat| chat.has_draft())
+    }
+
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
     pub(crate) fn deleted_copy(&self, id: &str) -> io::Result<Option<[u8; 32]>> {
         self.runtime.as_ref().map_or(Ok(None), |dir| {
             crate::conversation_history::device::deleted_copy(dir, id).map_err(io::Error::other)
+        })
+    }
+
+    pub(crate) fn installed_copy(&self, id: &str, digest: [u8; 32]) -> io::Result<bool> {
+        self.runtime.as_ref().map_or(Ok(false), |dir| {
+            crate::conversation_history::device::installed_copy(dir, id, digest)
+                .map_err(io::Error::other)
         })
     }
 

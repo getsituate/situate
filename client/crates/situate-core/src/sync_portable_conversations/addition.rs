@@ -112,6 +112,12 @@ impl ConversationAddition<'_> {
             drop(write);
             return verify_install(digest(destination, self.byte_limit)?, self.after);
         }
+        // Compare replays against the original portable record, not just
+        // the title or archive state at the time the copy was deleted.
+        #[cfg(any(target_vendor = "apple", windows))]
+        destination
+            .record_installed_copy(&source_chats, &self.addition.id)
+            .map_err(io::Error::other)?;
         #[cfg(any(target_vendor = "apple", windows))]
         if let Some(mappings) = mappings.as_ref() {
             use crate::conversation_history::portable::identities;
