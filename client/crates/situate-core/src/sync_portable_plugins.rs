@@ -8,22 +8,18 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
 
+#[cfg(test)]
 mod source_ancestry;
-#[cfg(any(target_vendor = "apple", windows))]
-mod source_choice;
-pub use source_ancestry::{
-    DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry,
-};
-#[cfg(any(target_vendor = "apple", windows))]
-pub use source_choice::{SourceChoice, SourceConflict};
+#[cfg(test)]
+use source_ancestry::{DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry};
 
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Bundle {
+struct Bundle<T = Records> {
     version: u8,
-    records: Records,
+    records: T,
 }
 
 /// Capture a closed, quiescent workspace without opening plugin runtime or migrating
@@ -69,7 +65,7 @@ fn project(repo: &git2::Repository, portable: &[u8]) -> io::Result<(git2::Oid, V
 
 /// Recover the validated bytes consumed by the private plugin staging path.
 pub fn read_git_tree(repo: &git2::Repository, tree: git2::Oid) -> io::Result<Vec<u8>> {
-    encode(Records::read_git_tree(repo, tree)?.0)
+    encode(&Records::read_git_tree(repo, tree)?.0)
 }
 
 /// Only accept sources bound to the exact parent list of this publication.
@@ -82,7 +78,7 @@ pub fn read_workspace_tree(
     if expected != parents {
         return Err(invalid_bundle());
     }
-    encode(records)
+    encode(&records)
 }
 
 /// Prepare an explicitly selected source revision as a new change on the
@@ -120,7 +116,7 @@ fn append_source(
     private_staging: &Path,
 ) -> io::Result<Vec<u8>> {
     let records = before.restore_source(selection, history)?;
-    let stage = reconstruct(&encode(records)?, private_staging)?;
+    let stage = reconstruct(&encode(&records)?, private_staging)?;
     let root = stage.path();
     let marker = root.join(".situate");
     std::fs::create_dir(&marker)?;
@@ -147,7 +143,7 @@ pub(crate) fn capture_tracking(
         return Err(io::Error::other("Plugin records changed during capture"));
     }
     records.validate()?;
-    encode(records)
+    encode(&records)
 }
 
 /// Accepts the historical v1 bundle without interpreting its device's activation
@@ -156,10 +152,10 @@ pub(crate) fn capture_tracking(
 pub fn portable_projection(verified_bundle: &[u8]) -> io::Result<Vec<u8>> {
     let bundle = decode(verified_bundle)?;
     bundle.records.validate()?;
-    encode(bundle.records.without_activation())
+    encode(&bundle.records.without_activation())
 }
 
-fn encode(records: Records) -> io::Result<Vec<u8>> {
+fn encode(records: &Records) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Bundle {
         version: 1,
         records,
@@ -204,6 +200,17 @@ impl StagedPlugins {
 pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlugins> {
     let bundle = decode(bytes)?;
     bundle.records.validate()?;
+    let stage = fresh_stage(private_staging)?;
+    let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
+    bundle.records.write_to_fresh_stage(&dir, None, false)?;
+    let canonical = serde_json::to_vec(&bundle).map_err(io::Error::other)? == bytes;
+    Ok(StagedPlugins {
+        stage,
+        records: canonical.then_some(bundle.records),
+    })
+}
+
+fn fresh_stage(private_staging: &Path) -> io::Result<tempfile::TempDir> {
     let parent = private_staging.canonicalize()?;
     for ancestor in crate::durable_storage::storage_ancestors(&parent)? {
         match ancestor.join(".situate").symlink_metadata() {
@@ -224,18 +231,31 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlu
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let stage = builder.tempdir_in(parent)?;
-    let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
-    bundle.records.write_to_fresh_stage(&dir)?;
-    let canonical = serde_json::to_vec(&bundle).map_err(io::Error::other)? == bytes;
-    Ok(StagedPlugins {
-        stage,
-        records: canonical.then_some(bundle.records),
-    })
+    builder.tempdir_in(parent)
+}
+
+enum PackageStage<'a> {
+    Borrowed(&'a Path),
+    Selected(tempfile::TempDir),
+}
+
+impl PackageStage<'_> {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Borrowed(path) => path,
+            Self::Selected(stage) => stage.path(),
+        }
+    }
+}
+
+pub struct PluginStep<'a> {
+    pub change: PluginChange<'a>,
+    pub postimage: Vec<u8>,
+    pub complete: bool,
 }
 
 pub struct PluginChange<'a> {
-    stage: &'a StagedPlugins,
+    stage: PackageStage<'a>,
     id: String,
     original: &'a [u8],
     operation: PluginInstall,
@@ -245,14 +265,111 @@ pub struct PluginChange<'a> {
 enum PluginInstall {
     Add,
     #[cfg(any(target_vendor = "apple", windows))]
+    Retire {
+        before: Records,
+    },
+    #[cfg(any(target_vendor = "apple", windows))]
     UpdateSource {
         before: Records,
-        checkpoint: Option<crate::plugins::sources::PackageRevision>,
+        verified_update: bool,
     },
     UpdateSchedules {
         previous: Vec<u8>,
         next: Vec<u8>,
     },
+}
+
+impl PluginInstall {
+    fn needs_package(&self) -> bool {
+        match self {
+            Self::Add => true,
+            #[cfg(any(target_vendor = "apple", windows))]
+            Self::UpdateSource { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn plan_portable_step<'a>(
+    root: &Path,
+    original: &'a [u8],
+    repo: &git2::Repository,
+    base: Option<git2::Oid>,
+    incoming: git2::Oid,
+    bytes: &[u8],
+    private_staging: &'a Path,
+) -> io::Result<Option<PluginStep<'a>>> {
+    use crate::plugins::portable::conflict::Action;
+    let before = decode(original)?.records;
+    let records = decode(bytes)?.records;
+    let pending = records.pending(&before, repo, base, incoming)?;
+    let complete = pending.len() == 1;
+    for step in pending {
+        if matches!(step.action, Action::Wait) {
+            continue;
+        }
+        let candidate = step.candidate(&before)?;
+        candidate.validate()?;
+        let id = match &step.action {
+            Action::Copy(copy) => copy.clone(),
+            _ => step.id.to_owned(),
+        };
+        let operation = match step.action {
+            Action::Add => PluginInstall::Add,
+            Action::Receive => match step.update(&before)? {
+                #[cfg(any(target_vendor = "apple", windows))]
+                Some(ExistingPluginChange::Source { .. }) => PluginInstall::UpdateSource {
+                    before: before.clone(),
+                    verified_update: true,
+                },
+                Some(ExistingPluginChange::Schedules { previous, next, .. }) => {
+                    PluginInstall::UpdateSchedules { previous, next }
+                }
+                None => continue,
+            },
+            Action::Copy(ref copy) => {
+                if candidate.added_inactive_package(&before)?.as_ref() != Some(copy) {
+                    return Err(invalid_bundle());
+                }
+                PluginInstall::Add
+            }
+            #[cfg(any(target_vendor = "apple", windows))]
+            Action::Replace => PluginInstall::UpdateSource {
+                before: before.clone(),
+                verified_update: false,
+            },
+            #[cfg(any(target_vendor = "apple", windows))]
+            Action::Retire => PluginInstall::Retire {
+                before: before.clone(),
+            },
+            _ => continue,
+        };
+        let mut change = PluginChange {
+            stage: PackageStage::Borrowed(private_staging),
+            original,
+            id,
+            operation,
+            target: Cow::Owned(candidate),
+        };
+        if change.blocked_by_activation(root)? || !change.can_replace_package(root)? {
+            continue;
+        }
+        if change.operation.needs_package() {
+            let stage = fresh_stage(private_staging)?;
+            let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
+            let direct = crate::plugins::portable::area::current(&open_workspace_marker(root)?)?;
+            change
+                .target
+                .write_to_fresh_stage(&dir, Some(&change.id), direct)?;
+            change.stage = PackageStage::Selected(stage);
+        }
+        return Ok(Some(PluginStep {
+            postimage: encode(&change.target)?,
+            change,
+            complete,
+        }));
+    }
+    Ok(None)
 }
 
 impl StagedPlugins {
@@ -291,13 +408,13 @@ impl StagedPlugins {
         let (id, operation) = if let Some(id) = records.added_inactive_package(&before.records)? {
             (id, PluginInstall::Add)
         } else {
-            match records.existing_inactive_change(&before.records)? {
+            match records.existing_inactive_change(&before.records, false)? {
                 #[cfg(any(target_vendor = "apple", windows))]
                 Some(ExistingPluginChange::Source { id }) => (
                     id,
                     PluginInstall::UpdateSource {
                         before: before.records,
-                        checkpoint: None,
+                        verified_update: false,
                     },
                 ),
                 Some(ExistingPluginChange::Schedules { id, previous, next }) => {
@@ -307,7 +424,7 @@ impl StagedPlugins {
             }
         };
         Ok(Some(PluginChange {
-            stage: self,
+            stage: PackageStage::Borrowed(self.path()),
             id,
             operation,
             original,
@@ -321,15 +438,116 @@ impl PluginChange<'_> {
         &self.id
     }
 
+    pub fn copy_name(&self) -> Option<String> {
+        matches!(self.operation, PluginInstall::Add)
+            .then(|| self.target.copy_name(&self.id))
+            .flatten()
+    }
+
+    pub fn copied_drafts(&self) -> Vec<(String, String)> {
+        if matches!(self.operation, PluginInstall::Add) {
+            self.target.copied_drafts(&self.id)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn can_replace_package(&self, _root: &Path) -> io::Result<bool> {
+        #[cfg(any(target_vendor = "apple", windows))]
+        if let PluginInstall::UpdateSource { before, .. } | PluginInstall::Retire { before } =
+            &self.operation
+        {
+            let plugins = open_workspace_marker(_root)?.open_dir_nofollow("plugins")?;
+            return before.package_contains_only_portable_entries(
+                &plugins.open_dir_nofollow(&self.id)?,
+                &self.id,
+            );
+        }
+        Ok(true)
+    }
+
     fn includes_activation(&self) -> bool {
         matches!(self.target, Cow::Borrowed(_))
     }
 
     fn blocked_by_activation(&self, root: &Path) -> io::Result<bool> {
-        if self.includes_activation() || matches!(self.operation, PluginInstall::Add) {
+        if matches!(self.operation, PluginInstall::Add) {
+            return self.target.has_local_access(root, &self.id);
+        }
+        if self.includes_activation() {
             return Ok(false);
         }
-        crate::plugins::runtime::may_be_active(root, &self.id).map_err(io::Error::other)
+        #[cfg(any(target_vendor = "apple", windows))]
+        if matches!(self.operation, PluginInstall::Retire { .. }) {
+            let listing = crate::plugins::runtime::inspect(root).map_err(io::Error::other)?;
+            if listing.is_none_or(|listing| {
+                listing.plugins.iter().any(|p| {
+                    p.id != self.id
+                        && p.manifest.as_ref().is_none_or(|m| {
+                            m.dependencies.iter().flatten().any(|dep| dep == &self.id)
+                        })
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        use crate::plugins::runtime::{ReceiveState, receive_state};
+        match receive_state(root, &self.id).map_err(io::Error::other)? {
+            ReceiveState::Inactive => Ok(false),
+            #[cfg(any(target_vendor = "apple", windows))]
+            ReceiveState::Pinned(revision) => {
+                let PluginInstall::UpdateSource {
+                    before,
+                    verified_update: true,
+                    ..
+                } = &self.operation
+                else {
+                    return Ok(true);
+                };
+                // The old executor still reads live configuration and data.
+                // Only advance the source and its checked selection under it.
+                if !matches!(
+                    self.target.existing_inactive_change(before, false)?,
+                    Some(ExistingPluginChange::Source { .. })
+                ) {
+                    return Ok(true);
+                }
+                let mut retained = false;
+                let pin = git2::Oid::from_str(&revision).map_err(io::Error::other)?;
+                self.target
+                    .validate_with_source_history(|id, _, repo, head| {
+                        if id == self.id {
+                            retained =
+                                head == pin || repo.graph_descendant_of(head, pin).unwrap_or(false);
+                        }
+                        Ok(())
+                    })?;
+                Ok(!retained)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    fn prepare_package(&self, root: &Path, marker: &Dir) -> io::Result<(Dir, Dir)> {
+        let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
+        let packages = source.open_dir_nofollow("plugins")?;
+        let direct = matches!(self.stage, PackageStage::Selected(_))
+            && crate::plugins::portable::area::current(marker)?;
+        if !self.target.matches_staged_package(
+            &packages.open_dir_nofollow(&self.id)?,
+            &self.id,
+            direct,
+        )? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        crate::plugins::portable::shared::import_staged_package(
+            root,
+            marker,
+            &packages,
+            &self.id,
+            direct.then_some(&self.target),
+        )?;
+        Ok((source, packages))
     }
 
     /// The caller holds the workspace operation lease, including scheduling and plugin writers.
@@ -339,15 +557,6 @@ impl PluginChange<'_> {
         let _lock = storage
             .lock_named("plugin-state.lock")
             .map_err(io::Error::other)?;
-        #[cfg(any(target_vendor = "apple", windows))]
-        if let PluginInstall::UpdateSource {
-            before,
-            checkpoint: Some(local),
-        } = &self.operation
-            && !source_choice::checkpoint_matches(root, before, local)?
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
         let include_activation = self.includes_activation();
         if self.blocked_by_activation(root)?
             || capture_records(root, include_activation)? != self.original
@@ -355,21 +564,25 @@ impl PluginChange<'_> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let marker = open_workspace_marker(root)?;
-        let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
-        match self.operation {
+        match &self.operation {
             PluginInstall::Add => {
-                let packages = source.open_dir_nofollow("plugins")?;
-                if !self
-                    .target
-                    .matches_staged_package(&packages.open_dir_nofollow(&self.id)?, &self.id)?
-                {
+                let (source, packages) = self.prepare_package(root, &marker)?;
+                install_new_package(&marker, &source, &packages, &self.id)?;
+            }
+            #[cfg(any(target_vendor = "apple", windows))]
+            PluginInstall::Retire { before } => {
+                let plugins = marker.open_dir_nofollow("plugins")?;
+                if !before.package_contains_only_portable_entries(
+                    &plugins.open_dir_nofollow(&self.id)?,
+                    &self.id,
+                )? {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
-                crate::plugins::portable::shared::import_staged_package(
-                    root, &marker, &packages, &self.id,
-                )?;
-                drop(packages);
-                install_new_package(&marker, &source, &self.id)?;
+                let recovery = ensure_source_recovery(&marker)?;
+                let slot = format!("{}-{}", self.id, uuid::Uuid::new_v4());
+                rename_noreplace(&plugins, &self.id, &recovery, &slot)?;
+                sync_directory(&recovery)?;
+                sync_directory(&plugins)?;
             }
             #[cfg(any(target_vendor = "apple", windows))]
             PluginInstall::UpdateSource { before, .. } => {
@@ -380,16 +593,7 @@ impl PluginChange<'_> {
                 )? {
                     return Err(io::ErrorKind::Unsupported.into());
                 }
-                let packages = source.open_dir_nofollow("plugins")?;
-                if !self
-                    .target
-                    .matches_staged_package(&packages.open_dir_nofollow(&self.id)?, &self.id)?
-                {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                crate::plugins::portable::shared::import_staged_package(
-                    root, &marker, &packages, &self.id,
-                )?;
+                let (_, packages) = self.prepare_package(root, &marker)?;
                 retain_displaced_package(&marker, &packages, &plugins, &self.id)?;
             }
             PluginInstall::UpdateSchedules { previous, next } => {
@@ -397,7 +601,7 @@ impl PluginChange<'_> {
                     .open_dir_nofollow("plugins")?
                     .open_dir_nofollow(&self.id)?
                     .open_dir_nofollow(".runtime")?;
-                Records::install_schedule_change(&runtime, &previous, &next)?;
+                Records::install_schedule_change(&runtime, previous, next)?;
             }
         }
         confirm_plugin_addition(root)?;
@@ -409,7 +613,7 @@ impl PluginChange<'_> {
     }
 }
 
-fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
+fn install_new_package(marker: &Dir, source: &Dir, packages: &Dir, id: &str) -> io::Result<()> {
     match marker.open_dir_nofollow("plugins") {
         Ok(plugins) => {
             for entry in plugins.entries()? {
@@ -417,12 +621,18 @@ fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
             }
-            let packages = source.open_dir_nofollow("plugins")?;
-            rename_noreplace(&packages, id, &plugins, id)?;
-            sync_directory(&packages)
+            rename_noreplace(packages, id, &plugins, id)?;
+            sync_directory(packages)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            rename_noreplace(source, "plugins", marker, "plugins")
+            // Publish the first inventory atomically, without the other staged packages.
+            source.create_dir("first")?;
+            let first = source.open_dir_nofollow("first")?;
+            rename_noreplace(packages, id, &first, id)?;
+            sync_directory(packages)?;
+            sync_directory(&first)?;
+            drop(first);
+            rename_noreplace(source, "first", marker, "plugins")
         }
         Err(error) => Err(error),
     }
@@ -441,7 +651,7 @@ fn open_source_recovery(marker: &Dir) -> io::Result<Dir> {
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
+fn ensure_source_recovery(marker: &Dir) -> io::Result<Dir> {
     let mut builder = cap_std::fs::DirBuilder::new();
     situate_host::fs::private_dir_builder(&mut builder);
     match marker.create_dir_with(SOURCE_RECOVERY, &builder) {
@@ -449,7 +659,13 @@ fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) 
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error),
     }
-    let recovery = open_source_recovery(marker)?;
+    sync_directory(marker)?;
+    open_source_recovery(marker)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
+    let recovery = ensure_source_recovery(marker)?;
     let slot = format!("{id}-{}", uuid::Uuid::new_v4());
     // Move the candidate to durable local storage first: after the swap, open
     // external file handles may still write to the displaced package in this slot.

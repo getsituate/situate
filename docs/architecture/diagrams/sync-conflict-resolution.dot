@@ -6,16 +6,16 @@ digraph SyncConflictResolution {
   changes [label="Reconcile local and received history\nApplication Core owns decisions"];
   usable [label="Repository usable?", shape=diamond];
   damaged [label="Report damaged history\nUse confirmed recovery flow"];
-  divergent [label="Plugin source diverges\nunder same version?", shape=diamond];
-  select [label="User selects one source revision\nRetain the other in history"];
-  merge [label="Resolve Git merge conflicts\nSee conflict-resolution detail"];
-  resume [label="Resume synchronization\nAfter all blocking conflicts resolve", fillcolor="#eee7f9", color="#6232bc"];
+  divergent [label="Can the changes be combined safely?", shape=diamond];
+  copies [label="Keep separate files, chats\nor disabled plugin copies"];
+  merge [label="Merge independent changes"];
+  resume [label="Verify the result and both histories\nbefore continuing sync", fillcolor="#eee7f9", color="#6232bc"];
 
   changes -> usable;
   usable -> damaged [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
   usable -> divergent [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
-  divergent -> select [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes: never auto-combine</TD></TR></TABLE>>];
-  divergent -> merge [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
-  select -> merge [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Check remaining conflicts</TD></TR></TABLE>>];
+  divergent -> copies [label="No"];
+  divergent -> merge [label="Yes"];
+  copies -> resume;
   merge -> resume;
 }

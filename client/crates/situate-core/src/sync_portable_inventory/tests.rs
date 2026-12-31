@@ -159,6 +159,35 @@ fn read_receipts_merge_without_replacing_settings_or_losing_later_reads() {
 }
 
 #[test]
+fn a_pre_upgrade_cursor_can_receive_settings_without_downgrading_the_workspace() {
+    let old = serde_json::json!({"minimumAppVersion":"2026.12.42","lastAppliedMigration":4,"minimumReaderEpoch":4}).to_string();
+    let local = fixture(&old);
+    let peer = fixture(&old);
+    let base = capture_header(local.path()).unwrap();
+    drop(prepare(local.path()).unwrap());
+    let upgraded = capture_header(local.path()).unwrap();
+    assert_ne!(base, upgraded);
+    assert_eq!(header_digests(&upgraded), header_digests(&base));
+    assert!(validate_header_identity(&upgraded, "2026.12.72").is_err());
+    assert!(ReadMerge::plan(&upgraded, &base).unwrap().is_none());
+    fs::write(
+        peer.path().join(".situate/appearance.json"),
+        br#"{"version":1,"accent":"sky"}"#,
+    )
+    .unwrap();
+    let changed = capture_header(peer.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let remote = stage_header(&changed, staging.path(), "2026.12.73").unwrap();
+    let plan = remote.plan_settings(&upgraded).unwrap().unwrap();
+    assert_eq!(header_digests(plan.postimage()), header_digests(&changed));
+    plan.install(&local.path().canonicalize().unwrap()).unwrap();
+    let installed = capture_header(local.path()).unwrap();
+    assert!(validate_header_identity(&installed, "2026.12.72").is_err());
+    assert_eq!(header_digests(&installed), header_digests(&changed));
+    assert!(ReadMerge::plan(&upgraded, &capture_header(fixture(V3).path()).unwrap()).is_err());
+}
+
+#[test]
 fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
     let source = fixture(V3);
     let store = content::ContentStore::open(source.path()).unwrap();
@@ -537,8 +566,8 @@ fn reopened_copy_upgrades_and_older_recipient_refuses_new_marker() {
     lease.validate().unwrap();
     let upgraded = fs::read_to_string(stage.path().join(".situate/migrations.json")).unwrap();
     let compatibility: Value = serde_json::from_str(&upgraded).unwrap();
-    assert_eq!(compatibility["lastAppliedMigration"], 4);
-    assert_eq!(compatibility["minimumReaderEpoch"], 4);
+    assert_eq!(compatibility["lastAppliedMigration"], 5);
+    assert_eq!(compatibility["minimumReaderEpoch"], 5);
     assert_files(stage.path(), &upgraded);
     let store = content::ContentStore::open(stage.path()).unwrap();
     assert_eq!(store.read_text("Garden.md").unwrap().text, NOTE);

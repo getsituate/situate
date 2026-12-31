@@ -242,7 +242,7 @@ impl Failure {
                 }
             },
             ExchangeError::ApplyInterrupted => {
-                Self::new("sync_apply", "interrupted").with_phase(Phase::ReconciliationRequired)
+                Self::new("sync_apply", "interrupted").with_phase(Phase::ApplyInterrupted)
             }
             ExchangeError::Apply(ApplyError::Content(ContentError::Io(error))) => {
                 Self::io("sync_apply", error.kind())
@@ -376,6 +376,17 @@ mod tests {
         assert!(entry.is_valid());
         assert_eq!(entry.attributes["error_code"], "invalid_plugin_manifest");
         assert_eq!(entry.attributes["stage"], "sync_reconstruct");
+    }
+
+    #[test]
+    fn staging_an_incoming_package_reports_local_storage_exhaustion() {
+        let error = ExchangeError::incoming(ContentError::Io(ErrorKind::StorageFull.into()));
+        let failure = Failure::exchange(&error);
+        let entry = event(Some(failure), Duration::ZERO, 1, false);
+        assert!(entry.is_valid());
+        assert_eq!(entry.attributes["stage"], "sync_reconstruct");
+        assert_eq!(entry.attributes["error_code"], "storage_full");
+        assert!(matches!(failure.phase, Phase::LocalStorageFull));
     }
 
     #[test]

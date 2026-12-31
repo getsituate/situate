@@ -96,8 +96,14 @@ fn long_plugin_history_round_trips_with_original_revision_ids() {
     )
     .unwrap();
     let shared = Repository::open_bare(root.join(".situate/history.git")).unwrap();
-    let local = Repository::open_bare(package.join(".situate/history.git")).unwrap();
-    assert!(!local.odb().unwrap().exists(last));
+    assert!(!package.join(".situate/history.git").try_exists().unwrap());
+    assert_eq!(sources::head(&root, id).unwrap().revision, last.to_string());
+    assert!(
+        shared
+            .references_glob("refs/situate/plugins/*")
+            .unwrap()
+            .any(|reference| reference.unwrap().target() == Some(last))
+    );
     assert!(
         shared
             .graph_descendant_of(shared.head().unwrap().target().unwrap(), last)

@@ -6,6 +6,102 @@ pub(super) mod revisions;
 const DIR: i32 = 0o040000;
 const FILE: i32 = 0o100644;
 
+pub(super) fn project(repo: &Repository, files: &Entries<'_>) -> io::Result<Oid> {
+    write_tree(repo, files, |path, _| {
+        history::validate_controls(files, path)
+    })
+}
+
+pub(super) fn package(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<Oid>> {
+    let tree = repo.find_tree(root).map_err(io::Error::other)?;
+    match tree.get_path(format!("packages/{id}").as_ref()) {
+        Ok(entry) => Ok(Some(entry.id())),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(io::Error::other(e)),
+    }
+}
+
+// Keep each area with its selected revision. A workspace merge can join
+// two histories without inventing a new source revision.
+pub(super) fn merge_package<'a>(
+    repo: &Repository,
+    id: &str,
+    [base, left, right]: [Oid; 3],
+    local: &[&'a Entry],
+    incoming: &[&'a Entry],
+) -> io::Result<Option<Vec<&'a Entry>>> {
+    let ancestor = &repo.find_tree(base).map_err(io::Error::other)?;
+    let ours = &repo.find_tree(left).map_err(io::Error::other)?;
+    let theirs = &repo.find_tree(right).map_err(io::Error::other)?;
+    let at = |tree: &git2::Tree<'_>, path: &str| match tree.get_path(path.as_ref()) {
+        Ok(entry) => Ok(Some(entry.id())),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(io::Error::other(e)),
+    };
+    let identity = at(ancestor, "metadata/identity")?;
+    if identity.is_none()
+        || identity != at(ours, "metadata/identity")?
+        || identity != at(theirs, "metadata/identity")?
+    {
+        return Ok(None);
+    }
+    let mut take = Vec::new();
+    for (area, history) in [
+        ("code", Some("history/source")),
+        ("config", Some("history/config")),
+        ("data", Some("history/data")),
+        ("drafts", None),
+        ("metadata", None),
+    ] {
+        let pair = |tree: &git2::Tree<'_>| {
+            let selector = history.map(|path| at(tree, path)).transpose()?.flatten();
+            Ok::<_, io::Error>((at(tree, area)?, selector))
+        };
+        let old = pair(ancestor)?;
+        let here = pair(ours)?;
+        let there = pair(theirs)?;
+        if there != old && there != here {
+            if here != old || there.0.is_none() {
+                return Ok(None);
+            }
+            match area {
+                "code" => take.extend(["code", ".situate"]),
+                "metadata" => take.push(".runtime"),
+                _ => take.push(area),
+            }
+        }
+    }
+    let use_peer = |e: &&Entry| {
+        e.path
+            .split('/')
+            .nth(2)
+            .is_some_and(|area| take.contains(&area))
+    };
+    let mut candidate: Vec<_> = local
+        .iter()
+        .copied()
+        .filter(|e| !use_peer(e))
+        .chain(incoming.iter().copied().filter(use_peer))
+        .collect();
+    candidate.sort_unstable_by_key(|e| &e.path);
+
+    // An index omits empty directories. Never accept a merge that silently
+    // drops one, combines divergent revisions or changes other package state.
+    let mut options = git2::MergeOptions::new();
+    options.find_renames(false);
+    let mut index = repo
+        .merge_trees(ancestor, ours, theirs, Some(&options))
+        .map_err(io::Error::other)?;
+    let expected = project(repo, &super::conflict::package_entries(&candidate))?;
+    if index.has_conflicts()
+        || package(repo, expected, id)?
+            != Some(index.write_tree_to(repo).map_err(io::Error::other)?)
+    {
+        return Ok(None);
+    }
+    Ok(Some(candidate))
+}
+
 fn malformed() -> io::Error {
     invalid("Invalid portable plugin tree")
 }

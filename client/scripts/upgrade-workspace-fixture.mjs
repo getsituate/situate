@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -241,7 +242,7 @@ export function upgradeTranscripts(root, profile) {
 export function verifyUpgradeWorkspace(
   root,
   expectedNote,
-  { profile, legacyWorkspace = false } = {},
+  { profile, legacyWorkspace = false, epochFour = false } = {},
 ) {
   assert(
     retainedBytes(root, upgradeNote).equals(Buffer.from(expectedNote)),
@@ -252,8 +253,19 @@ export function verifyUpgradeWorkspace(
     const metadata = JSON.parse(
       retainedBytes(root, ".situate/migrations.json"),
     );
-    assert.equal(metadata.minimumReaderEpoch, 4);
-    assert.equal(metadata.minimumAppVersion, "2026.12.42");
+    assert.equal(metadata.minimumReaderEpoch, epochFour ? 4 : 5);
+    assert.equal(
+      metadata.minimumAppVersion,
+      epochFour ? "2026.12.42" : "2026.12.73",
+    );
+    if (!epochFour) {
+      assert(
+        !lstatSync(join(root, pluginPackage, ".situate/history.git"), {
+          throwIfNoEntry: false,
+        }),
+        "Plugin still has a separate repository",
+      );
+    }
     const cursor = retainedBytes(
       root,
       ".situate/history.git/refs/situate/files",
@@ -329,7 +341,19 @@ export function verifyUpgradeWorkspace(
       },
       "Unexpected plugin manifest migration",
     );
-    const migratedRef = `${pluginPackage}/.situate/history.git/refs/situate/migrations/plugin-manifests/${original.revision}`;
+    let migratedRef = `${pluginPackage}/.situate/history.git/refs/situate/migrations/plugin-manifests/${original.revision}`;
+    if (upgraded && !epochFour) {
+      const directory = ".situate/history.git/refs/situate/plugins";
+      const names = readdirSync(join(root, directory)).filter((name) =>
+        name.endsWith(`-${original.revision}`),
+      );
+      assert.equal(
+        names.length,
+        1,
+        "Missing or ambiguous plugin migration ref",
+      );
+      migratedRef = `${directory}/${names[0]}`;
+    }
     assert(
       /^[a-f0-9]{40}$/.test(plugin?.revision) &&
         plugin.revision !== original.revision &&

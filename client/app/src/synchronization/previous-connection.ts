@@ -5,7 +5,8 @@ export type PreviousReason =
   | "serviceChanged"
   | "accountChanged"
   | "accessUnknown"
-  | "accountDeleted";
+  | "accountDeleted"
+  | "syncBlocked";
 
 export function previousConnectionDescription(
   reason: PreviousReason | undefined,

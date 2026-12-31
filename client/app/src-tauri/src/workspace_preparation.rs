@@ -570,7 +570,7 @@ mod tests {
             let _prepared = prepare_local(root.path()).unwrap();
             let updated: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(updated["minimumReaderEpoch"], 4);
+            assert_eq!(updated["minimumReaderEpoch"], 5);
             assert_eq!(updated["unknown"], "retained");
         }
     }

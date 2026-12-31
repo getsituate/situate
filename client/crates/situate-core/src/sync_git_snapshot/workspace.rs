@@ -6,6 +6,7 @@ use crate::{
     sync_portable_plugins as plugins,
 };
 use git2::RepositoryInitOptions;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 
 mod ancestry;
@@ -34,12 +35,26 @@ pub struct RestoredRecords {
 pub struct WorkspaceHistory {
     files: ValidatedGitHistory,
     target: Oid,
-    #[cfg(any(target_vendor = "apple", windows))]
-    publications: usize,
+    publications: HashMap<Oid, Publication>,
     #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) projection: git_snapshot::WorkspaceProjection,
     owners: Owners,
     verified_chats: VerifiedChats,
+}
+
+// Only signed checkpoints can supply a cursor's comparison tree. Keep the
+// digest computed during validation, not another copy of each inventory.
+#[derive(Clone, Copy)]
+struct Publication {
+    #[cfg(any(target_vendor = "apple", windows))]
+    chats: Oid,
+    plugins: Oid,
+    plugin_digest: [u8; 32],
+}
+
+fn plugin_digest(bytes: &[u8]) -> [u8; 32] {
+    use ring::digest::{SHA256, digest};
+    digest(&SHA256, bytes).as_ref().try_into().expect("SHA-256")
 }
 
 struct Owners {
@@ -85,7 +100,7 @@ impl WorkspaceHistory {
     #[cfg(any(target_vendor = "apple", windows))]
     pub fn recheck(&self, roots: &GitHistoryRoots, targets: &[[u8; 20]]) -> Result<()> {
         if roots.active != self.target
-            || self.publications != targets.len()
+            || self.publications.len() != targets.len()
             || targets.last().map(|id| id.as_slice()) != Some(self.target.as_bytes())
         {
             return Err(git_snapshot::invalid());
@@ -128,6 +143,84 @@ impl WorkspaceHistory {
             &mut self.verified_chats.clone(),
         )?;
         Ok(())
+    }
+
+    fn published(&self, id: [u8; 20]) -> Option<&Publication> {
+        self.publications.get(&Oid::from_bytes(&id).ok()?)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn previous_chats(
+        &self,
+        publications: impl Iterator<Item = [u8; 20]>,
+        expected: [u8; 32],
+        limit: u64,
+    ) -> Result<Option<Oid>> {
+        let mut verified = self.verified_chats.clone();
+        let mut last = self.owners.trees[0];
+        let repo = Repository::open_bare(self.files.path())?;
+        for entry in publications.filter_map(|id| self.published(id)) {
+            let tree = entry.chats;
+            if tree == last {
+                continue;
+            }
+            last = tree;
+            check_tree(
+                &repo,
+                tree,
+                limit,
+                Projection::VerifyPortable,
+                &mut verified,
+            )?;
+            if verified.fingerprint(tree, limit)?.1 == expected {
+                return Ok(Some(tree));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn plan_plugin_step<'a>(
+        &self,
+        root: &Path,
+        original: &'a [u8],
+        incoming: &[u8],
+        mut publications: impl Iterator<Item = [u8; 20]>,
+        expected: [u8; 32],
+        staging: &'a Path,
+    ) -> Result<Option<plugins::PluginStep<'a>>> {
+        let target = self
+            .publications
+            .get(&self.target)
+            .ok_or_else(git_snapshot::invalid)?;
+        if plugin_digest(incoming) != target.plugin_digest {
+            return Err(git_snapshot::invalid());
+        }
+        let base = if plugin_digest(original) == expected {
+            None
+        } else {
+            let Some(tree) = publications.find_map(|id| {
+                let proof = self.published(id)?;
+                (proof.plugin_digest == expected).then_some(proof.plugins)
+            }) else {
+                return Ok(None);
+            };
+            Some(tree)
+        };
+        // Merges must not add objects to the verified publication.
+        let odb = git2::Odb::new()?;
+        odb.add_new_mempack_backend(1)?;
+        let objects = self.files.path().join("objects");
+        odb.add_disk_alternate(objects.to_str().ok_or_else(git_snapshot::invalid)?)?;
+        let repo = Repository::from_odb(odb)?;
+        Ok(plugins::plan_portable_step(
+            root,
+            original,
+            &repo,
+            base,
+            target.plugins,
+            incoming,
+            staging,
+        )?)
     }
 
     pub fn read_other_records(&self) -> Result<RestoredRecords> {
@@ -405,7 +498,16 @@ fn stage_seeded(
     let staged = MaterializedPack::workspace_ranges(packs, &root_ids(roots), limits, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
     let mut tips = Default::default();
-    let (files, owners, verified_chats) = verify(&repo, roots, targets, None, &mut tips, seed)?;
+    let mut publications = HashMap::new();
+    let (files, owners, verified_chats) = verify(
+        &repo,
+        roots,
+        targets,
+        None,
+        &mut publications,
+        &mut tips,
+        seed,
+    )?;
     let mut projection = git_snapshot::WorkspaceProjection::default();
     let additions =
         git_snapshot::project_workspace_refs(&repo, None, &files, &tips, &mut projection)?;
@@ -420,8 +522,7 @@ fn stage_seeded(
         owners,
         verified_chats,
         target: roots.active,
-        #[cfg(any(target_vendor = "apple", windows))]
-        publications: targets.len(),
+        publications,
         #[cfg(any(target_vendor = "apple", windows))]
         projection,
     })
@@ -446,7 +547,8 @@ pub fn extend(
         &repo,
         roots,
         targets,
-        Some((basis.publications, basis.target, &basis.owners)),
+        Some((basis.target, &basis.owners)),
+        &mut basis.publications,
         &mut tips,
         basis.verified_chats,
     )?;
@@ -468,7 +570,6 @@ pub fn extend(
     basis.owners = owners;
     basis.verified_chats = verified_chats;
     basis.target = roots.active;
-    basis.publications = targets.len();
     Ok(basis)
 }
 
@@ -476,14 +577,16 @@ fn verify(
     repo: &Repository,
     roots: &GitHistoryRoots,
     targets: &[[u8; 20]],
-    base: Option<(usize, Oid, &Owners)>,
+    base: Option<(Oid, &Owners)>,
+    publications: &mut HashMap<Oid, Publication>,
     tips: &mut std::collections::HashSet<Oid>,
     seed: VerifiedChats,
 ) -> Result<(GitHistoryRoots, Owners, VerifiedChats)> {
     if targets.last().map(|id| id.as_slice()) != Some(roots.active.as_bytes()) {
         return Err(git_snapshot::invalid());
     }
-    let start = if let Some((count, id, _)) = base {
+    let start = if let Some((id, _)) = base {
+        let count = publications.len();
         if count == 0 || count >= targets.len() || targets[count - 1] != id.as_bytes() {
             return Err(git_snapshot::invalid());
         }
@@ -495,9 +598,15 @@ fn verify(
     let mut verified = std::collections::HashSet::new();
     let mut checked = ancestry::CheckedTrees::default();
     checked.published = seed;
-    if let Some((_, id, owners)) = base {
+    if let Some((id, owners)) = base {
         verified.insert(id);
-        checked.include_verified(owners);
+        checked.include_verified(
+            owners,
+            publications
+                .get(&id)
+                .ok_or_else(git_snapshot::invalid)?
+                .plugin_digest,
+        );
     }
     for i in start..targets.len() {
         let id = Oid::from_bytes(&targets[i])?;
@@ -526,7 +635,19 @@ fn verify(
                 pending.extend(checkpoint.branches);
             }
         }
-        if !verified.insert(id) {
+        if !verified.insert(id)
+            || publications
+                .insert(
+                    id,
+                    Publication {
+                        #[cfg(any(target_vendor = "apple", windows))]
+                        chats: node.owners.trees[0],
+                        plugins: node.owners.trees[2],
+                        plugin_digest: node.plugin_digest,
+                    },
+                )
+                .is_some()
+        {
             return Err(git_snapshot::invalid());
         }
         latest = Some((node.files, node.owners));

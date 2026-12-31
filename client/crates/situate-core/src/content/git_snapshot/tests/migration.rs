@@ -33,7 +33,12 @@ fn migrate_and_reopen(root: &Path, store: ContentStore) -> ContentStore {
         assert_eq!(Envelope::read(&tip).unwrap().fact, Fact::Interrupted);
     }
     let checkpoint = store.repo.head().unwrap().peel_to_commit().unwrap();
-    assert_eq!(checkpoint.parent_id(0).unwrap(), files);
+    assert_eq!(checkpoint.parent_count(), 2);
+    let previous = checkpoint.parent(0).unwrap();
+    assert_eq!(previous.parent_count(), 1);
+    assert_eq!(previous.parent_id(0).unwrap(), files);
+    assert_eq!(checkpoint.parent_id(1).unwrap(), files);
+    drop(previous);
     drop(checkpoint);
     let staging = tempfile::tempdir().unwrap();
     assert!(

@@ -7,6 +7,7 @@ pub(super) struct Checkpoint {
     pub branches: Vec<Oid>,
     pub files: Oid,
     pub owners: Owners,
+    pub plugin_digest: [u8; 32],
 }
 
 // A tree checked only as private ancestry must be checked again if a
@@ -24,7 +25,7 @@ pub(super) struct CheckedTrees {
     pub(super) published: VerifiedChats,
     ancestors: VerifiedChats,
     drafts: HashSet<Oid>,
-    packages: HashMap<Oid, Vec<Oid>>,
+    packages: HashMap<Oid, (Vec<Oid>, [u8; 32])>,
     settings: HashSet<Oid>,
 }
 
@@ -35,11 +36,12 @@ impl CheckedTrees {
         self.ancestors = self.published.clone();
     }
 
-    pub(super) fn include_verified(&mut self, owners: &Owners) {
+    pub(super) fn include_verified(&mut self, owners: &Owners, digest: [u8; 32]) {
         let [chats, drafts, packages, settings] = owners.trees;
         self.published_tree = Some(chats);
         self.drafts.insert(drafts);
-        self.packages.insert(packages, owners.sources.clone());
+        self.packages
+            .insert(packages, (owners.sources.clone(), digest));
         self.settings.insert(settings);
     }
 }
@@ -101,18 +103,21 @@ pub(super) fn read(
     if checked.settings.insert(header) {
         settings::read_git_tree(repo, header)?;
     }
-    if let Some(expected) = checked.packages.get(&packages) {
+    let digest = if let Some((expected, digest)) = checked.packages.get(&packages) {
         if *expected != sources {
             return Err(invalid());
         }
+        *digest
     } else {
-        plugins::read_workspace_tree(repo, packages, &sources)?;
-        checked.packages.insert(packages, sources.clone());
-    }
+        let digest = plugin_digest(&plugins::read_workspace_tree(repo, packages, &sources)?);
+        checked.packages.insert(packages, (sources.clone(), digest));
+        digest
+    };
     Ok(Checkpoint {
         branches,
         files,
         owners: Owners { trees, sources },
+        plugin_digest: digest,
     })
 }
 

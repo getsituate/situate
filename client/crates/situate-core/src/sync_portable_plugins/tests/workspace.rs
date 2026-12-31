@@ -1,10 +1,6 @@
 use super::*;
 use git2::{Oid, Repository};
 
-#[cfg(any(target_os = "macos", windows))]
-#[path = "choice.rs"]
-mod choice;
-
 #[test]
 fn legacy_compression_and_templates_do_not_affect_native_history_or_retries() {
     use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -128,6 +124,122 @@ fn installed_native_sources_keep_their_selectors_across_writes() {
         portable
     );
     assert!(repo.references().unwrap().next().is_none());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_pinned_successor_requires_verified_local_deletions_and_an_exact_stage() {
+    let local = workspace();
+    let root = local.path();
+    source(root);
+    sources::write(root, ID, "retired.txt", "previous content", None).unwrap();
+    sources::remove(root, ID, "retired.txt").unwrap();
+    let package = root.join(".situate/plugins/sample");
+    let retained = fs::read_dir(package.join(".situate"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|e| e.file_name().to_string_lossy().starts_with("deleted-"))
+        .unwrap();
+    let profile = temp();
+    let _activation =
+        plugins::device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    let listing = runtime::list(root).unwrap();
+    runtime::set_enabled(root, ID, true, listing.revision.as_deref()).unwrap();
+    runtime::prepare(root).unwrap();
+    let before = capture_portable(root).unwrap();
+    let staging = temp();
+    let remote = workspace();
+    let copy = reconstruct(&before, staging.path()).unwrap();
+    fs::rename(
+        copy.path().join("plugins"),
+        remote.path().join(".situate/plugins"),
+    )
+    .unwrap();
+    let next = edit_source(remote.path(), "incoming");
+    let after = capture_portable(remote.path()).unwrap();
+    let staged = reconstruct(&after, staging.path()).unwrap();
+    let plan = || {
+        staged
+            .plan_portable_step(root, &before, &before)
+            .unwrap()
+            .unwrap()
+            .change
+    };
+    let pending = plan();
+    fs::write(retained.path(), "unrecorded edit").unwrap();
+    assert!(pending.install(root).is_err());
+    assert!(staged.plan_portable_step(root, &before, &before).is_err());
+    assert_eq!(fs::read(retained.path()).unwrap(), b"unrecorded edit");
+    fs::write(retained.path(), "previous content").unwrap();
+    let pending = plan();
+    let extra = pending
+        .stage
+        .path()
+        .join("plugins/sample/.situate")
+        .join(retained.file_name());
+    fs::copy(retained.path(), &extra).unwrap();
+    assert_eq!(
+        pending.install(root).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!extra.exists());
+    assert_eq!(capture_portable(root).unwrap(), before);
+    plan().install(root).unwrap();
+    assert_eq!(capture_portable(root).unwrap(), after);
+    assert_eq!(sources::head(root, ID).unwrap(), next);
+    assert_eq!(runtime::load(root, ID).unwrap().skills[0].text, "Before\n");
+    assert!(
+        staged
+            .plan_portable_step(root, &after, &before)
+            .unwrap()
+            .is_none()
+    );
+    let recovery = root.join(".situate").join(SOURCE_RECOVERY);
+    let mut slots = fs::read_dir(recovery).unwrap();
+    let saved = slots
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join(".situate")
+        .join(retained.file_name());
+    assert_eq!(fs::read(saved).unwrap(), b"previous content");
+    assert!(slots.next().is_none());
+}
+
+#[test]
+fn an_incoming_add_cannot_reuse_a_device_grant_after_planning() {
+    let local = workspace();
+    let root = local.path();
+    let profile = temp();
+    let _activation =
+        plugins::device_activation::DeviceActivation::prepare(root, profile.path()).unwrap();
+    let before = capture_portable(root).unwrap();
+    let remote = workspace();
+    source(remote.path());
+    let staging = temp();
+    let staged = reconstruct(&capture_portable(remote.path()).unwrap(), staging.path()).unwrap();
+    let pending = staged
+        .plan_portable_step(root, &before, &before)
+        .unwrap()
+        .unwrap();
+    let packages = root.join(".situate/plugins");
+    fs::rename(remote.path().join(".situate/plugins"), &packages).unwrap();
+    let listing = runtime::list(root).unwrap();
+    runtime::set_enabled(root, ID, true, listing.revision.as_deref()).unwrap();
+    fs::rename(&packages, remote.path().join(".situate/plugins")).unwrap();
+    assert_eq!(capture_portable(root).unwrap(), before);
+    assert_eq!(
+        pending.change.install(root).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(
+        staged
+            .plan_portable_step(root, &before, &before)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!packages.exists());
 }
 
 fn checkpoint(root: &Path, records: &[u8], branches: &[Oid]) -> Oid {
@@ -284,7 +396,7 @@ fn a_fork_is_not_an_update_and_restore_cannot_discard_unrecorded_edits() {
 
 #[cfg(any(target_os = "macos", windows))]
 #[test]
-fn divergent_source_requires_selection_and_restore_appends_without_activation() {
+fn restoring_a_retained_branch_appends_without_activation() {
     let (local, remote, base) = fork_sources();
     let left = edit_source(local.path(), "local work");
     let right = edit_source(remote.path(), "other work");

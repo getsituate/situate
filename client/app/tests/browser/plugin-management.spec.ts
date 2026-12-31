@@ -1086,6 +1086,39 @@ test("device setup opens one development chat for local prerequisites and platfo
   expect(await nativeRequests(page)).toHaveLength(1);
 });
 
+test("reviewing an update pre-fills a development chat without sending it or enabling new code", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    installedPlugins: [{ ...planning, revision: "running" }],
+    pluginSetup: {
+      offers: { "weekly-plan": { revision: "received", suggested: true } },
+    },
+    aiConnection: { provider: "custom", endpoint: "http://localhost:8888/v1" },
+    aiModel: "test-model",
+  });
+  await page.goto("/");
+  await settings(page);
+  await page.getByRole("button", { name: "Review update in chat" }).click();
+  await expect(page.locator(".plugin-development")).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue(/weekly-plan.*received/);
+  expect(await nativeRequests(page)).toEqual([]);
+  const operations = await page.evaluate(() =>
+    (
+      Reflect.get(window, "__ipcCalls") as {
+        command: string;
+        args: { request?: { operation: string } };
+      }[]
+    )
+      .filter((call) => call.command === "plugin_runtime")
+      .map((call) => call.args.request?.operation),
+  );
+  expect(operations).not.toContain("adopt");
+  expect(operations).not.toContain("setEnabled");
+});
+
 test("further development creates one conversation on submission with the same pane and plugin context", async ({
   page,
 }) => {

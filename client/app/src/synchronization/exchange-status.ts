@@ -3,7 +3,22 @@ import { t, type MessageKey } from "@situate/localization";
 import type { SyncProblem } from "../diagnostics/sync";
 import type { PreviousReason } from "./previous-connection";
 
+const blockedChanges = {
+  pluginsBlocked: "syncExchange.pluginsBlocked",
+  conversationsBlocked: "syncExchange.conversationsBlocked",
+  mixedChangesBlocked: "syncExchange.mixedChangesBlocked",
+  mergeBlocked: "syncExchange.mergeBlocked",
+  applyInterrupted: "syncExchange.applyInterrupted",
+} as const;
+
+export function needsResolution(phase: ExchangePhase) {
+  return (
+    phase === "reconciliationRequired" || Object.hasOwn(blockedChanges, phase)
+  );
+}
+
 const checkMessages = {
+  ...blockedChanges,
   serviceStorageFull: "syncExchange.serviceStorageFull",
   localStorageFull: "syncExchange.localStorageFull",
   snapshotTooLarge: "syncExchange.snapshotTooLarge",
@@ -54,7 +69,12 @@ export type ExchangeStatus = {
   preservedFiles?: PreservedFiles[];
 };
 
-export type PreservedFiles = { primary: string; copy: string };
+export type PreservedFiles =
+  | { kind?: "file"; primary: string; copy: string }
+  | { kind: "savedEdit"; copy: string }
+  | { kind: "plugin"; name: string; copy: string }
+  | { kind: "pluginDraft"; name: string; plugin: string; copy: string }
+  | { kind: "conversation"; title: string; copy: string };
 export type ExchangeReply = {
   scope: string;
   status: ExchangeStatus | null;
@@ -89,6 +109,12 @@ export function exchangeLabel(status: ExchangeStatus) {
         : t("syncSetup.linked");
     case "pending":
       return t("syncExchange.pending");
+    case "pluginsBlocked":
+    case "conversationsBlocked":
+    case "mixedChangesBlocked":
+    case "mergeBlocked":
+    case "applyInterrupted":
+      return t("syncExchange.blockedTitle");
     case "serviceStorageFull":
     case "localStorageFull":
     case "snapshotTooLarge":

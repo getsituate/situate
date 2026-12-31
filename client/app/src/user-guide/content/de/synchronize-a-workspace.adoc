@@ -55,6 +55,14 @@ Während Situate antwortet, speichert es den Zwischenstand lokal. Die Synchronis
 
 Nur das Gerät, auf dem die Antwort entstanden ist, spielt den Benachrichtigungston ab. Die Antwort bleibt auf beiden Geräten als ungelesen markiert, bis du das Ende der Antwort im aktiven Fenster siehst. Nach der Synchronisierung verschwindet die Markierung auch auf dem anderen Gerät.
 
+Wenn du *Konfliktkopien gespeichert* siehst, wähle das Synchronisierungssymbol und öffne eine Kopie aus der Liste. Du kannst den Hinweis ausblenden, ohne etwas zu löschen. Die Synchronisierung läuft weiter, auch wenn du beide Versionen behältst.
+
+Wenn du eine Datei auf einem Gerät löschst und vor der Synchronisierung auf einem anderen bearbeitest, bleibt das Original gelöscht. Die bearbeitete Datei findest du im selben Ordner, zum Beispiel als `Plan (Konfliktkopie).md`.
+
+Wenn du ein Plugin auf zwei Geräten geändert hast, findest du die Kopie unter *Plugins* am Zusatz *(Konfliktkopie)*. Sie ist zunächst deaktiviert. Du kannst sie separat bearbeiten, die KI bitten, die Änderungen zusammenzuführen, oder die Kopie deinstallieren. Prüfe vor dem Deinstallieren, welche Version du behalten möchtest.
+
+Wenn ein Update für ein laufendes Plugin eintrifft, läuft die bisherige Version weiter. Um ein veröffentlichtes Update zu prüfen, wähle unter *Plugins* die Aktion *Update im Chat prüfen*. Lies den Entwurf, bevor du ihn abschickst. Das Öffnen des Chats aktiviert das Update nicht.
+
 Warte vor dem Wechsel auf dem Gerät, auf dem du etwas geändert hast, bis *Auf dem neuesten Stand* erscheint. Daran erkennst du noch nicht, ob die Änderungen auf dem anderen Gerät angekommen sind. Öffne dort bei Bedarf den Arbeitsbereich und prüfe, ob deine letzten Änderungen zu sehen sind, bevor du weiterarbeitest.
 
 *Änderungen stehen aus* bedeutet, dass noch nicht alles synchronisiert wurde, auch wenn unter *Zuletzt synchronisiert* ein aktueller Zeitpunkt steht. Bei *Änderungen müssen geprüft werden* sieh in den Einstellungen zur Synchronisierung nach, was zu tun ist, bevor du auf dem anderen Gerät weiterarbeitest.

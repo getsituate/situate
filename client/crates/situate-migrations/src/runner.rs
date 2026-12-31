@@ -324,8 +324,10 @@ fn run(
     // Do not replace managed files through a needless backup/restore cycle
     // when the caller cannot convert existing history.
     if workspace.workspace_history.is_none()
-        && pending.iter().any(|m| m.version.0 == 4)
-        && (metadata::parse(&value)?.is_development_four() || has_history_inputs(managed)?)
+        && ((pending.iter().any(|m| m.version.0 == 4)
+            && (metadata::parse(&value)?.is_development_four() || has_history_inputs(managed)?))
+            || (pending.iter().any(|m| m.version.0 == 5)
+                && crate::migrations::m0005_plugin_refs::needs_adapter(managed)?))
     {
         return Err(MigrationError::new(MigrationErrorKind::MigrationFailed));
     }
@@ -341,9 +343,9 @@ fn run(
             (migration.validate)(workspace)?;
             fs::checkpoint("step-validated")
         };
-        let mut persist = |position| -> Result<()> {
-            metadata::advance(&mut value, position, migrations);
-            metadata::save(managed, &value)?;
+        let persist = |value: &mut serde_json::Value, position| -> Result<()> {
+            metadata::advance(value, position, migrations);
+            metadata::save(managed, value)?;
             fs::sync(managed)?;
             fs::checkpoint("metadata-durable")
         };
@@ -351,14 +353,17 @@ fn run(
         // numbered conversions when upgrading across multiple epochs.
         for migration in &pending {
             if migration.after_metadata {
-                persist(migration.version.0)?;
+                persist(&mut value, migration.version.0)?;
             }
             step(migration)?;
+            if migration.after_metadata && metadata::load(managed)?.as_ref() != Some(&value) {
+                return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+            }
         }
         if let Some(last) = pending.last()
             && !last.after_metadata
         {
-            persist(last.version.0)?;
+            persist(&mut value, last.version.0)?;
         }
         validate_opened(workspace.root, root, managed)?;
         if metadata::load(managed)?.as_ref() != Some(&value) {

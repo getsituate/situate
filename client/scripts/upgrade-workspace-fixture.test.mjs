@@ -190,9 +190,9 @@ test("device activation must match this installation, package and enabled revisi
   writeFileSync(
     join(marker, "migrations.json"),
     JSON.stringify({
-      minimumReaderEpoch: 4,
-      minimumAppVersion: "2026.12.42",
-      lastAppliedMigration: 4,
+      minimumReaderEpoch: 5,
+      minimumAppVersion: "2026.12.73",
+      lastAppliedMigration: 5,
     }),
   );
   mkdirSync(join(history, "refs/situate"), { recursive: true });
@@ -204,6 +204,8 @@ test("device activation must match this installation, package and enabled revisi
     mkdirSync(dirname(target), { recursive: true });
     renameSync(join(packages, path), target);
   }
+  assert.throws(() => verify(), /separate repository/);
+  rmSync(dirname(packages), { recursive: true });
   assert.throws(() => verify(), /Portable transcript/);
   const transcripts = upgradeTranscripts(root, parent);
   for (const { relative, expected, directory, records } of transcripts) {

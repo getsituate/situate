@@ -235,6 +235,21 @@ test("opens a selected plugin directly and returns to its collection without Set
   expect(wrapper.vm.back()).toBe(false);
   expect(wrapper.text()).not.toContain("⟦pluginManagement.settings⟧");
 });
+test("opens a draft for the received update without enabling the new code", async () => {
+  const entry = plugin("weekly");
+  entry.revision = "active";
+  entry.offer = { revision: "received", suggested: true };
+  const fixture = setup([entry]);
+  const wrapper = fixture.render();
+  await flushPromises();
+  await action(wrapper, "reviewUpdate").trigger("click");
+  expect(fixture.onDevelop).toHaveBeenCalledWith(
+    "weekly",
+    expect.stringContaining("received"),
+  );
+  expect(fixture.runtime.setEnabled).not.toHaveBeenCalled();
+});
+
 test("offers new and further development without a Settings parent", async () => {
   const fixture = setup();
   const wrapper = fixture.render();

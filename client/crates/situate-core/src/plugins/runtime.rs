@@ -960,18 +960,37 @@ pub fn uninstall(
         .map_err(|_| "native.plugins.stateOutcomeUnknown".into())
 }
 
-pub(crate) fn may_be_active(root: &Path, id: &str) -> Result<bool, String> {
+pub(crate) enum ReceiveState {
+    Inactive,
+    #[cfg(any(target_vendor = "apple", windows))]
+    Pinned(String),
+    Busy,
+}
+
+pub(crate) fn receive_state(root: &Path, id: &str) -> Result<ReceiveState, String> {
     let plugin = folder::plugin(root, id)?;
     let Some(marker) = optional_child(&plugin, ".runtime").map_err(|e| e.to_string())? else {
-        return Ok(false);
+        return Ok(ReceiveState::Inactive);
     };
     let incarnation = folder::read_identity(&marker)?.ok_or(INVALID)?;
     let state = read_local(root, id, &marker, incarnation)?.state;
-    Ok(state.plugins.iter().any(|entry| entry.enabled)
-        || state.publication.as_ref().is_some_and(|attempt| {
-            !publication::status(root, attempt)
-                .is_ok_and(|record| record.status == publication::PublicationStatus::Published)
-        }))
+    if state.publication.as_ref().is_some_and(|attempt| {
+        !publication::status(root, attempt)
+            .is_ok_and(|record| record.status == publication::PublicationStatus::Published)
+    }) {
+        return Ok(ReceiveState::Busy);
+    }
+    Ok(
+        match state.plugins.into_iter().find(|entry| entry.enabled) {
+            None => ReceiveState::Inactive,
+            #[cfg(any(target_vendor = "apple", windows))]
+            Some(entry) => entry
+                .revision
+                .map_or(ReceiveState::Busy, ReceiveState::Pinned),
+            #[cfg(not(any(target_vendor = "apple", windows)))]
+            Some(_) => ReceiveState::Busy,
+        },
+    )
 }
 
 pub fn previously_published(

@@ -842,7 +842,23 @@ fn read_loose_refs(
         if crate::ignored_files::git_artifact(&entry)? && !git2::Reference::is_valid_name(&path) {
             continue;
         }
-        if kind.is_dir()
+        if kind.is_dir() && path == crate::plugins::portable::area::REFS {
+            // Plugin refs keep objects reachable, but never authorize a file revision.
+            for entry in child_dir(dir, &name)?.entries()? {
+                let entry = entry?;
+                if crate::ignored_files::git_artifact(&entry)? {
+                    continue;
+                }
+                if !entry.file_type()?.is_file()
+                    || !entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(crate::plugins::portable::area::valid_ref)
+                {
+                    return Err(invalid());
+                }
+            }
+        } else if kind.is_dir()
             && matches!(
                 path.as_str(),
                 "refs/heads"
@@ -1054,7 +1070,7 @@ impl ObjectRange {
     }
 }
 
-pub(super) fn validate_closure(
+pub(crate) fn validate_closure(
     repo: &Repository,
     roots: &GitHistoryRoots,
     deleted: Option<&mut DeletedPreimages>,
@@ -1270,7 +1286,9 @@ fn validate_indexed(
                     if operation {
                         let commit = repo.find_commit(id)?;
                         let operation = lineage::completed_operation(repo, &commit)?;
-                        if primary
+                        // A device adopting a merge may still hold deleted bytes
+                        // from its second parent. Only the active graph proves them.
+                        if root == roots.active
                             && let Some(deleted) = deleted.as_deref_mut()
                             && let Some(Operation::Delete { source }) = operation
                         {
@@ -1282,7 +1300,7 @@ fn validate_indexed(
                     if merge {
                         let commit = repo.find_commit(id)?;
                         let proof = additions::verify(repo, &commit)?;
-                        if primary
+                        if root == roots.active
                             && let Some(deleted) = deleted.as_deref_mut()
                             && let Fact::Merge { operations, .. } = Envelope::read(&commit)?.fact
                         {
@@ -1306,6 +1324,24 @@ fn validate_indexed(
     }
     range.ends.insert(roots.active, range.ids.len());
     Ok(Some(additions))
+}
+
+// A copied package must have the same head on every device. Record the
+// identity change on the original timeline, independent of the receiving clock.
+pub(crate) fn plugin_copy_commit(
+    repo: &Repository,
+    parent: &git2::Commit<'_>,
+    tree: &Tree<'_>,
+) -> Result<git2::Oid> {
+    let message = Envelope {
+        version: 1,
+        parent_tree: Some(parent.tree_id().to_string()),
+        result_tree: tree.id().to_string(),
+        fact: Fact::Observation,
+    }
+    .message("native.history.externalChanges")?;
+    let signature = git2::Signature::new("Situate", "content@situate.invalid", &parent.time())?;
+    Ok(repo.commit(None, &signature, &signature, &message, tree, &[parent])?)
 }
 
 pub(crate) fn validate_manifest_migration(

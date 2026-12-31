@@ -1556,7 +1556,10 @@ const sidebarActions = {
                     : undefined
                 "
                 :ticket="ticket"
-                :on-develop="(id?: string) => developPlugin(ticket, id)"
+                :on-develop="
+                  (id?: string, draft?: string) =>
+                    developPlugin(ticket, id, draft)
+                "
                 :on-setup="
                   conversations
                     ? (id?: string) =>

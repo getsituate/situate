@@ -37,19 +37,27 @@ impl Branch<'_> {
     }
 }
 
-fn repository(package: &Path) -> Result<Repository, String> {
-    let path = package.join(".situate/history.git");
-    let repo = Repository::open_bare(&path).map_err(unavailable)?;
-    super::super::bind_source_history(&repo, &path).map_err(unavailable)?;
-    Ok(repo)
+fn repository(package: &Path) -> Result<crate::content::git_storage::History, String> {
+    crate::plugins::portable::area::repository(&package.join(".situate/history.git"))
+        .map_err(unavailable)
 }
 
 pub(crate) fn package_tip(root: &Path, id: &str) -> Result<String, String> {
     let repo = repository(&history_path(root, id)?)?;
-    repo.head()
-        .and_then(|head| head.peel_to_commit())
+    repo.current()
+        .map_err(unavailable)?
+        .peel_to_commit()
         .map(|commit| commit.id().to_string())
         .map_err(unavailable)
+}
+
+pub(crate) fn follows(root: &Path, id: &str, head: &str, active: &str) -> Result<bool, String> {
+    let repo = repository(&history_path(root, id)?)?;
+    repo.graph_descendant_of(
+        Oid::from_str(head).map_err(unavailable)?,
+        Oid::from_str(active).map_err(unavailable)?,
+    )
+    .map_err(unavailable)
 }
 
 pub(crate) fn checkpoint(root: &Path) -> Result<Option<(Repository, Oid)>, String> {
@@ -61,7 +69,7 @@ pub(crate) fn checkpoint(root: &Path) -> Result<Option<(Repository, Oid)>, Strin
         return Ok(None);
     }
     crate::content::GitHistoryReader::open(root).map_err(unavailable)?;
-    let repo = repository(root)?;
+    let repo = Repository::open_bare(root.join(".situate/history.git")).map_err(unavailable)?;
     let tip = crate::workspace_history::local_tip(&repo).map_err(unavailable)?;
     Ok(tip.map(|tip| (repo, tip)))
 }
@@ -182,11 +190,12 @@ fn open_retained(
     .ok_or_else(|| UNAVAILABLE.into())
 }
 
-fn in_mirror(repo: &Repository, revision: &str) -> Result<bool, String> {
+fn in_mirror(repo: &crate::content::git_storage::History, revision: &str) -> Result<bool, String> {
     let oid = Oid::from_str(revision).map_err(unavailable)?;
     let head = repo
-        .head()
-        .and_then(|r| r.peel_to_commit())
+        .current()
+        .map_err(unavailable)?
+        .peel_to_commit()
         .map_err(unavailable)?
         .id();
     if head == oid {
@@ -203,7 +212,7 @@ fn in_mirror(repo: &Repository, revision: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let parent = commit.parent_id(0).map_err(unavailable)?;
-    let name = format!("{}{parent}", portable_history::MIGRATION_REFS);
+    let name = repo.migration_ref(parent);
     match repo.find_reference(&name) {
         Ok(reference) if reference.target() == Some(oid) => {
             crate::content::git_snapshot::validate_manifest_migration(repo, parent, oid)

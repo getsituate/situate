@@ -41,7 +41,7 @@ const MAX_HEADER_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct WorkspaceHeader {
+pub struct WorkspaceHeader {
     version: u8,
     identity: String,
     compatibility: String,
@@ -273,19 +273,20 @@ impl StagedWorkspaceHeader {
     pub fn workspace_identity(&self) -> io::Result<String> {
         WorkspaceHeader::read(&self.marker)?.validate(None)
     }
+}
 
-    #[cfg(any(target_vendor = "apple", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
+impl WorkspaceHeader {
     pub fn language(&self) -> io::Result<localization::Language> {
-        let header = WorkspaceHeader::read(&self.marker)?;
         let defaults = localization::Preferences::initial("en", None, None, None);
         let (_, preferences, _) =
-            localization::decode(header.localization.as_deref().map(str::as_bytes), &defaults)
+            localization::decode(self.localization.as_deref().map(str::as_bytes), &defaults)
                 .map_err(io::Error::other)?;
         Ok(preferences.language)
     }
 }
 
-fn decode_header(bytes: &[u8], recipient_app: &str) -> io::Result<(WorkspaceHeader, String)> {
+pub fn decode_header(bytes: &[u8], recipient_app: &str) -> io::Result<(WorkspaceHeader, String)> {
     if bytes.len() > MAX_HEADER_BYTES {
         return Err(invalid("Workspace header exceeds byte limit"));
     }

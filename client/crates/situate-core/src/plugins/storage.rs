@@ -63,7 +63,7 @@ fn open(root: &Path, plugin: &str, area: Area, create: bool) -> Result<Option<Di
     let plugin_dir = child(&inventory, plugin).map_err(|_| ERROR)?;
     if let Some(dir) = optional_child(&plugin_dir, area.directory()).map_err(|_| INVALID)? {
         let marker = child(&dir, ".situate").map_err(|_| ERROR)?;
-        child(&marker, "history.git").map_err(|_| ERROR)?;
+        super::portable::area::require(&marker).map_err(|_| ERROR)?;
         return Ok(Some(dir));
     }
     if !create {
@@ -248,6 +248,56 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn losing_an_area_ref_never_falls_back_to_workspace_files_or_another_plugin() {
+        let parent = tempfile::tempdir().unwrap();
+        let location = crate::workspaces::create(parent.path(), "Garden").unwrap();
+        let root = Path::new(&location.handle);
+        let marker = root.join(".situate");
+        std::fs::create_dir_all(marker.join("plugins/plugins")).unwrap();
+        write(root, "plugins", Area::Data, "note", "protected", None).unwrap();
+        assert!(
+            !marker
+                .join("plugins/plugins/data/.situate/history.git")
+                .exists()
+        );
+        let directory = marker.join("history.git/refs/situate/plugins");
+        let branch = std::fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let head = std::fs::read(marker.join("history.git/refs/heads/main")).unwrap();
+        let data = marker.join("plugins/plugins/data");
+        let extra = data.join(".situate/area-11111111-1111-4111-8111-111111111111");
+        std::fs::write(&extra, b"").unwrap();
+        assert!(write(root, "plugins", Area::Data, "second", "new", None).is_err());
+        std::fs::remove_file(extra).unwrap();
+        let header = marker.join("migrations.json");
+        let metadata = std::fs::read(&header).unwrap();
+        std::fs::remove_file(&header).unwrap();
+        assert!(write(root, "plugins", Area::Data, "second", "new", None).is_err());
+        std::fs::write(header, metadata).unwrap();
+        std::fs::remove_file(&branch).unwrap();
+        assert!(write(root, "plugins", Area::Data, "second", "new", None).is_err());
+        assert!(!branch.exists());
+        assert!(!data.join("second").exists());
+        assert_eq!(
+            std::fs::read(marker.join("history.git/refs/heads/main")).unwrap(),
+            head
+        );
+        assert_eq!(
+            std::fs::read(marker.join("plugins/plugins/data/note")).unwrap(),
+            b"protected"
+        );
+        assert!(
+            !marker
+                .join("plugins/plugins/data/.situate/history.git")
+                .exists()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_bootstrap_boundaries_cannot_write_outside() {

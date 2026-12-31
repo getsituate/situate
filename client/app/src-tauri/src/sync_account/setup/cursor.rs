@@ -65,6 +65,44 @@ impl Cursor {
         self.integrated == Some(installed)
     }
 
+    pub(super) fn previous_targets<'a>(
+        &self,
+        log: &'a situate_sync_protocol::VerifiedLog,
+        matches: impl Fn(OwnerStates) -> bool,
+    ) -> impl Iterator<Item = [u8; 20]> + 'a {
+        let known = self
+            .receiving
+            .map(|p| p.target)
+            .into_iter()
+            .chain(self.integrated)
+            .find(|i| matches(i.domains))
+            .and_then(|i| log.git_target_for(&i.head.revision));
+        // A later publication can supersede the partial target while an owner
+        // still needs its older base. Match only signed checkpoints by digest.
+        let prior = if known.is_none() {
+            log.git_targets()
+        } else {
+            &[]
+        };
+        known.into_iter().chain(prior.iter().rev().skip(1).copied())
+    }
+
+    pub(super) fn can_choose_plugin(&self, local: OwnerStates, remote: Integrated) -> bool {
+        let other = OwnerStates {
+            plugins: local.plugins,
+            reads: local.reads,
+            ..remote.domains
+        };
+        if local.plugins == remote.domains.plugins || local.files != remote.domains.files {
+            return false;
+        }
+        let base = self
+            .receiving
+            .map(|p| p.base)
+            .or_else(|| self.integrated.map(|i| i.domains));
+        local == other || base.is_some_and(|b| b.reconcile(local, other) == Some(local))
+    }
+
     pub(super) fn can_publish_resolution(&self, remote: Integrated, local: OwnerStates) -> bool {
         self.resolution.is_some_and(|resolution| {
             resolution.predecessor == remote
@@ -75,7 +113,7 @@ impl Cursor {
                     // Selecting the incoming bytes still needs a publication
                     // joining the unselected local branch to the remote tip.
                     ResolutionKind::PluginChoice => {
-                        super::receive::only_plugins_differ(resolution.before, remote)
+                        self.can_choose_plugin(resolution.before, remote)
                             && resolution.before.plugins != local.plugins
                             && OwnerStates {
                                 plugins: local.plugins,
@@ -698,6 +736,19 @@ mod tests {
                 ..remote.domains
             }
         ));
+        let with_local_chat = OwnerStates {
+            conversations: [8; 32],
+            ..local
+        };
+        assert!(!reopened.can_choose_plugin(with_local_chat, remote));
+        reopened.receiving = Some(Receiving {
+            target: remote,
+            base: remote.domains,
+        });
+        assert!(reopened.can_choose_plugin(with_local_chat, remote));
+        let mut newer = remote;
+        newer.domains.conversations = [9; 32];
+        assert!(!reopened.can_choose_plugin(with_local_chat, newer));
         assert!(reopened.discard_unapplied_resolution(local));
         assert!(reopened.resolution.is_none());
     }

@@ -22,7 +22,7 @@ The initial file-history actions distinguish reversing an individual change, cre
 
 Traceability and recoverability must not require users to approve each change beforehand. It complements [autonomous note maintenance](REQ-0006-preserve-personal-note-structure.md) and [process history](REQ-0005-record-process-history.md).
 
-The same versioning and recovery behavior applies to all stored content, including tasks, documents, attachments, plugin code, plugin-owned data and configuration. The core provides versioned data storage as the standard path for plugin-owned data. Organizational content and plugin configuration and data share one Git history per workspace; plugin code retains separate per-plugin repositories under the [workspace storage constraints](../foundations.md#workspace-storage-and-history). Each plugin repository selects its own revisions. The repositories share the workspace’s Git object database, so one [published workspace state](REQ-0013-synchronization-service.md) can retain the selected revisions without copying their objects. Initially history has no product-imposed retention limit; automatic pruning, storage budgets and remote storage of older file versions remain deferred options.
+The same versioning and recovery behavior applies to all stored content, including tasks, documents, attachments, plugin code, plugin-owned data and configuration. The core provides versioned data storage as the standard path for plugin-owned data. Organizational content, plugin code, drafts, portable configuration and data share one [workspace Git repository](../foundations.md#workspace-storage-and-history). Each [published workspace state](REQ-0013-synchronization-service.md) retains the selected plugin revisions and their histories. Inspecting or restoring an individual plugin must not reset unrelated content or grant permission to execute code. Initially history has no product-imposed retention limit; automatic pruning, storage budgets and remote storage of older file versions remain deferred options.
 
 [Device-local diagnostic logs](REQ-0066-bound-local-diagnostic-storage.md) are not stored content covered by this versioning requirement. They remain outside workspace history and have a separate bounded retention policy; rotating them must not prune content or process history.
 
@@ -58,7 +58,7 @@ Private requirements elicitation conversation; date not recorded, transcript not
 
 Private architecture strategy clarification, 2026-09-29; transcript not included. Recovery was extended to all stored content, individual and conversation-path rollback, preservation of independent changes, user-resolved conflicts and plugin-provided external reversal. Git-like compensating changes were chosen as behavior, not as a mandated technology.
 
-Private content and workspace architecture clarification, 2026-09-29; not publicly available. One Git history per workspace for organizational content and plugin configuration and data, with separate per-plugin code repositories, was confirmed. Task completion and identity repair retain core history.
+Private content and workspace architecture clarification, 2026-09-29; not publicly available. One Git history per workspace for organizational content and plugin configuration and data, with separate per-plugin code repositories, was confirmed. The shared workspace repository decision in the workspace storage constraints supersedes the separate-repository requirement. Task completion and identity repair retain core history.
 
 Private synchronization clarification, 2026-09-30; not publicly available.
 
@@ -99,7 +99,7 @@ Private file-reference decision, 2026-11-03; not publicly available. Restored fi
 - Changes first observed after an interruption are not assigned a confirmed Situate or external-editor origin without supporting evidence.
 
 - Tasks, documents, attachments, plugin code, plugin-owned data and configuration have recoverable versions as well as notes.
-- A plugin can use the core's versioned storage for its own data; organizational content and plugin configuration and data share the workspace history while each plugin's code has its own repository.
+- A plugin can use the core's versioned storage for its own data; a closed workspace copy retains plugin code, drafts, configuration and data in the workspace Git history. Earlier revisions remain accessible independently for each plugin.
 - Task completion changes, identity repairs and automatic task ID assignments are versioned and recoverable. [File references](REQ-0035-preserve-file-and-task-identity.md) use Git history rather than IDs inserted into files.
 - A requested plugin rollback may be performed autonomously, including reverse migration, while retaining later independent data and exposing unresolved conflicts.
 - Users can undo an individual change or a selected conversation path's changes, or return to an earlier conversation point without changing stored content.

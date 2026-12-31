@@ -6,9 +6,9 @@ use git2::{Oid, Repository};
 // incomplete incoming objects/ directory cannot borrow a matching workspace ID.
 pub(super) const SHARED: &str = "workspace-objects";
 
-fn workspace_marker(history: &Path) -> Option<&Path> {
+pub(super) fn workspace_marker(history: &Path) -> Option<&Path> {
     let owner = history.parent()?.parent()?;
-    let package = if owner.parent()?.ends_with("plugins") {
+    let package = if owner.parent()?.ends_with(".situate/plugins") {
         owner
     } else if owner.ends_with("config") || owner.ends_with("data") {
         owner.parent()?
@@ -25,7 +25,7 @@ fn workspace_marker(history: &Path) -> Option<&Path> {
     .then_some(marker)
 }
 
-fn workspace_repo(marker: &Dir, path: &Path) -> io::Result<Repository> {
+pub(super) fn workspace_repo(marker: &Dir, path: &Path) -> io::Result<Repository> {
     let directory = marker.open_dir_nofollow("history.git")?;
     let objects = directory.open_dir_nofollow("objects")?;
     if !matches!(directory.symlink_metadata("commondir"),Err(e) if e.kind()==io::ErrorKind::NotFound)
@@ -63,7 +63,7 @@ fn mark_shared(dir: &Dir) -> io::Result<()> {
     sync_directory(dir)
 }
 
-fn ensure_workspace(root: &Path, marker: &Dir) -> io::Result<()> {
+pub(super) fn ensure_workspace(root: &Path, marker: &Dir) -> io::Result<()> {
     if optional_child(marker, "history.git")
         .map_err(io::Error::other)?
         .is_none()
@@ -128,7 +128,7 @@ pub(crate) fn sync_source_objects(repo: &Repository) -> io::Result<()> {
 }
 
 /// Import installed histories under the exclusive migration backup. The
-/// workspace object database must already exist. Repeating the import is safe.
+/// workspace object database must already exist. Retry only after restoring the backup.
 pub fn migrate_workspace_history(root: &Path) -> io::Result<()> {
     import(&open_workspace_marker(root)?, &root.join(".situate"), true)
 }
@@ -138,21 +138,65 @@ pub(crate) fn import_workspace_sources(marker: &Dir, path: &Path) -> io::Result<
     import(marker, path, false)
 }
 
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Migration,
+    Detached,
+    Selected(&'a Entries<'a>),
+}
+
 fn import(marker: &Dir, path: &Path, migration: bool) -> io::Result<()> {
-    let Some(packages) = optional_child(marker, "plugins").map_err(io::Error::other)? else {
-        return Ok(());
-    };
+    let direct = area::current(marker)?;
     let history = marker.open_dir_nofollow("history.git")?;
     crate::content::reject_links(&history).map_err(io::Error::other)?;
     let repo = workspace_repo(marker, path)?;
-    for id in directory_names(&packages, valid_id).map_err(io::Error::other)? {
-        import_package(
-            &packages.open_dir_nofollow(&id)?,
-            &id,
-            &repo,
-            &history,
-            migration,
-        )?;
+    if let Some(packages) = optional_child(marker, "plugins").map_err(io::Error::other)? {
+        for id in directory_names(&packages, valid_id).map_err(io::Error::other)? {
+            import_package(
+                &packages.open_dir_nofollow(&id)?,
+                &id,
+                &repo,
+                &history,
+                if migration {
+                    Input::Migration
+                } else {
+                    Input::Detached
+                },
+                direct,
+            )?;
+        }
+    }
+    if migration
+        && direct
+        && let Some(recovery) =
+            optional_child(marker, "plugin-source-recovery").map_err(io::Error::other)?
+    {
+        for entry in recovery.entries()? {
+            let entry = entry?;
+            if crate::ignored_files::local_artifact(&entry)? {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid("Invalid recovery slot"))?;
+            let (id, _) = name
+                .len()
+                .checked_sub(37)
+                .and_then(|at| name.split_at_checked(at))
+                .filter(|(id, suffix)| {
+                    valid_id(id) && suffix.strip_prefix('-').is_some_and(canonical_uuid)
+                })
+                .ok_or_else(|| invalid("Invalid recovery slot"))?;
+            import_package(
+                &recovery.open_dir_nofollow(&name)?,
+                id,
+                &repo,
+                &history,
+                Input::Migration,
+                true,
+            )?;
+        }
     }
     Ok(())
 }
@@ -162,12 +206,21 @@ pub(crate) fn import_staged_package(
     marker: &Dir,
     packages: &Dir,
     id: &str,
+    selected: Option<&Records>,
 ) -> io::Result<()> {
     ensure_workspace(root, marker)?;
     if let Some(history) = optional_child(marker, "history.git").map_err(io::Error::other)? {
         crate::content::reject_links(&history).map_err(io::Error::other)?;
         let repo = workspace_repo(marker, &root.join(".situate"))?;
-        import_package(&packages.open_dir_nofollow(id)?, id, &repo, &history, false)?;
+        let entries = selected.map(|records| records.package_entries(id));
+        import_package(
+            &packages.open_dir_nofollow(id)?,
+            id,
+            &repo,
+            &history,
+            entries.as_ref().map_or(Input::Detached, Input::Selected),
+            area::current(marker)?,
+        )?;
     }
     Ok(())
 }
@@ -177,14 +230,15 @@ fn import_package(
     id: &str,
     workspace: &Repository,
     history_dir: &Dir,
-    migration: bool,
+    input: Input<'_>,
+    direct: bool,
 ) -> io::Result<()> {
     let import = |dir: &Dir, owner: &str, scope| {
         let Some(marker) = optional_child(dir, ".situate").map_err(io::Error::other)? else {
             return Ok(());
         };
         let path = format!("plugins/{owner}/.situate/history.git");
-        import_history(&marker, &path, scope, workspace, history_dir, migration)
+        import_history(&marker, &path, scope, workspace, history_dir, input, direct)
     };
     import(package, id, history::Scope::Source)?;
     for area in ["config", "data"] {
@@ -210,16 +264,32 @@ fn import_history(
     scope: history::Scope,
     workspace: &Repository,
     history_dir: &Dir,
-    migration: bool,
+    input: Input<'_>,
+    direct: bool,
 ) -> io::Result<()> {
-    let source = &marker.open_dir_nofollow("history.git")?;
-    let bound = is_shared(source)?;
+    if let Input::Selected(files) = input {
+        if !direct {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let roots = selectors(files, path)?;
+        store_incoming(workspace, files, path, scope, &roots)?;
+        git_storage::sync_loose_objects(history_dir).map_err(io::Error::other)?;
+        return area::install(marker, workspace, history_dir, path, files, roots[0], false);
+    }
+    let migration = matches!(input, Input::Migration);
+    let source = marker.open_dir_nofollow("history.git")?;
+    let bound = is_shared(&source)?;
     if bound && !migration {
         return Err(invalid("Unexpected incoming history binding"));
     }
+    let intent = crate::content::WRITE_INTENT;
+    let interrupted = migration && source.try_exists(intent)?;
+    if interrupted {
+        crate::durable_storage::rename_noreplace(&source, intent, marker, intent)?;
+    }
     let mut entries = Vec::new();
     scan(
-        source,
+        &source,
         path,
         &mut entries,
         &mut (!migration).then(EntryBudget::new),
@@ -232,7 +302,7 @@ fn import_history(
         .collect();
     let roots = selectors(&files, path)?;
     let remove = if migration {
-        let objects = copy_loose(source, workspace, scope, bound)?;
+        let objects = copy_loose(&source, workspace, scope, bound)?;
         validate_local(
             marker,
             workspace,
@@ -244,11 +314,7 @@ fn import_history(
         )?;
         objects
     } else {
-        let mut limit = MAX_INFLATED;
-        let (repo, _) = history::validate(&files, path, scope, None, &mut limit)?;
-        let mut remaining = MAX_INFLATED;
-        git::revisions::walk(&repo, roots, Some(&mut remaining), |_, _, _| Ok(()))?;
-        let from = repo.odb().map_err(io::Error::other)?;
+        store_incoming(workspace, &files, path, scope, &roots)?;
         let prefix = format!("{path}/objects/");
         let mut objects = BTreeMap::new();
         for (&name, &data) in &files {
@@ -256,8 +322,6 @@ fn import_history(
                 continue;
             };
             let id = Oid::from_str(&name.replace('/', "")).map_err(io::Error::other)?;
-            let item = from.read(id).map_err(io::Error::other)?;
-            store_verified(workspace, id, item.kind(), item.data(), false)?;
             objects.insert(id, history::digest(data)?);
         }
         objects
@@ -266,7 +330,9 @@ fn import_history(
     // objects against the complete shared copy even after partial removal.
     if !bound {
         git_storage::sync_loose_objects(history_dir).map_err(io::Error::other)?;
-        mark_shared(source)?;
+        if !direct {
+            mark_shared(&source)?;
+        }
     }
     let objects = source.open_dir_nofollow("objects")?;
     let mut remove = remove.into_iter().peekable();
@@ -285,7 +351,37 @@ fn import_history(
         drop(dir);
         objects.remove_dir(name)?;
     }
-    sync_directory(&objects)
+    sync_directory(&objects)?;
+    if direct {
+        drop(objects);
+        drop(source);
+        area::install(marker, workspace, history_dir, path, &files, roots[0], true)?;
+    } else if interrupted {
+        crate::durable_storage::rename_noreplace(marker, intent, &source, intent)?;
+    }
+    if interrupted {
+        area::seal_interruption(marker, workspace, path, scope)?;
+    }
+    Ok(())
+}
+
+fn store_incoming(
+    workspace: &Repository,
+    files: &Entries<'_>,
+    path: &str,
+    scope: history::Scope,
+    roots: &[Oid],
+) -> io::Result<()> {
+    // A missing object must not be supplied by an unrelated local history.
+    let mut limit = MAX_INFLATED;
+    let (repo, _) = history::validate(files, path, scope, None, &mut limit)?;
+    let mut remaining = MAX_INFLATED;
+    git::revisions::walk(
+        &repo,
+        roots.to_vec(),
+        Some(&mut remaining),
+        |id, kind, data| store_verified(workspace, id, kind, data, false),
+    )
 }
 
 fn store_verified(
@@ -425,9 +521,13 @@ pub(crate) fn write_checkpoint(root: &Path, stage: &Repository) -> io::Result<(O
         let dir = owner
             .split('/')
             .try_fold(marker.try_clone()?, |dir, name| dir.open_dir_nofollow(name))?;
-        let source = dir.open_dir_nofollow("history.git")?;
         let bound = bindings.contains(path);
-        if is_shared(&source)? != bound {
+        let source = optional_child(&dir, "history.git").map_err(io::Error::other)?;
+        if let Some(source) = &source {
+            if is_shared(source)? != bound {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        } else if !bound || area::anchor(&dir)?.is_none() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let repo = if bound {
@@ -439,7 +539,11 @@ pub(crate) fn write_checkpoint(root: &Path, stage: &Repository) -> io::Result<(O
             stage
         };
         let roots = selectors(&files, path)?;
-        let objects = copy_loose(&source, repo, scope, bound)?;
+        let objects = source
+            .as_ref()
+            .map(|source| copy_loose(source, repo, scope, bound))
+            .transpose()?
+            .unwrap_or_default();
         let verified = validate_local(
             &dir,
             repo,

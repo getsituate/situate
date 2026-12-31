@@ -29,7 +29,7 @@ fn stage(root: &Path, store: &ContentStore, staging: &Path) -> StagedPack {
 fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, ContentStore) {
     let (root, mut reader) = fixture(files);
     let path = staged.repository().path();
-    reader.repo = Repository::open_bare(path).unwrap();
+    reader.repo = git_storage::History::ordinary(Repository::open_bare(path).unwrap());
     reader.history_dir = Dir::open_ambient_dir(path, ambient_authority()).unwrap();
     (root, reader)
 }

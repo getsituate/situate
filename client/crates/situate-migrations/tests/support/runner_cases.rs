@@ -146,7 +146,9 @@ fn plugin_manifest_upgrade_rolls_back_and_reopens_after_a_failed_write() {
     fs::write(&draft, original).unwrap();
     fail("replace-rename", 2);
     assert_eq!(
-        crate::prepare(temp.path()).unwrap_err().kind(),
+        runner::prepare_with(temp.path(), &registry::MIGRATIONS[..3])
+            .unwrap_err()
+            .kind(),
         MigrationErrorKind::MigrationFailed
     );
     assert_eq!(fs::read(&source).unwrap(), original);
@@ -163,7 +165,7 @@ fn plugin_manifest_upgrade_rolls_back_and_reopens_after_a_failed_write() {
     assert_ne!(fs::read(&source).unwrap(), original);
     assert_eq!(fs::read(managed.join("migrations.json")).unwrap(), metadata);
     for _ in 0..2 {
-        let lease = crate::prepare(temp.path()).unwrap();
+        let lease = runner::prepare_with(temp.path(), &registry::MIGRATIONS[..3]).unwrap();
         for path in [&source, &draft] {
             let value: serde_json::Value =
                 serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -182,6 +184,7 @@ fn a_reader_without_the_required_epoch_refuses_legacy_and_explicit_metadata() {
         (3, br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#.as_slice()),
         (3, br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3,"minimumReaderEpoch":3}"#),
         (4, include_bytes!("../fixtures/m0004/after/migrations.json")),
+        (5, include_bytes!("../fixtures/m0005/after/migrations.json")),
     ] {
         let temp = root();
         let managed = temp.path().join(".situate");
@@ -374,7 +377,7 @@ fn fresh_private_marker_initializes_latest_without_legacy_conversion() {
     runner::initialize_fresh(&managed).unwrap();
     assert_eq!(
         metadata::load(&managed).unwrap().unwrap()["lastAppliedMigration"],
-        4
+        5
     );
     assert!(runner::initialize_fresh(&managed).is_err());
 }
@@ -761,7 +764,7 @@ fn crash_child() {
         return;
     };
     let _lease = if std::env::var_os("SITUATE_MIGRATION_TEST_USE_REGISTRY").is_some() {
-        crate::prepare(Path::new(&root)).unwrap()
+        runner::prepare_with(Path::new(&root), &registry::MIGRATIONS[..3]).unwrap()
     } else {
         runner::prepare_with(Path::new(&root), CHAIN).unwrap()
     };

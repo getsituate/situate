@@ -4,6 +4,7 @@ use super::{identities::*, *};
 
 pub(crate) struct Fork {
     pub(crate) previous: String,
+    pub(crate) title: String,
     pub(crate) id: String,
     pub(crate) attachments: Vec<String>,
 }
@@ -45,12 +46,14 @@ pub(crate) fn stage_fork(
         {
             continue;
         }
-        if changed.is_some() || metadata.development.is_some() {
+        if changed.is_some() {
             return Ok(None);
         }
         let incoming: ConversationMetadata =
             serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-        if incoming.development.is_some() {
+        if metadata.development != incoming.development
+            || metadata.active_development() != incoming.active_development()
+        {
             return Ok(None);
         }
         let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
@@ -62,21 +65,28 @@ pub(crate) fn stage_fork(
         hash.update(id.as_bytes());
         hash.update(b"\0");
         hash.update(child.as_bytes());
-        let fork_id = hash
-            .finish()
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let digest = hash.finish();
+        let fork_id = if metadata.development.is_some() {
+            let bytes = digest.as_ref()[..16].try_into().map_err(|_| invalid())?;
+            uuid::Builder::from_custom_bytes(bytes)
+                .into_uuid()
+                .to_string()
+        } else {
+            digest
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
         if ids.binary_search(&fork_id).is_ok() {
             return Ok(None);
         }
-        changed = Some((id, fork_id, next));
+        changed = Some((id, fork_id, next, incoming.title));
     }
-    let Some((id, fork_id, mut next)) = changed else {
+    let Some((id, fork_id, mut next, title)) = changed else {
         return Ok(None);
     };
-    if dependents.contains(id) {
+    if dependents.contains(id) || dependents.contains(&fork_id) {
         return Ok(None);
     }
     let mut attachments = Attachments::new();
@@ -103,7 +113,13 @@ pub(crate) fn stage_fork(
             Err(error) => return Err(error),
         }
     }
-    reidentify(&mut next.metadata, |_| fork_id.clone())?;
+    reidentify(&mut next.metadata, |original| {
+        if original == id {
+            fork_id.clone()
+        } else {
+            original.to_owned()
+        }
+    })?;
     next.copy_into(local, &fork_id)?;
     let records = records(&left)?;
     let record = open_dir(&records, &fork_id, true)
@@ -113,6 +129,7 @@ pub(crate) fn stage_fork(
     crate::durable_storage::sync_directory(&records)?;
     Ok(Some(Fork {
         previous: id.clone(),
+        title,
         id: fork_id,
         attachments: attachments.into_keys().collect(),
     }))

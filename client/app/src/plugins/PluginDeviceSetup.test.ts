@@ -153,6 +153,26 @@ it("offers local packages without a selection but never opts in to unchecked cha
   expect(applySetup).not.toHaveBeenCalled();
 });
 
+it("only offers a saved conflict copy on request and leaves it unchecked", async () => {
+  const id = "garden-conflict-0123456789abcdef0123456789abcdef";
+  const copy = plugin(id, { offer: { revision: "copy", suggested: false } });
+  copy.manifest!.name = "Garden";
+  const { wrapper, applySetup, develop } = fixture([copy], true);
+  await flushPromises();
+  expect(wrapper.find("dialog").exists()).toBe(false);
+  await wrapper.setProps({ request: { id } });
+  await flushPromises();
+  expect(wrapper.get('[role="group"]').text()).toContain(
+    '⟦syncExchange.pluginCopy:{"name":"Garden"}⟧',
+  );
+  expect(wrapper.get('[role="group"] input').element).toHaveProperty(
+    "checked",
+    false,
+  );
+  expect(applySetup).not.toHaveBeenCalled();
+  expect(develop).not.toHaveBeenCalled();
+});
+
 it("does not automatically enable a suggested legacy revision even with trust", async () => {
   const p = older("incomplete");
   p.offer!.suggested = true;

@@ -1359,6 +1359,42 @@ describe("plugin UI runtime", () => {
     expect(mocks.disposeModule).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    "receives an update offer without restarting the current plugin (poll in flight: %s)",
+    async (polling) => {
+      const { runtime } = setup();
+      await runtime.ready;
+      const host = hosts.get("demo");
+      expect(host).toBeDefined();
+      const previous = polling ? runtime.synchronizeInventory() : undefined;
+      const native = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "plugin_runtime" || args.request.operation !== "list")
+          return native(command, args);
+        expect(args.request.knownRevision).toBeUndefined();
+        return {
+          ...(await native(command, args)),
+          offers: { demo: { revision: "r2", suggested: true } },
+        };
+      });
+      const callback = mocks.listen.mock.calls.find(
+        ([name]) => name === "plugin-executor-updated",
+      )![1] as (event: { payload: unknown }) => void;
+      callback({
+        payload: { scope: "scope", pluginIds: ["demo"], inventoryOnly: true },
+      });
+      if (previous) {
+        await previous;
+        await runtime.synchronizeInventory();
+      }
+      await vi.waitFor(() =>
+        expect(runtime.state.plugins[0].offer?.revision).toBe("r2"),
+      );
+      expect(hosts.get("demo")).toBe(host);
+      expect(mocks.disposeModule).not.toHaveBeenCalled();
+    },
+  );
+
   it("refreshes published projections only for the current workspace without navigation", async () => {
     const { runtime, coordinator } = setup();
     await runtime.ready;

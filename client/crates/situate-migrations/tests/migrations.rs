@@ -6,6 +6,8 @@ mod m0002_conversation_history;
 mod m0003_plugin_manifests;
 #[path = "migrations/m0004_workspace_history.rs"]
 mod m0004_workspace_history;
+#[path = "migrations/m0005_plugin_refs.rs"]
+mod m0005_plugin_refs;
 
 fn upgrade_conversations(root: &std::path::Path) -> situate_migrations::WorkspaceLease {
     situate_migrations::prepare_with_history(

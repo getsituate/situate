@@ -79,7 +79,7 @@
 |Accepted; <<account-session-transition,account sessions>>
 |link:09-architecture-decisions/ADR-0031-one-git-history-per-workspace.adoc[ADR-0031]
 |One portable Git workspace, merge ancestry on clients and a linear sequence of published heads.
-|Accepted; <<encrypted-git-synchronization,transition from the pilot>>
+|Accepted; plugin history refined by <<adr-0042>>. See <<encrypted-git-synchronization,transition from the pilot>>.
 |link:09-architecture-decisions/ADR-0032-host-rust-synchronization-service-on-hetzner.adoc[ADR-0032]
 |Package the official Rust synchronization service as a Docker image and run it independently of the website and direct releases in the existing EU Hetzner environment.
 |Accepted; backup policy replaced by <<adr-0037>>
@@ -110,6 +110,9 @@
 |link:09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[ADR-0041]
 |Serve a read-only support portal on a separate HTTPS origin with its own staff sessions.
 |Accepted; amends <<adr-0039>>.
+|link:09-architecture-decisions/ADR-0042-use-workspace-git-for-plugins.adoc[ADR-0042]
+|Use workspace Git for plugin history and reconciliation.
+|Accepted; refines <<adr-0031>> and <<adr-0034>>.
 |===
 
 :architecture-repository-root: ../..
@@ -186,6 +189,8 @@ include::09-architecture-decisions/ADR-0039-publish-the-sync-api-through-caddy.a
 include::09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0042-use-workspace-git-for-plugins.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

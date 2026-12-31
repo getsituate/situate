@@ -340,9 +340,7 @@ impl FileStamp {
 
 impl ContentStore {
     pub(super) fn sync_observed_history(&self) -> Result<()> {
-        let head = crate::content::git_storage::file_head(&self.repo)?
-            .peel_to_commit()?
-            .id();
+        let head = self.repo.current()?.peel_to_commit()?.id();
         if self.observations.durable_head.get() == Some(head) {
             // Windows sharing restrictions can change even when the revision has not.
             if situate_host::fs::RECHECK_HISTORY_CONTROLS {
@@ -369,7 +367,7 @@ impl ContentStore {
     }
 
     fn listing_omits_recorded_entry(&self, entries: &[ContentEntry]) -> Result<bool> {
-        let head = git_storage::file_head(&self.repo)?.peel_to_commit()?.id();
+        let head = self.repo.current()?.peel_to_commit()?.id();
         Ok(self.list_revision(&head.to_string())?.iter().any(|entry| {
             entry.path != ".situate"
                 && entries
@@ -418,9 +416,7 @@ impl ContentStore {
         if self.observation_changes_identity(path, version)? {
             // Moved identities must not remain at their old locations in the recorded tree.
             self.record_external_changes()?;
-            let tree = crate::content::git_storage::file_head(&self.repo)?
-                .peel_to_commit()?
-                .tree()?;
+            let tree = self.repo.current()?.peel_to_commit()?.tree()?;
             if tree.get_path(Path::new(path)).ok().is_none_or(|entry| {
                 !matches!(entry.filemode(), 0o100644 | 0o100755)
                     || entry.id().to_string() != version.revision
@@ -440,7 +436,7 @@ impl ContentStore {
         } else {
             0o100644
         };
-        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let parent = self.repo.current()?.peel_to_commit()?;
         let blob =
             git_storage::write_object(&self.repo, git2::ObjectType::Blob, version.text.as_bytes())?;
         let tree_id = observed_tree(
@@ -466,9 +462,7 @@ impl ContentStore {
     }
 
     fn observation_changes_identity(&self, path: &str, version: &TextVersion) -> Result<bool> {
-        let tree = crate::content::git_storage::file_head(&self.repo)?
-            .peel_to_commit()?
-            .tree()?;
+        let tree = self.repo.current()?.peel_to_commit()?.tree()?;
         let entry = match tree.get_path(Path::new(path)) {
             Ok(entry) if matches!(entry.filemode(), 0o100644 | 0o100755) => entry,
             Ok(_) => return Ok(true),

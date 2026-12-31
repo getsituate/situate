@@ -45,26 +45,34 @@ impl GitWorkspace {
         }
     }
 
-    pub(in crate::sync_account) fn detach(
+    pub(in crate::sync_account) fn stage_conversations(
+        &self,
+        root: &Path,
+    ) -> Result<StagedConversations, ReconstructionError> {
+        use std::io::Seek;
+        let mut stream = tempfile::tempfile_in(root)?;
+        self.history.write_chats(&mut stream, MAX_STAGED_BYTES)?;
+        stream.rewind()?;
+        Ok(
+            situate_core::sync_portable_conversations::reconstruct_stream(
+                stream,
+                root,
+                MAX_STAGED_BYTES,
+            )?,
+        )
+    }
+
+    fn detach(
         self,
         recipient: &str,
         pin: Pin,
         head: ExactHead,
         reservation: WorkspaceReservation,
-        comparison: Option<tempfile::TempDir>,
     ) -> Result<DetachedWorkspace, ReconstructionError> {
         let root = reservation.path();
         let integrated = self.integrated(head);
         let header = stage_header(&self.records.header, root, recipient)?;
-        use std::io::Seek;
-        let mut stream = tempfile::tempfile_in(root)?;
-        self.history.write_chats(&mut stream, MAX_STAGED_BYTES)?;
-        stream.rewind()?;
-        let conversations = situate_core::sync_portable_conversations::reconstruct_stream(
-            stream,
-            root,
-            MAX_STAGED_BYTES,
-        )?;
+        let conversations = self.stage_conversations(root)?;
         let plugins = sync_portable_plugins::reconstruct(&self.records.plugins, root)?;
         let drafts = stage_recovery(&self.records.file_drafts, root)?;
         Ok(DetachedWorkspace {
@@ -89,7 +97,6 @@ impl GitWorkspace {
             reservation,
             pin,
             integrated,
-            comparison_parent: comparison,
         })
     }
 }
@@ -115,5 +122,5 @@ pub(super) fn restore(
     )?;
     let git = GitWorkspace::open(history, None)?;
     let head = ExactHead::new(revision.pin.epoch.get(), &revision.head);
-    git.detach(recipient, revision.pin, head, reservation, None)
+    git.detach(recipient, revision.pin, head, reservation)
 }

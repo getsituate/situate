@@ -32,6 +32,12 @@ The first release with reader epoch 4 requires a one-time migration when opening
 
 Keeping the earlier readers writable would require a parallel linear representation of merges and duplicate plugin history storage. Earlier writers could also reintroduce device-only data into portable conversation records. The migration must preserve original Git revisions, references, conversation content, plugin data and activation on the upgrading device. Provider-specific runtime details must remain available only on the originating installation. An interruption must leave a recoverable workspace. This exception does not change the default window for subsequent formats or the public plugin API.
 
+### Exception: plugin references in workspace Git (reader epoch 5)
+
+Migration 5 removes the Git repositories inside installed plugins, including drafts, configuration and data. Maintaining writable copies for earlier apps would require updating two sets of references across every write, recovery and package replacement. For this change only, the minimum version is 2026.12.73 with reader epoch 5. All builds without that reader, including desktop and TestFlight versions through 2026.12.72, must refuse a migrated folder before writing and request an update.
+
+Preserve prior revisions, plugin identities, local activation and pending changes through upgrade, interruption and reopening. The exception applies even when synchronization is off. It does not shorten the six-month window for other changes or affect REQ-0070.
+
 ## Rationale
 
 Users may delay updates for months or receive releases at different times across distribution channels. Their personal system must remain usable across devices without data loss caused by routine mixed-version use.

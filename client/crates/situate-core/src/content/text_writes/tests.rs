@@ -10,6 +10,61 @@ fn workspace() -> (tempfile::TempDir, ContentStore) {
 }
 
 #[test]
+fn plugin_ref_upgrade_seals_only_the_interrupted_area_without_replaying_edits() {
+    use crate::plugins::{
+        sources,
+        storage::{self, Area},
+    };
+    for before in [
+        include_str!("../../../../situate-migrations/tests/fixtures/m0004/before/migrations.json"),
+        include_str!("../../../../situate-migrations/tests/fixtures/m0005/before/migrations.json"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let location = crate::workspaces::create(temp.path(), "Garden").unwrap();
+        let root = Path::new(&location.handle);
+        let managed = root.join(".situate");
+        fs::write(managed.join("migrations.json"), before).unwrap();
+        sources::create(root, "sample").unwrap();
+        sources::write(root,"sample","plugin.json",r#"{"id":"sample","name":"Garden","schemaVersion":3,"description":"Seeds","skills":["SKILL.md"]}"#,None).unwrap();
+        sources::write(root, "sample", "SKILL.md", "Plant", None).unwrap();
+        storage::write(root, "sample", Area::Data, "note", "old", None).unwrap();
+        let note = storage::read(root, "sample", Area::Data, "note").unwrap();
+        INTERRUPT.set(2);
+        assert!(matches!(
+            storage::write(
+                root,
+                "sample",
+                Area::Data,
+                "note",
+                "edited",
+                Some(&note.revision)
+            )
+            .unwrap(),
+            SaveOutcome::SavedHistoryFailed { .. }
+        ));
+        let data = managed.join("plugins/sample/data");
+        assert!(data.join(".situate/history.git").join(INTENT).is_file());
+        let _lease = situate_migrations::prepare_with_history(
+            root,
+            sources::migrate_manifest_revision,
+            crate::workspace_history::migrate,
+        )
+        .unwrap();
+        assert!(!data.join(".situate/history.git").exists());
+        assert_eq!(fs::read(data.join("note")).unwrap(), b"edited");
+        let store = ContentStore::open(&data).unwrap();
+        let tip = store.repo.current().unwrap().peel_to_commit().unwrap();
+        assert_eq!(Envelope::read(&tip).unwrap().fact, Fact::Interrupted);
+        let drafts = store.drafts().unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "edited");
+        assert_eq!(drafts[0].base.as_ref().unwrap().text, "old");
+        assert!(!store.intent_dir().try_exists(INTENT).unwrap());
+        assert!(!managed.join("history.git").join(INTENT).exists());
+    }
+}
+
+#[test]
 fn local_writes_inherit_unrelated_entries_until_the_next_observation() {
     let (dir, mut store) = workspace();
     fs::write(dir.path().join("note.md"), "not yet observed").unwrap();

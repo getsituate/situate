@@ -8,6 +8,85 @@ import { shellState, workspaceFixture } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
 
+test("opens a disabled plugin copy from a completed sync without a source choice", async ({
+  page,
+}) => {
+  const id = "garden-conflict-0123456789abcdef0123456789abcdef";
+  await workspaceFixture(page, shellState, {
+    pluginDraftFiles: {
+      "1a2b3c4d-1111-4111-8111-111111111111": {
+        "notes.md": "Unpublished draft",
+      },
+    },
+    installedPlugins: [
+      {
+        id,
+        enabled: false,
+        error: null,
+        manifest: {
+          id,
+          schemaVersion: 3,
+          name: "Garden",
+          description: "Plan the beds.",
+          skills: [],
+        },
+      },
+    ],
+  });
+  await page.addInitScript((copy) => {
+    Reflect.set(window, "__syncPilotPreference", () => true);
+    Reflect.set(window, "__syncSetupInvoke", () => ({
+      kind: "status",
+      status: "linked",
+      transfer: null,
+    }));
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope }: { scope: string }) => ({
+        scope,
+        status: {
+          bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+          phase: "quiet",
+          knownPending: false,
+          checkId: 1,
+          lastIntegratedAt: 1700000000000,
+          conflictNoticeId: "notice",
+        },
+        preservedFiles: [
+          { kind: "plugin", name: "Garden", copy },
+          {
+            kind: "pluginDraft",
+            name: "Garden",
+            plugin: copy,
+            copy: "1a2b3c4d-1111-4111-8111-111111111111",
+          },
+        ],
+      }),
+    );
+  }, id);
+  await page.goto("/");
+  await page
+    .getByRole("button", {
+      name: "Synchronization: Up to date · Conflict copies saved",
+    })
+    .click();
+  await page.getByRole("button", { name: "Garden (draft copy)" }).click();
+  const draft = page.getByRole("dialog", { name: "Garden (draft copy)" });
+  await draft.getByRole("button", { name: "notes.md" }).click();
+  await expect(draft.getByText("Unpublished draft")).toBeVisible();
+  await draft.getByRole("button", { name: "Back to files" }).click();
+  await expect(draft.getByRole("button", { name: "notes.md" })).toBeVisible();
+  await draft.getByRole("button", { name: "Close preview" }).click();
+  await expect(draft).toBeHidden();
+  await page
+    .getByRole("button", { name: "Garden (conflict copy)", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Garden (conflict copy)", exact: true }),
+  ).toBeVisible();
+});
+
 async function openReview(
   page: Page,
   offer: ConflictOffer,
@@ -40,20 +119,13 @@ async function openReview(
       Reflect.set(
         window,
         "__syncConflictInvoke",
-        (
-          command: string,
-          args: { token: string; itemId: string; side?: string },
-        ) => {
+        (command: string, args: { token: string; itemId: string }) => {
           if (command === "workspace_sync_conflict_offer") return offer;
           if (
             args.token !== comparison.token ||
             args.itemId !== comparison.itemId
           )
             throw new Error("Unexpected comparison");
-          if (command === "workspace_sync_choose_source") {
-            Reflect.set(window, "__chosenSource", args);
-            throw new Error("Offer expired");
-          }
           return comparison;
         },
       );
@@ -68,56 +140,6 @@ async function openReview(
     })
     .click();
 }
-
-test("plugin source selection is explicit and a stale choice opens the error dialog", async ({
-  page,
-}) => {
-  const bindingId = "429debbc-9aba-4f82-84c6-775f8abec96a";
-  const token = "source-review";
-  const itemId = "plugin-1";
-  await openReview(
-    page,
-    {
-      bindingId,
-      token,
-      items: [{ id: itemId, name: "garden", kind: "plugin" }],
-    },
-    {
-      bindingId,
-      token,
-      itemId,
-      local: { kind: "plugin", version: null, revision: "a".repeat(40) },
-      incoming: { kind: "plugin", version: null, revision: "b".repeat(40) },
-      source: { changedPaths: ["SKILL.md"], changedCount: 1 },
-    },
-  );
-  await page
-    .getByRole("button", { name: "Compare versions of garden" })
-    .click();
-  const review = page.getByRole("dialog", { name: "garden", exact: true });
-  await expect(review.getByText("SKILL.md")).toBeVisible();
-  await expect(
-    review.getByText(/This does not activate the plugin/),
-  ).toBeVisible();
-  await expect(
-    review.getByRole("button", { name: "Use this device’s source" }),
-  ).toBeVisible();
-  const selected = () =>
-    page.evaluate(() => Reflect.get(window, "__chosenSource"));
-  expect(await selected()).toBeUndefined();
-  await review.getByRole("button", { name: "Use the synced source" }).click();
-  await expect(
-    page
-      .getByRole("alert")
-      .filter({ hasText: "Situate could not confirm the selected source" }),
-  ).toBeVisible();
-  expect(await selected()).toEqual({
-    scope: expect.any(String),
-    itemId,
-    token,
-    side: "incoming",
-  });
-});
 
 test("inspects staged text from synchronization settings without applying either version", async ({
   page,

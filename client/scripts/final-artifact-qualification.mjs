@@ -138,6 +138,8 @@ export function captureQualificationDeviceState({ home, identifier, uid }) {
         verifyUpgradeWorkspace(root, note, {
           profile,
           legacyWorkspace: legacy && predecessorActive,
+          epochFour:
+            predecessorActive && compareVersions(version, "2026.12.73") < 0,
         }),
     };
   }

@@ -55,6 +55,14 @@ While a reply is in progress, Situate saves it locally. Sync waits for all repli
 
 Only the device that generated a reply plays the notification sound. An unread reply stays marked on both devices until you view the end of the reply in the active window. After sync, the mark disappears on the other device too.
 
+If you see *Conflict copies saved*, select the sync indicator and open a copy from the list. You can dismiss the notice without deleting anything. Sync continues even if you leave both versions as they are.
+
+If you delete a file on one device and edit it on another before they sync, the original stays deleted. Look for the edited file in the same folder under a name such as `Plan (Conflict copy).md`.
+
+If you changed a plugin on two devices, look for the entry marked *(conflict copy)* under *Plugins*. The copy starts disabled. You can edit it separately, ask the AI to combine the changes, or uninstall the copy. Check which version you want to keep before uninstalling it.
+
+When an update arrives for a running plugin, the current version keeps running. To check a published update, open *Plugins* and select *Review update in chat*. Review the draft before sending it. Opening the chat doesn’t activate the update.
+
 Before switching devices, wait for *Up to date* on the device where you made changes. That status doesn’t tell you whether the other device has received them. On the other device, open the workspace if needed and check that your latest changes are there before you continue editing.
 
 *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other device.

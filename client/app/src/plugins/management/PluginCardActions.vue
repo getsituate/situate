@@ -7,6 +7,7 @@ defineProps<{
   enabled: boolean;
   canEnable: boolean;
   needsSetup?: boolean;
+  updateAvailable?: boolean;
   hasSettings: boolean;
   canOpenSettings: boolean;
   busy: boolean;
@@ -15,6 +16,7 @@ defineProps<{
 const emit = defineEmits<{
   uninstall: [];
   develop: [];
+  update: [];
   resume: [];
   settings: [];
   inspect: [event: MouseEvent];
@@ -41,6 +43,15 @@ async function uninstall() {
         @click="emit('develop')"
       >
         {{ t("pluginManagement.develop") }} <span aria-hidden="true">↗</span>
+      </SituateButton>
+      <SituateButton
+        v-if="updateAvailable"
+        size="small"
+        variant="secondary"
+        :disabled="busy"
+        @click="emit('update')"
+      >
+        {{ t("pluginManagement.reviewUpdate") }}
       </SituateButton>
       <SituateButton
         v-if="hasSettings"

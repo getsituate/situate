@@ -291,14 +291,19 @@ fn migration_preserves_released_ids_and_publishes_the_complete_tree_on_main() {
     assert_eq!(repo.head().unwrap().target(), Some(local));
     assert_eq!(repo.refname_to_id(FILE_REF).unwrap(), original);
     assert_eq!(
-        repo.find_commit(local).unwrap().parent_id(0).unwrap(),
+        repo.find_commit(local)
+            .unwrap()
+            .parent(0)
+            .unwrap()
+            .parent_id(0)
+            .unwrap(),
         original
     );
     assert!(!history.join("index").exists());
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(".situate/migrations.json")).unwrap()).unwrap();
-    assert_eq!(metadata["minimumReaderEpoch"], 4);
-    assert_eq!(metadata["minimumAppVersion"], "2026.12.42");
+    assert_eq!(metadata["minimumReaderEpoch"], 5);
+    assert_eq!(metadata["minimumAppVersion"], "2026.12.73");
     drop(lease);
     let _lease =
         situate_migrations::prepare_with_history(&root, sources::migrate_manifest_revision, |_| {
@@ -346,6 +351,11 @@ fn migration_preserves_released_ids_and_publishes_the_complete_tree_on_main() {
 
 #[test]
 fn a_closed_folder_copy_opens_without_the_originating_device() {
+    use crate::plugins::{
+        device_activation::DeviceActivation,
+        runtime,
+        storage::{self, Area},
+    };
     use crate::{
         ai_storage::ConversationDevice,
         conversation_history::{ConversationMetadata, HistoryEntry},
@@ -404,12 +414,29 @@ fn a_closed_folder_copy_opens_without_the_originating_device() {
             .contains("private-response")
     );
     fs::write(root.join(".situate/chat-model.json"), b"private-model").unwrap();
-    let tip = {
+    let (tip, pinned, draft) = {
         let _device = ConversationDevice::prepare(&root, profile.path()).unwrap();
         let lease = prepare();
         assert!(!root.join(".situate/chat-model.json").exists());
         drop(lease);
         let _reopened = prepare();
+        let _activation = DeviceActivation::prepare(&root, &data).unwrap();
+        sources::create(&root, "sample").unwrap();
+        sources::write(&root, "sample", "plugin.json",
+            r#"{"id":"sample","name":"Garden","schemaVersion":3,"description":"Seeds","skills":["SKILL.md"]}"#, None).unwrap();
+        sources::write(&root, "sample", "SKILL.md", "First", None).unwrap();
+        let pinned = sources::snapshot(&root, "sample").unwrap();
+        let listing = runtime::list(&root).unwrap();
+        runtime::set_enabled(&root, "sample", true, listing.revision.as_deref()).unwrap();
+        runtime::prepare(&root).unwrap();
+        runtime::check_enabled(&root, "sample").unwrap();
+        let first = sources::read(&root, "sample", "SKILL.md").unwrap();
+        sources::write(&root, "sample", "SKILL.md", "Draft", Some(&first.revision)).unwrap();
+        let draft = sources::snapshot(&root, "sample").unwrap();
+        storage::write(&root, "sample", Area::Config, "folder", "Garden", None).unwrap();
+        storage::write(&root, "sample", Area::Data, "seeds", "Peas", None).unwrap();
+        let content = ContentStore::open(&root).unwrap();
+        checkpoint(&root, &content).unwrap();
         let storage = Storage::open(&root, "sender").unwrap();
         assert_eq!(
             storage.read_conversation_entry("chat", "answer").unwrap(),
@@ -436,7 +463,7 @@ fn a_closed_folder_copy_opens_without_the_originating_device() {
                 true
             })
             .unwrap();
-        tip
+        (tip, pinned, draft)
     };
     let copy = tempfile::tempdir().unwrap();
     copy_checked(&root, copy.path());
@@ -451,6 +478,28 @@ fn a_closed_folder_copy_opens_without_the_originating_device() {
         |_| panic!("a complete copy needs no conversion"),
     )
     .unwrap();
+    let _activation = DeviceActivation::prepare(&destination, other.path()).unwrap();
+    assert_eq!(
+        runtime::check_enabled(&destination, "sample").unwrap_err(),
+        "native.plugins.disabled"
+    );
+    assert_eq!(sources::head(&destination, "sample").unwrap(), draft);
+    assert_eq!(
+        sources::revision(&destination, "sample", "SKILL.md", &pinned.revision).unwrap(),
+        b"First"
+    );
+    assert_eq!(
+        storage::read(&destination, "sample", Area::Config, "folder")
+            .unwrap()
+            .text,
+        "Garden"
+    );
+    assert_eq!(
+        storage::read(&destination, "sample", Area::Data, "seeds")
+            .unwrap()
+            .text,
+        "Peas"
+    );
     let storage = Storage::open(&destination, "receiver").unwrap();
     let read = storage
         .read_conversation_entry("chat", "answer")
@@ -492,12 +541,17 @@ fn development_four_keeps_its_workspace_tip_and_does_not_repeat_the_conversion()
     let repo = Repository::open_bare(repo_path).unwrap();
     let next = local_tip(&repo).unwrap().unwrap();
     assert_eq!(
-        repo.find_commit(next).unwrap().parent_id(0).unwrap(),
+        repo.find_commit(next)
+            .unwrap()
+            .parent(0)
+            .unwrap()
+            .parent_id(0)
+            .unwrap(),
         previous
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(header).unwrap()).unwrap()["minimumAppVersion"],
-        "2026.12.42"
+        "2026.12.73"
     );
     drop(lease);
     let _lease = prepare();

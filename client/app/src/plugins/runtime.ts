@@ -224,6 +224,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
   let listed = false;
   let inventory: PluginList | undefined;
   let fullInventory = false;
+  let pendingSourceUpdate = false;
   let synchronizing = false;
   const uncertainRemovals = new Map<string, string | undefined>();
   let generation = 0;
@@ -254,22 +255,29 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
   );
   let stopUpdates: UnlistenFn | undefined;
   const updatesReady = (async () => {
-    const stop = await listen<{ scope: string; pluginIds: string[] }>(
-      "plugin-executor-updated",
-      ({ payload }) => {
-        if (
-          !current() ||
-          payload.scope !== options.scope ||
-          !Array.isArray(payload.pluginIds) ||
-          !payload.pluginIds.length ||
-          payload.pluginIds.some((id) => typeof id !== "string" || !id)
-        )
-          return;
-        void refresh(undefined, true, affected(payload.pluginIds)).catch(
-          () => undefined,
-        );
-      },
-    );
+    const stop = await listen<{
+      scope: string;
+      pluginIds: string[];
+      inventoryOnly?: boolean;
+    }>("plugin-executor-updated", ({ payload }) => {
+      if (
+        !current() ||
+        payload.scope !== options.scope ||
+        !Array.isArray(payload.pluginIds) ||
+        !payload.pluginIds.length ||
+        payload.pluginIds.some((id) => typeof id !== "string" || !id)
+      )
+        return;
+      if (payload.inventoryOnly) {
+        // A synchronized source head need not change the local execution pin.
+        pendingSourceUpdate = true;
+        void synchronizeInventory().catch(() => undefined);
+        return;
+      }
+      void refresh(undefined, true, affected(payload.pluginIds)).catch(
+        () => undefined,
+      );
+    });
     if (!current()) stop();
     else stopUpdates = stop;
   })();
@@ -1309,6 +1317,10 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
     )
       return;
     synchronizing = true;
+    if (pendingSourceUpdate) {
+      fullInventory = false;
+      pendingSourceUpdate = false;
+    }
     const turn = generation;
     try {
       const knownRevision =

@@ -424,6 +424,17 @@ fn supported_mode(mode: i32, directory: bool) -> bool {
     }
 }
 
+fn belongs_to_area(repo: &super::git_storage::History, parent: Oid, id: Oid) -> Result<bool> {
+    let head = repo.current()?.peel_to_commit()?.id();
+    if repo.find_reference(&repo.migration_ref(parent))?.target() != Some(id)
+        || (head != parent && !repo.graph_descendant_of(head, parent)?)
+    {
+        return Ok(false);
+    }
+    super::git_snapshot::validate_manifest_migration(repo, parent, id)?;
+    Ok(true)
+}
+
 impl ContentStore {
     pub(super) fn admit_lineage(&self) -> Result<()> {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
@@ -449,21 +460,25 @@ impl ContentStore {
         let belongs = |tip| -> Result<bool> {
             Ok(tip == commit.id() || self.repo.graph_descendant_of(tip, commit.id())?)
         };
-        if !belongs(
-            super::git_storage::file_head(&self.repo)?
-                .peel_to_commit()?
-                .id(),
-        )? {
-            let roots = super::git_snapshot::read_roots(&self.repo, &self.history_dir)?;
-            let mut retained = false;
-            for (_, tip) in roots.retained {
-                if belongs(tip)? {
-                    retained = true;
-                    break;
+        if !belongs(self.repo.current()?.peel_to_commit()?.id())? {
+            if self.repo.branch.is_some() {
+                let parent = commit.parent_id(0)?;
+                if commit.parent_count() != 1 || !belongs_to_area(&self.repo, parent, commit.id())?
+                {
+                    return Err(invalid());
                 }
-            }
-            if !retained {
-                return Err(invalid());
+            } else {
+                let roots = super::git_snapshot::read_roots(&self.repo, &self.history_dir)?;
+                let mut retained = false;
+                for (_, tip) in roots.retained {
+                    if belongs(tip)? {
+                        retained = true;
+                        break;
+                    }
+                }
+                if !retained {
+                    return Err(invalid());
+                }
             }
         }
         completed_operation(&self.repo, &commit)?;
@@ -485,7 +500,7 @@ impl ContentStore {
         visit: impl FnMut(HistoryCommit<'repo>, &mut usize) -> Result<()>,
     ) -> Result<()> {
         self.admit_lineage()?;
-        let head = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let head = self.repo.current()?.peel_to_commit()?;
         let ancestry = match anchor {
             Some(anchor) => self.checked_ancestry(head.id(), anchor, |_| Ok(()))?,
             None => Ancestry::default(),
@@ -506,7 +521,7 @@ impl ContentStore {
         self.admit_lineage()?;
         validated_history_from(
             &self.repo,
-            super::git_storage::file_head(&self.repo)?.peel_to_commit()?,
+            self.repo.current()?.peel_to_commit()?,
             remaining,
         )
     }
@@ -558,14 +573,14 @@ impl ContentStore {
         self.admit_lineage()?;
         if paths.is_empty()
             || paths.len() > MAX_ENTRIES
-            || self.history_dir.try_exists(super::text_writes::INTENT)?
+            || self.intent_dir().try_exists(super::text_writes::INTENT)?
         {
             return Err(ContentError::InvalidReview);
         }
         for (path, _) in &paths {
             validate_path(path)?;
         }
-        let active = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let active = self.repo.current()?.peel_to_commit()?;
         let mut current = paths.clone();
         let mut remaining = TRACE_WORK;
         let mut metadata_remaining = MAX_METADATA;
@@ -623,13 +638,13 @@ impl ContentStore {
     ) -> Result<Option<String>> {
         self.admit_lineage()?;
         validate_path(path)?;
-        if self.history_dir.try_exists(super::text_writes::INTENT)? {
+        if self.intent_dir().try_exists(super::text_writes::INTENT)? {
             return Err(ContentError::History(
                 "native.content.reference.moveUncertain".into(),
             ));
         }
         let anchor = Oid::from_str(anchor)?;
-        let active = super::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let active = self.repo.current()?.peel_to_commit()?;
         let mut paths = [(path.to_owned(), directory)];
         if !trace_group(self, active, anchor, &mut paths, budget)? {
             return Ok(None);

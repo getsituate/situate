@@ -3,6 +3,8 @@
   "pluginManagement.needsSetup": "Setup required",
   "pluginManagement.enableWithoutAI": "Enable without AI",
   "pluginManagement.checkAndEnable": "Check and enable",
+  "pluginManagement.reviewUpdate": "Review update in chat",
+  "pluginManagement.updateAssignment": "Check the update for plugin {id} on this device. Activate only revision {revision} and only if all checks pass. Leave the code unchanged. If the source has changed since that revision, stop and tell me.",
   "pluginManagement.setupAction": "Set up",
   "pluginManagement.setupTitle": "Plugins on this device",
   "pluginManagement.setupHelp": "Plugins can access your data and run programs.",

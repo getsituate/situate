@@ -43,22 +43,20 @@ The pilot's <<adr-0037,operational backups>> do not guarantee recovery of a lost
 [[strategy-sync-conflicts]]
 === Reconciling synchronized changes
 
-The target design merges non-conflicting Git changes automatically, except when plugin source revisions genuinely diverge under the same declared version.
-The user selects one revision even if a textual merge would be clean. The unselected revision remains in history. The macOS client offers this <<review-synchronization-conflicts,source comparison>> for an inactive package when the client can verify the common history and isolate the source changes. The current manifest has no version field, so the comparison identifies revisions by their Git IDs.
-A later return to the retained revision is a new checked change, not a reset of newer plugin data. Source selection is not automatic activation.
+Under <<adr-0042>>, the core must merge independent changes or retain both versions and their histories. A deletion stays in effect when a competing edit survives as a copy. Distinct chat branches become separate conversations. Divergent plugin code or incompatible configuration stays in separate packages, even if a text merge would succeed. The <<review-synchronization-conflicts,plugin copy>> has its own identity, starts disabled and inherits no device access. Later adoption requires the usual checks.
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 
 When ordinary file versions cannot merge safely, the core keeps the local file at its current path and gives the incoming version a free, recognizable name. The copy has its own identity. The core retains both histories and continues synchronization once both versions are durable. Users can inspect and reconcile the files later without AI; any edit proposed in chat requires approval before application.
 
-The core rechecks intervening edits before applying a result. If it cannot preserve the versions or establish the identity needed to apply an operation, the affected exchange remains pending and reports the reason. Local editing and synchronization in other workspaces remain available. File copies do not resolve divergent plugin sources or conversation state.
+The core rechecks intervening edits before applying a result. If it cannot preserve the versions or establish the identity needed to apply an operation, the affected exchange remains pending and reports the reason. Local editing and synchronization in other workspaces remain available. The <<synchronizing-an-open-workspace,live exchange>> supports a subset of these cases.
 
 No additional domain-semantic conflict pass is required during synchronization.
 Practically negligible UUID-generation collisions may be reported as errors without special recovery.
 Externally copied identifiers remain a separate case: ambiguity is resolved when a reference is used under link:{strategy-requirements-root}/data/requirements/REQ-0035-preserve-file-and-task-identity.md[REQ-0035].
 See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
 
-.History reconciliation in the core, independent of the chosen transport. Plugin source selection does not activate code; a later return to the retained revision requires a new checked change.
-image::{strategy-diagrams-root}/sync-conflict-resolution.svg["The core separates damaged history, divergent plugin source revisions and Git merge conflicts. Divergent plugin sources require explicit selection before synchronization can resume."]
+.Reconciliation in the core, independent of transport.
+image::{strategy-diagrams-root}/sync-conflict-resolution.svg["Merge independent changes or retain both versions. Continue only after verifying that the result and both histories are safe."]
 
 .Ordinary file reconciliation in a usable workspace. Other workspaces continue independently.
 image::{strategy-diagrams-root}/sync-merge-conflicts.svg["Merge compatible edits or preserve both conflicting versions. Continue after durable integration; if preservation fails, report the reason and retain local work."]

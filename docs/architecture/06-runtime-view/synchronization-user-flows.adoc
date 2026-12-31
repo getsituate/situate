@@ -194,9 +194,7 @@ image::{architecture-diagrams-root}/review-sync-conflicts.svg["Situate keeps bot
 
 The user can leave both files as they are or compare and reconcile them later. The text comparison aligns the versions and scrolls them together. Long stretches of unchanged text are collapsed and can be expanded. A combined version prepared with the agent in chat must be reviewed before it is applied.
 
-When two devices edit the same inactive plugin independently, the macOS client can offer a <<strategy-sync-conflicts,choice between source revisions>>. It shows the two revision IDs and the changed code paths. The choice applies only to the reviewed versions. A new edit, activation or incoming publication invalidates the offer.
-
-Choosing the local code creates a successor to the published source. Choosing the incoming code keeps that source unchanged. Both choices publish a workspace commit that preserves both histories. Neither activates the plugin. The offer requires one package with a common installation and no other unresolved differences. Otherwise the exchange remains pending.
+When plugin changes cannot be combined, the client can keep a <<strategy-sync-conflicts,disabled copy>> alongside the original. The copy is a separate plugin. Users can inspect, change or remove it in plugin management without pausing synchronization. Neither synchronization nor opening the notice activates the copy.
 
 See <<strategy-sync-conflicts>> for merge rules and the distinction between conflicts and damaged workspace history.
 

@@ -195,6 +195,7 @@ pub mod sync_conflicts;
 #[cfg(test)]
 mod text_write_tests;
 mod text_writes;
+pub(crate) use text_writes::INTENT as WRITE_INTENT;
 mod tree_facts;
 pub use history::{DeletedEntry, RevisionChange, RevisionChangeStatus};
 #[cfg(test)]
@@ -234,7 +235,7 @@ pub struct ContentStore {
     marker: Dir,
     drafts: Dir,
     history_dir: Dir,
-    repo: Repository,
+    repo: git_storage::History,
     _ownership: std::sync::Arc<ContentOwnership>,
     reviews: HashMap<String, Review>,
     observations: observation::ObservationCache,
@@ -349,49 +350,75 @@ impl ContentStore {
             .write(!shared)
             .create(observe)
             .follow(FollowSymlinks::No);
-        let ownership = marker.open_with("content.lock", &opts)?.into_std();
+        let history_path = marker_path.canonicalize()?.join("history.git");
+        let area = crate::plugins::portable::area::open(&history_path, &marker, observe)?;
+        let lock = area
+            .as_ref()
+            .map_or("content.lock", |area| area.lock.as_str());
+        if let Some(area) = &area {
+            opts.create(false).create_new(area.fresh);
+        }
+        let ownership = marker.open_with(lock, &opts)?.into_std();
         if !observe && !ownership.metadata()?.is_file() {
             return Err(ContentError::InvalidPath);
         }
         let ownership = ContentOwnership::lock(ownership, shared)?;
-        let history_path = marker_path.canonicalize()?.join("history.git");
-        let exists = match marker.symlink_metadata("history.git") {
-            Ok(m) if m.is_dir() && !m.is_symlink() => true,
-            Ok(_) => {
+        let (repo, history_dir) = if let Some(area) = area {
+            let history = area.history;
+            if area.fresh {
+                let tree = history.find_tree(snapshot_tree(&history, &root)?)?;
+                git_storage::commit(
+                    &history,
+                    &area.directory,
+                    &tree,
+                    &[],
+                    "native.history.initialContent",
+                )?;
+            }
+            (history, area.directory)
+        } else {
+            let exists = match marker.symlink_metadata("history.git") {
+                Ok(m) if m.is_dir() && !m.is_symlink() => true,
+                Ok(_) => {
+                    return Err(ContentError::History(
+                        "native.content.history.notDirectory".into(),
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
+            let repo = if exists {
+                let directory = child_dir(&marker, "history.git")?;
+                sync_apply::require_no_interrupted_apply(&directory)?;
+                reject_links(&directory)?;
+                // Older Unix writers could leave unflushed, unreferenced objects.
+                // Older Windows initialization failed before publishing history.git.
+                if observe && situate_host::fs::RECOVER_UNFLUSHED_HISTORY {
+                    sync_tree(&directory)?;
+                }
+                let repo = Repository::open_bare(&history_path)?;
+                let repo = if observe {
+                    git_storage::configure(repo, &directory)?
+                } else {
+                    repo
+                };
+                crate::plugins::bind_source_history(&repo, &history_path)?;
+                if observe {
+                    git_storage::resume_initial_checkpoint(&repo, &directory)?;
+                }
+                git_storage::file_head(&repo)?.peel_to_commit()?.tree()?;
+                repo
+            } else if observe {
+                initialize_history(&root, &marker, &history_path)?
+            } else {
                 return Err(ContentError::History(
                     "native.content.history.notDirectory".into(),
                 ));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
-        };
-        let repo = if exists {
-            let directory = child_dir(&marker, "history.git")?;
-            sync_apply::require_no_interrupted_apply(&directory)?;
-            reject_links(&directory)?;
-            // Older Unix writers could leave unflushed, unreferenced objects.
-            // Older Windows initialization failed before publishing history.git.
-            if observe && situate_host::fs::RECOVER_UNFLUSHED_HISTORY {
-                sync_tree(&directory)?;
-            }
-            let repo = Repository::open_bare(&history_path)?;
-            let repo = if observe {
-                git_storage::configure(repo, &directory)?
-            } else {
-                repo
             };
-            crate::plugins::bind_source_history(&repo, &history_path)?;
-            if observe {
-                git_storage::resume_initial_checkpoint(&repo, &directory)?;
-            }
-            git_storage::file_head(&repo)?.peel_to_commit()?.tree()?;
-            repo
-        } else if observe {
-            initialize_history(&root, &marker, &history_path)?
-        } else {
-            return Err(ContentError::History(
-                "native.content.history.notDirectory".into(),
-            ));
+            (
+                git_storage::History::ordinary(repo),
+                child_dir(&marker, "history.git")?,
+            )
         };
         if observe {
             if !marker.try_exists("drafts")? {
@@ -403,7 +430,7 @@ impl ContentStore {
         let mut store = Self {
             root,
             drafts,
-            history_dir: child_dir(&marker, "history.git")?,
+            history_dir,
             marker,
             repo,
             _ownership: std::sync::Arc::new(ownership),
@@ -478,10 +505,18 @@ impl ContentStore {
         )
     }
 
+    fn intent_dir(&self) -> &Dir {
+        if self.repo.branch.is_some() {
+            &self.marker
+        } else {
+            &self.history_dir
+        }
+    }
+
     fn observation_parent(&self) -> Result<(git2::Commit<'_>, bool)> {
         self.admit_lineage()?;
-        text_writes::recover_write(&self.repo, &self.history_dir)?;
-        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        text_writes::recover_write(self)?;
+        let parent = self.repo.current()?.peel_to_commit()?;
         let record = history_records::Envelope::read(&parent)?;
         lineage::completed_operation(&self.repo, &parent)?;
         self.sync_observed_history()?;
@@ -834,7 +869,7 @@ impl ContentStore {
 
     #[cfg(test)]
     fn record_file(&self, path: &str, bytes: &[u8], message: &str) -> Result<String> {
-        let parent = crate::content::git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let parent = self.repo.current()?.peel_to_commit()?;
         let tree_id = replace_tree_entry(
             &self.repo,
             &parent.tree()?,
@@ -898,7 +933,7 @@ impl ContentStore {
     }
 
     fn record_snapshot(&mut self, message: &str) -> Result<String> {
-        let parent = git_storage::file_head(&self.repo)?.peel_to_commit()?;
+        let parent = self.repo.current()?.peel_to_commit()?;
         let tree_id = self.observations.snapshot(&self.repo, &self.root)?;
         self.publish_snapshot(parent, tree_id, message)
             .map(|id| id.to_string())
@@ -1193,6 +1228,7 @@ fn initialize_history(root: &Dir, marker: &Dir, history_path: &Path) -> Result<R
         let repo =
             git_storage::configure(Repository::init_opts(&stage_path, &options)?, &directory)?;
         crate::plugins::bind_source_history(&repo, history_path)?;
+        let repo = git_storage::History::ordinary(repo);
         let tree = repo.find_tree(snapshot_tree(&repo, root)?)?;
         git_storage::commit(
             &repo,

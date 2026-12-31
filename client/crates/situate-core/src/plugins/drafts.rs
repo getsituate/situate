@@ -219,7 +219,10 @@ pub(super) fn existing(root: &Path, id: &str) -> Result<(Dir, DraftInfo)> {
             found = Some(dir);
         }
     }
-    let dir = found.ok_or(PluginError::Unavailable)?;
+    checked_draft(found.ok_or(PluginError::Unavailable)?, id)
+}
+
+fn checked_draft(dir: Dir, id: &str) -> Result<(Dir, DraftInfo)> {
     let marker = child(&dir, ".situate")?;
     let text = read_text(&marker, METADATA, MAX_MANIFEST)?;
     let info: DraftInfo = serde_json::from_str(&text).map_err(|_| PluginError::InvalidManifest)?;
@@ -228,7 +231,7 @@ pub(super) fn existing(root: &Path, id: &str) -> Result<(Dir, DraftInfo)> {
     }
     child(&dir, "code")?;
     // Missing history on an existing draft is damage, never an initialization request.
-    child(&marker, "history.git")?;
+    super::portable::area::require(&marker)?;
     Ok((dir, info))
 }
 
@@ -418,17 +421,38 @@ pub fn validate_trial_tree(dir: &Dir) -> Result<()> {
 }
 
 pub fn inspect(root: &Path, id: &str) -> Result<DraftInfo> {
-    let (dir, info) = existing(root, id)?;
-    let history = child(&child(&dir, ".situate")?, "history.git")?;
-    content::reject_links(&history)?;
-    let path = location(root, id)?.join(".situate/history.git");
-    let repo = git2::Repository::open_bare(&path).map_err(ContentError::from)?;
-    super::bind_source_history(&repo, &path)?;
-    repo.head()
-        .and_then(|head| head.peel_to_commit())
-        .and_then(|commit| commit.tree())
-        .map_err(ContentError::from)?;
+    let (_, info) = existing(root, id)?;
+    let path = location(root, id)?;
+    ContentStore::open_existing_history(&path, &path.join(".situate"))?;
     Ok(info)
+}
+
+pub struct CopiedCode(Dir);
+
+pub fn copied_code(root: &Path, plugin: &str, id: &str) -> Result<CopiedCode> {
+    check_id(id)?;
+    if super::portable::conflict::copy_prefix(plugin).is_none() {
+        return Err(PluginError::InvalidPath.into());
+    }
+    // A preview must not migrate unrelated legacy drafts during inventory discovery.
+    let owner = folder::plugin(root, plugin).map_err(|_| PluginError::Unavailable)?;
+    let dir = child(&child(&owner, "drafts")?, id)?;
+    let (dir, info) = checked_draft(dir, id)?;
+    if info.plugin_id != plugin {
+        return Err(PluginError::InvalidPath.into());
+    }
+    Ok(CopiedCode(child(&dir, "code")?))
+}
+
+impl CopiedCode {
+    pub fn files(&self) -> Result<Vec<PluginFile>> {
+        entries(&self.0)
+    }
+
+    pub fn read(&self, path: &str) -> Result<String> {
+        content::validate_portable_path(path)?;
+        Ok(read_text(&self.0, path, MAX_TEXT)?)
+    }
 }
 
 pub fn files(root: &Path, id: &str) -> Result<Vec<PluginFile>> {

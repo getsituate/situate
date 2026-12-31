@@ -20,7 +20,7 @@ mod continuation;
 #[cfg(any(target_vendor = "apple", windows))]
 mod git_change;
 #[cfg(any(target_vendor = "apple", windows))]
-pub use git_change::ChatChange;
+pub use git_change::{ChatChange, ChatStep};
 #[cfg(any(target_vendor = "apple", windows))]
 mod fork;
 pub use addition::{ConversationAddition, confirm_conversation_addition};

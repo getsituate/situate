@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    Caches, Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Scan,
+    Caches, Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedChange, Scan,
     Store, run, target,
 };
 use crate::{
@@ -64,6 +64,11 @@ pub(crate) enum Phase {
     Paused,
     SignInRequired,
     ReconciliationRequired,
+    PluginsBlocked,
+    ConversationsBlocked,
+    MixedChangesBlocked,
+    MergeBlocked,
+    ApplyInterrupted,
     Pending,
     ServiceStorageFull,
     LocalStorageFull,
@@ -77,6 +82,18 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
+    fn needs_resolution(self) -> bool {
+        matches!(
+            self,
+            Self::ReconciliationRequired
+                | Self::PluginsBlocked
+                | Self::ConversationsBlocked
+                | Self::MixedChangesBlocked
+                | Self::MergeBlocked
+                | Self::ApplyInterrupted
+        )
+    }
+
     fn waits_for_new_revision(self) -> bool {
         matches!(self, Self::PluginManifestUnreadable | Self::UpdateRequired)
     }
@@ -100,6 +117,9 @@ pub(crate) struct Status {
 
 impl Status {
     fn allows_retirement(self, reason: PreviousReason) -> bool {
+        if reason == PreviousReason::SyncBlocked {
+            return self.phase.needs_resolution() && self.reason.is_none();
+        }
         self.phase == Phase::Unavailable
             && !matches!(
                 reason,
@@ -114,7 +134,7 @@ pub(crate) struct Reply {
     scope: String,
     status: Option<Status>,
     #[serde(rename = "preservedFiles", skip_serializing_if = "Vec::is_empty")]
-    preserved_files: Vec<PreservedFiles>,
+    preserved_files: Vec<PreservedChange>,
 }
 
 #[derive(Deserialize)]
@@ -150,8 +170,7 @@ struct State {
     paused: bool,
     interrupted: bool,
     offer: Option<Arc<Offer>>,
-    choice: Option<(super::SourceSelection, tokio::sync::oneshot::Sender<bool>)>,
-    preserved_files: Vec<PreservedFiles>,
+    preserved_files: Vec<PreservedChange>,
 }
 
 impl State {
@@ -180,7 +199,6 @@ impl State {
             paused,
             interrupted: false,
             offer: None,
-            choice: None,
             preserved_files: vec![],
         }
     }
@@ -212,7 +230,6 @@ impl State {
         self.generation = NEXT_CHECK
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .ok()?;
-        self.choice = None;
         self.follow_up = false;
         self.paused = pause;
         self.requested = (!pause).then_some(self.generation);
@@ -226,7 +243,7 @@ impl State {
         self.status.phase = if pause {
             Phase::Paused
         } else if self.interrupted {
-            Phase::ReconciliationRequired
+            Phase::ApplyInterrupted
         } else {
             Phase::Checking
         };
@@ -239,7 +256,6 @@ impl State {
             && !self.status.known_pending
             && self.requested.is_none()
             && self.offer.is_none()
-            && self.choice.is_none()
             && matches!(self.status.phase, Phase::Quiet | Phase::Paused)
     }
 
@@ -304,7 +320,7 @@ impl State {
             self.status.problem = outcome.failure.map(|failure| check.problem(failure));
             self.status.reason = None;
             if !self.paused {
-                self.status.phase = Phase::ReconciliationRequired;
+                self.status.phase = Phase::ApplyInterrupted;
             }
             return (old != self.status).then_some(self.status);
         }
@@ -323,7 +339,11 @@ impl State {
         }
         if !outcome.preserved_files.is_empty() {
             self.status.conflict_notice_id = Some(Uuid::new_v4());
-            self.preserved_files = outcome.preserved_files;
+            for change in outcome.preserved_files {
+                if !self.preserved_files.contains(&change) {
+                    self.preserved_files.push(change);
+                }
+            }
         }
         self.status.check_id = check.ticket.or_else(|| {
             (old.phase == Phase::Quiet && outcome.phase == Phase::Quiet)
@@ -1138,7 +1158,7 @@ struct Outcome {
     pending: bool,
     interrupted: bool,
     offer: Option<Arc<Offer>>,
-    preserved_files: Vec<PreservedFiles>,
+    preserved_files: Vec<PreservedChange>,
     interval: Duration,
 }
 
@@ -1153,7 +1173,7 @@ impl Outcome {
             failure: None,
             at: None,
             cursor_checked: false,
-            pending: matches!(phase, Phase::Pending | Phase::ReconciliationRequired),
+            pending: phase == Phase::Pending || phase.needs_resolution(),
             interrupted: false,
             offer: None,
             preserved_files: vec![],
@@ -1187,6 +1207,30 @@ impl Outcome {
                 Duration::ZERO
             },
             ..Self::new(Phase::Pending)
+        }
+    }
+
+    fn reconcile(
+        offer: Option<Arc<Offer>>,
+        local: situate_core::sync_reconciliation::OwnerStates,
+        remote: situate_core::sync_reconciliation::OwnerStates,
+    ) -> Self {
+        let phase = if offer.is_some() {
+            Phase::ReconciliationRequired
+        } else {
+            match (
+                local.plugins != remote.plugins,
+                local.conversations != remote.conversations,
+            ) {
+                (true, true) => Phase::MixedChangesBlocked,
+                (true, false) => Phase::PluginsBlocked,
+                (false, true) => Phase::ConversationsBlocked,
+                (false, false) => Phase::MergeBlocked,
+            }
+        };
+        Self {
+            offer,
+            ..Self::new(phase)
         }
     }
 
@@ -1262,13 +1306,6 @@ async fn cycle<R: Runtime>(
     scan: Scan,
 ) -> Outcome {
     let data = task.binding.data();
-    let choice = task.state.lock().ok().and_then(|mut state| {
-        if state.accepts(check) {
-            state.choice.take()
-        } else {
-            None
-        }
-    });
     if let Err(failure) = check_admission(app, task) {
         *cache = Caches::default();
         return Outcome::failed(failure);
@@ -1296,8 +1333,6 @@ async fn cycle<R: Runtime>(
             let quit = || {
                 task.cancel.is_cancelled()
                     || task.paused()
-                    || (choice.is_some()
-                        && !task.state.lock().is_ok_and(|state| state.accepts(check)))
                     || crate::lifecycle::quit_pending(app)
                     || crate::recovery::admission_held(app, Some(&task.scope))
             };
@@ -1312,7 +1347,6 @@ async fn cycle<R: Runtime>(
                 },
                 situate_core::application_version(),
                 Poll {
-                    choice: choice.as_ref().map(|(selection, _)| selection),
                     cache,
                     account_locator,
                     scan,
@@ -1341,9 +1375,6 @@ async fn cycle<R: Runtime>(
         }
         Err(failure) => Err(Outcome::failed(failure)),
     };
-    if let Some((_, reply)) = choice {
-        let _ = reply.send(matches!(&result, Ok(Exchange::PluginIntegrated { .. })));
-    }
     let published = matches!(&result, Ok(Exchange::Published));
     let mut outcome = match result {
         Ok(Exchange::Unchanged) => Outcome {
@@ -1364,16 +1395,17 @@ async fn cycle<R: Runtime>(
             local_only: true,
             ..Outcome::new(Phase::Quiet)
         },
-        Ok(Exchange::Reconcile(inputs)) => Outcome {
-            offer: Offer::stage(task, inputs),
-            ..Outcome::new(Phase::ReconciliationRequired)
-        },
+        Ok(Exchange::Reconcile(inputs)) => {
+            let local = inputs.local_domains;
+            let remote = inputs.incoming_head.domains;
+            Outcome::reconcile(Offer::stage(task, inputs), local, remote)
+        }
         Ok(Exchange::PendingMutation) => Outcome::new(Phase::Pending),
         Ok(Exchange::Resolved(preserved_files)) => Outcome {
             preserved_files,
             ..Outcome::progress(check)
         },
-        Ok(Exchange::ConversationIntegrated) => {
+        Ok(change @ (Exchange::ConversationIntegrated | Exchange::ConversationForked { .. })) => {
             if admits(app, task, false) {
                 app.state::<crate::ai_conversations::Conversations>()
                     .retained_histories_changed(&task.authorization);
@@ -1383,7 +1415,13 @@ async fn cycle<R: Runtime>(
                     &task.scope,
                 );
             }
-            Outcome::progress(check)
+            let mut outcome = Outcome::progress(check);
+            if let Exchange::ConversationForked { id, title } = change {
+                outcome
+                    .preserved_files
+                    .push(PreservedChange::Conversation { copy: id, title });
+            }
+            outcome
         }
         Ok(Exchange::ReadsIntegrated) => {
             if admits(app, task, false) {
@@ -1405,12 +1443,15 @@ async fn cycle<R: Runtime>(
             }
             Outcome::progress(check)
         }
-        Ok(Exchange::PluginIntegrated { id }) => {
+        Ok(
+            ref change @ (Exchange::PluginIntegrated { ref id }
+            | Exchange::PluginCopied { ref id, .. }),
+        ) => {
             if admits(app, task, false) {
                 let _ = app.emit_to(
                     task.window.as_str(),
                     "plugin-executor-updated",
-                    serde_json::json!({"scope": task.scope, "pluginIds": [id]}),
+                    serde_json::json!({"scope": task.scope, "pluginIds": [id], "inventoryOnly": true}),
                 );
                 let _ = app.emit_to(
                     task.window.as_str(),
@@ -1418,7 +1459,11 @@ async fn cycle<R: Runtime>(
                     &task.scope,
                 );
             }
-            Outcome::progress(check)
+            let mut outcome = Outcome::progress(check);
+            if let Exchange::PluginCopied { copies, .. } = change {
+                outcome.preserved_files.clone_from(copies);
+            }
+            outcome
         }
         Ok(Exchange::Integrated | Exchange::Published) => Outcome::progress(check),
         Ok(Exchange::RemoteAdvanced) => Outcome {
@@ -2261,19 +2306,45 @@ mod tests {
     }
 
     #[test]
+    fn missing_comparisons_keep_changes_pending_and_allow_only_a_current_local_exit() {
+        use situate_core::sync_reconciliation::OwnerStates;
+        let local = OwnerStates::default();
+        for (plugins, chats, expected) in [
+            (0, 0, Phase::MergeBlocked),
+            (1, 0, Phase::PluginsBlocked),
+            (0, 1, Phase::ConversationsBlocked),
+            (1, 1, Phase::MixedChangesBlocked),
+        ] {
+            let remote = OwnerStates {
+                plugins: [plugins; 32],
+                conversations: [chats; 32],
+                ..local
+            };
+            let mut state = State::new(Uuid::new_v4(), false);
+            let check = state.begin().unwrap();
+            let status = state
+                .finish(check, Outcome::reconcile(None, local, remote))
+                .unwrap();
+            assert!(status.phase == expected && status.known_pending);
+            assert!(status.allows_retirement(PreviousReason::SyncBlocked));
+            assert!(!status.allows_retirement(PreviousReason::AccessUnknown));
+            let checking = state.request(false, false).unwrap();
+            assert!(!checking.allows_retirement(PreviousReason::SyncBlocked));
+        }
+    }
+
+    #[test]
     fn interrupted_apply_halts_the_worker_and_cannot_complete_a_wait() {
         let mut state = State::new(Uuid::new_v4(), false);
         let first = state.begin().unwrap();
         let ticket = state.request(false, false).unwrap().check_id;
-        let interrupted = Outcome {
-            interrupted: true,
-            ..Outcome::new(Phase::ReconciliationRequired)
-        };
+        let interrupted = Outcome::exchange_error(&ExchangeError::ApplyInterrupted);
         let status = state.finish(first, interrupted).unwrap();
         assert_eq!(status.check_id, ticket);
-        assert!(status.phase == Phase::ReconciliationRequired && status.known_pending);
+        assert!(status.phase == Phase::ApplyInterrupted && status.known_pending);
+        assert!(status.allows_retirement(PreviousReason::SyncBlocked));
         assert!(state.begin().is_none());
-        assert!(state.request(false, true).unwrap().phase == Phase::ReconciliationRequired);
+        assert!(state.request(false, true).unwrap().phase == Phase::ApplyInterrupted);
         assert!(state.begin().is_none());
     }
 
@@ -2283,7 +2354,7 @@ mod tests {
         let resolve = |state: &mut State| {
             let check = state.begin().unwrap();
             let mut outcome = Outcome::new(Phase::Quiet);
-            outcome.preserved_files.push(PreservedFiles {
+            outcome.preserved_files.push(PreservedChange::File {
                 primary: "Garden.md".into(),
                 copy: "Garden (Conflict copy).md".into(),
             });

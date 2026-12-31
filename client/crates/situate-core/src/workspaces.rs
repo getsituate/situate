@@ -368,7 +368,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 metadata,
-                serde_json::json!({"minimumAppVersion":"2026.12.42","lastAppliedMigration":4,"minimumReaderEpoch":4})
+                serde_json::json!({"minimumAppVersion":"2026.12.73","lastAppliedMigration":5,"minimumReaderEpoch":5})
             );
         }
     }

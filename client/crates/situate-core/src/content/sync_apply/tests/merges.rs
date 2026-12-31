@@ -364,6 +364,95 @@ fn deletion_survives_independent_work_and_never_adopts_an_equal_byte_replacement
 }
 
 #[test]
+fn an_older_deletion_merge_without_a_move_replays_at_its_original_path() {
+    let mut copies = Copies::new();
+    copies.writer.delete_entry("original.md").unwrap();
+    let old = copies.other.read_text("original.md").unwrap();
+    copies.other.save("original.md", &old, "retained").unwrap();
+    let stage = stage_pair(&copies);
+    let repo = Repository::open_bare(stage.path()).unwrap();
+    // Older writers ended at the merge itself, before the move boundary and completion.
+    let merge = repo
+        .find_commit(stage.roots().active)
+        .unwrap()
+        .parent(0)
+        .unwrap()
+        .parent(0)
+        .unwrap();
+    let roots = GitHistoryRoots {
+        active: merge.id(),
+        retained: Default::default(),
+    };
+    let (_, proofs) = crate::content::git_snapshot::validate_closure(&repo, &roots, None).unwrap();
+    assert!(proofs.contains_key(&merge.id()));
+    let changes =
+        prove_changes(&repo, tip(&copies.writer), merge.id(), true, Some(&stage)).unwrap();
+    assert!(changes.moves.is_empty() && changes.saved_edits.is_empty());
+    let Addition::File(blob) = changes.additions["original.md"] else {
+        panic!("expected the original file")
+    };
+    assert_eq!(repo.find_blob(blob).unwrap().content(), b"retained");
+}
+
+#[test]
+fn deletion_and_edit_keep_only_the_renamed_edit_on_both_devices() {
+    for local_deletes in [true, false] {
+        let mut copies = Copies::new();
+        let (deleting, editing) = if local_deletes {
+            (&mut copies.writer, &mut copies.other)
+        } else {
+            (&mut copies.other, &mut copies.writer)
+        };
+        deleting.delete_entry("original.md").unwrap();
+        deleting
+            .create_text("original (Conflict copy).md", "occupied")
+            .unwrap();
+        let old = editing.read_text("original.md").unwrap();
+        editing.save("original.md", &old, "edit").unwrap();
+        let edit = editing
+            .capture_reference("test", "original.md", None)
+            .unwrap();
+        let stage = stage_pair(&copies);
+        let destination = "original (Conflict copy 2).md";
+        let local = copies.local_selection();
+        let plan = prepare_fast_forward(&local, &stage).unwrap();
+        assert_eq!(plan.saved_edits(), [destination]);
+        plan.apply(&mut copies.writer).unwrap();
+        let peer = copies
+            .other
+            .select_git_history(copies.incoming.path(), copies.private.path())
+            .unwrap();
+        let (plan, proof) = prepare_resolved_addition(&peer, &stage).unwrap();
+        assert!(proof.copies.is_empty());
+        assert_eq!(plan.saved_edits(), [destination]);
+        plan.apply(&mut copies.other).unwrap();
+        for (root, store) in [
+            (&copies.local, &copies.writer),
+            (&copies.incoming, &copies.other),
+        ] {
+            assert_eq!(tip(store), stage.roots().active);
+            assert!(!root.path().join("original.md").exists());
+            assert_eq!(store.read_text(destination).unwrap().text, "edit");
+            assert_eq!(
+                store.read_text("original (Conflict copy).md").unwrap().text,
+                "occupied"
+            );
+            assert_eq!(
+                store.resolve_reference_path(&edit).unwrap().as_deref(),
+                Some(destination)
+            );
+            assert_eq!(
+                store
+                    .select_git_history(root.path(), copies.private.path())
+                    .unwrap()
+                    .roots(),
+                stage.roots()
+            );
+        }
+    }
+}
+
+#[test]
 fn replacement_and_concurrent_edit_have_distinct_anchors() {
     let mut copies = Copies::new();
     copies.writer.delete_entry("original.md").unwrap();

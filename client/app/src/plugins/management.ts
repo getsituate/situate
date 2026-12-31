@@ -1,4 +1,5 @@
 import type { DeepReadonly } from "vue";
+import { t } from "@situate/localization";
 import type { RuntimePlugin } from "./runtime";
 import type { WorkspaceUi } from "../layout/runtime";
 import { selectedTab } from "../layout/model";
@@ -9,6 +10,17 @@ export type PluginManagementUi = Pick<
   WorkspaceUi,
   "plugins" | "coordinator" | "registry" | "session"
 >;
+
+export function isPluginCopy(id: string) {
+  return /-conflict-[0-9a-f]{32}$/u.test(id);
+}
+
+export function pluginDisplayName(plugin: DeepReadonly<RuntimePlugin>) {
+  const name = plugin.manifest?.name || plugin.id;
+  return isPluginCopy(plugin.id)
+    ? t("syncExchange.pluginCopy", { name })
+    : name;
+}
 
 export function pluginManagementGroup(plugin: DeepReadonly<RuntimePlugin>) {
   return plugin.manifest?.kind ?? "tool";

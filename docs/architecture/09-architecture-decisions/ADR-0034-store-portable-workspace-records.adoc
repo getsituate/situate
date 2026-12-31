@@ -4,6 +4,7 @@
 Status:: Accepted
 Date:: 2026-12-18
 Refines:: <<adr-0031,Publish one Git history per workspace>>
+Refinement:: <<adr-0042>> applies the storage boundary to plugin reconciliation.
 
 == Context
 

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 2,
+  "id": "resume-workspace-sync",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-plugin-history",
+          "type": "important",
+          "platforms": ["macos"],
+          "title": "Update Situate on every device before opening your workspace",
+          "paragraphs": [
+            "The first time you open a workspace after this update, Situate moves plugin history into the workspace’s Git repository. Earlier versions can no longer open the upgraded folder. This also applies if you copy the folder to another device without syncing."
+          ]
+        },
+        {
+          "id": "resume-workspace-sync",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Continue syncing after partial updates",
+          "paragraphs": [
+            "If two devices change the same plugin independently, Situate can keep both versions and continue syncing. The copy starts disabled. Open it from synchronization settings to inspect the code, or remove it in Plugins.",
+            "If you delete a file on one device and edit it on another, sync saves the edit as a conflict copy without restoring the original. A running plugin can receive a code update without switching versions."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-plugin-history",
+          "type": "important",
+          "platforms": ["macos"],
+          "title": "Aktualisiere Situate auf allen Geräten, bevor du deinen Workspace öffnest",
+          "paragraphs": [
+            "Beim ersten Öffnen nach dem Update verschiebt Situate den Versionsverlauf deiner Plugins in das Git-Repository des Workspace. Ältere Versionen können den aktualisierten Ordner nicht mehr öffnen. Das gilt auch, wenn du ihn ohne Synchronisierung auf ein anderes Gerät kopierst."
+          ]
+        },
+        {
+          "id": "resume-workspace-sync",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Synchronisierung nach Teilaktualisierungen fortsetzen",
+          "paragraphs": [
+            "Wenn du dasselbe Plugin auf zwei Geräten unabhängig änderst, kann Situate beide Versionen behalten und weiter synchronisieren. Die Kopie ist zunächst deaktiviert. Du kannst sie in den Synchronisierungseinstellungen öffnen oder in der Plugin-Verwaltung deinstallieren.",
+            "Wenn du eine Datei auf einem Gerät löschst und auf einem anderen bearbeitest, speichert Situate die Änderung als Konfliktkopie. Das Original bleibt gelöscht. Laufende Plugins können Code-Updates empfangen, ohne die Version zu wechseln."
+          ]
+        }
+      ]
+    }
+  }
+}

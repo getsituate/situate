@@ -190,8 +190,8 @@ fn public_release_conversations_drafts_and_queues_survive_migration_and_reopen()
         drop(store);
         drop(lease);
         let state: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
-        assert_eq!(state["minimumAppVersion"], "2026.12.42");
-        assert_eq!(state["minimumReaderEpoch"], 4);
+        assert_eq!(state["minimumAppVersion"], "2026.12.73");
+        assert_eq!(state["minimumReaderEpoch"], 5);
         drop(device);
         let _device = ConversationDevice::prepare(root.path(), profile.path()).unwrap();
         let _reopened = prepare(root.path());
