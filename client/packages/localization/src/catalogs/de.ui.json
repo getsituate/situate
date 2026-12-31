@@ -1124,7 +1124,6 @@
   "pluginManagement.disableBody": "Code, Konfiguration und Daten des Plugins bleiben erhalten. Du kannst es später wieder aktivieren.",
   "pluginManagement.cancel": "Abbrechen",
   "pluginManagement.backToFiles": "Zurück zu den Dateien",
-  "pluginManagement.symbol": "◇",
   "pluginDevelopment.newTitle": "Neues Plugin",
   "pluginDevelopment.furtherTitle": "{plugin} weiterentwickeln",
   "plugins.checkPreview": "Plugin-Vorschau",
