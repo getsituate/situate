@@ -132,6 +132,13 @@ pub(super) fn install_portable(
             resolution: Some(resolution),
             ..checkpoint.old.clone()
         })?;
+        #[cfg(test)]
+        if super::INTERRUPT_BEFORE_CHAT_INSTALL
+            .try_with(|_| ())
+            .is_ok()
+        {
+            return Err(ExchangeError::ApplyInterrupted);
+        }
         install(root, id)?;
         #[cfg(test)]
         if super::INTERRUPT_CHAT_COMMIT.try_with(|_| ()).is_ok() {

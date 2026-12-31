@@ -1337,7 +1337,14 @@ async fn upgrading_after_deleting_an_interrupted_addition_does_not_restore_it() 
     }
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_before_installing_a_continuation_can_resume_it() {
+    partial_receive(Interruption::LegacyBeforeContinuation).await;
+}
+
 enum Interruption {
+    LegacyBeforeContinuation,
     LegacyDeleteAddition { edit_file: bool },
     LegacyDeleteUpdate,
     RetainedDraft,
@@ -1595,6 +1602,44 @@ async fn partial_receive(interruption: Interruption) {
             .update_conversation_metadata(&chat, chat.revision)
             .unwrap();
         drop(owner);
+        tls.stop().await;
+        return;
+    }
+    if matches!(interruption, Interruption::LegacyBeforeContinuation) {
+        use crate::sync_account::setup::exchange::{
+            INTERRUPT_BEFORE_CHAT_INSTALL, save_legacy_chat_intent,
+        };
+        let local = Storage::open(&root, "reader").unwrap();
+        let (result, ()) = tokio::join!(INTERRUPT_BEFORE_CHAT_INSTALL.scope((), run()), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        assert!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .is_none()
+        );
+        save_legacy_chat_intent(data, pin.scope);
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        assert_eq!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("first")
+        );
         tls.stop().await;
         return;
     }

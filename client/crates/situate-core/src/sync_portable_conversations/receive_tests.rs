@@ -72,6 +72,52 @@ fn equivalent_renames_keep_the_higher_revision_and_independent_archive_change() 
 }
 
 #[test]
+fn deletion_of_an_unchanged_saved_draft_is_independent_of_open_views() {
+    struct Open;
+    impl RetainedChat for Open {
+        fn has_draft(&self) -> io::Result<bool> {
+            Ok(false)
+        }
+    }
+    for open in [true, false] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let local = a.storage();
+        let remote = b.storage();
+        for store in [&local, &remote] {
+            store
+                .create_conversation_with_draft(
+                    "notes",
+                    "",
+                    "Shared".into(),
+                    Default::default(),
+                    None,
+                    false,
+                )
+                .unwrap();
+        }
+        let trees = ChatTrees::default();
+        let owner = std::sync::Arc::new(Open);
+        if open {
+            trees.watch_retained("notes", owner.clone());
+        }
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        remote.delete_conversation("notes").unwrap();
+        let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let step = step(
+            &trees.git_snapshot(&local, STREAM_LIMIT).unwrap(),
+            &base,
+            &deleted,
+        )
+        .unwrap();
+        assert!(step.copy_details().is_none());
+        step.install(&local, &trees).unwrap();
+        assert_eq!(snapshot(&local), snapshot(&remote));
+    }
+}
+
+#[test]
 fn a_retained_draft_protects_the_chat_even_after_deletion_was_planned() {
     struct Draft(std::sync::atomic::AtomicBool);
     impl RetainedChat for Draft {

@@ -2035,6 +2035,7 @@ async fn a_retained_draft_reopens_before_preserving_a_deleted_chat() {
     let reopened = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "chat");
     let owner = Owner::open(reopened).await.unwrap();
     assert_eq!(owner.snapshot().await.unwrap().record.draft, "Keep this");
+    assert_eq!(owner.has_unsent_input(), Some(false));
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

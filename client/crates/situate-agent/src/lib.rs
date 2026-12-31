@@ -118,6 +118,7 @@ pub struct Snapshot {
     pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
     pub draft_too_large: bool,
+    pub draft_stored: bool,
     pub message_entry_ids: Vec<String>,
     pub retained_run_id: Option<String>,
     pub reply_entry_id: Option<String>,
@@ -236,6 +237,9 @@ impl<H: Host> Owner<H> {
         let state = self.state.try_lock().ok()?;
         if self.is_busy() {
             return None;
+        }
+        if state.snapshot.draft_stored {
+            return Some(false);
         }
         let record = &state.snapshot.record;
         Some(

@@ -165,6 +165,16 @@ enum ChatAction {
 }
 
 impl ChatStep {
+    pub fn updates_existing_chat(&self) -> bool {
+        matches!(
+            self.action,
+            ChatAction::Change(ChatChange {
+                change: Change::Update(..),
+                ..
+            })
+        )
+    }
+
     pub fn retained_on_deletion(
         &self,
         snapshot: &ChatSnapshot,

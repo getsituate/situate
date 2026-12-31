@@ -34,6 +34,7 @@ pub(super) async fn load_state<H: Host>(
         snapshot: Snapshot {
             context_estimate: None,
             draft_too_large: false,
+            draft_stored: context.metadata.legacy_draft.is_some(),
             phase: if last_run.is_some_and(|run| run.state != "completed") {
                 Phase::Interrupted
             } else {

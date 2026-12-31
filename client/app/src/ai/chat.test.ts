@@ -1886,7 +1886,28 @@ test("a recovered draft can be shortened after creation rejects its size", async
   await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
 });
 
+test("an open synchronized draft is not recreated after deletion unless edited", async () => {
+  const initial = ensure();
+  initial.record.draft = "Already saved";
+  initial.draftStored = true;
+  const chat = await ready();
+  expect(chat.state.draft).toBe("Already saved");
+  snapshots.delete(key("scope", "chat"));
+  expect(
+    await workspaceConversations("scope").recoverMissingDraft(
+      "chat",
+      () => true,
+    ),
+  ).toBeUndefined();
+  expect(
+    mock.invoke.mock.calls.some(([name]) => name === "ai_create_conversation"),
+  ).toBe(false);
+});
+
 test("input recovered after a remote deletion survives closing and reopening without sending", async () => {
+  const initial = ensure();
+  initial.record.draft = "Already saved";
+  initial.draftStored = true;
   const chat = await ready();
   chat.state.draft = "Notes before deletion";
   snapshots.delete(key("scope", "chat"));

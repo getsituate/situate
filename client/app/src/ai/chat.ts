@@ -591,7 +591,20 @@ export function workspaceConversations(scope: string) {
       const { draft, draftAttachments, draftReferences, draftSelection } =
         session.state;
       let replacement: string | undefined;
-      if (draft || draftAttachments.length || draftReferences.length) {
+      const stored =
+        session.client.snapshot?.draftStored &&
+        sameInput(
+          {
+            text: draft,
+            attachments: draftAttachments,
+            references: draftReferences,
+          },
+          nativeDraft(session),
+        );
+      if (
+        !stored &&
+        (draft || draftAttachments.length || draftReferences.length)
+      ) {
         replacement = crypto.randomUUID();
         const replacementChat = workspaceChat(scope, replacement);
         const recovered = replacementChat.state;

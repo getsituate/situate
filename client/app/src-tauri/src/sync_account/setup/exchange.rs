@@ -319,6 +319,11 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
+tokio::task_local! {
+    pub(in crate::sync_account) static INTERRUPT_BEFORE_CHAT_INSTALL: ();
+}
+
+#[cfg(test)]
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
     cache: Caches,
@@ -619,6 +624,57 @@ async fn exchange_bound(
             .observed_chat_install(&digest)
             .map_err(io::Error::other)?;
     }
+    let plan_chat = |state: &cursor::Cursor,
+                     history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
+                     base,
+                     pending: Option<Integrated>| {
+        let Some(chats) = capture.snapshot.records.conversations.snapshot() else {
+            return Ok(None);
+        };
+        let partial = pending
+            .map(|target| {
+                let publication = log
+                    .git_target_for(&target.head.revision)
+                    .ok_or(ExchangeError::ApplyInterrupted)?;
+                Ok::<_, ExchangeError>((publication, target.domains.conversations))
+            })
+            .transpose()?;
+        Ok::<_, ExchangeError>(chats.plan_independent_change(
+            history,
+            state.previous_targets(log, |s| s.conversations == base),
+            situate_core::sync_portable_conversations::ChatBatch {
+                base,
+                partial,
+                completed: &state.completed_chats,
+            },
+            capture.staging.path(),
+            MAX_STAGED_BYTES,
+        )?)
+    };
+    // Older clients used the same intent for additions and continuations.
+    // Retry only when the signed target reproduces the recorded result
+    // by updating a chat that still exists.
+    if let Some(intent) = state.resolution
+        && intent.kind == ResolutionKind::ConversationAddition
+        && local.conversations == intent.before.conversations
+        && !intent.received_postimage_matches(local)
+        && receive_target_known(intent.predecessor)
+        && let (Some(stage), Some(integrated)) = (&git, state.integrated)
+        && let Some(step) = plan_chat(
+            &state,
+            &stage.git.history,
+            state
+                .receiving
+                .map_or(integrated.domains, |p| p.base)
+                .conversations,
+            (intent.predecessor != incoming).then_some(intent.predecessor),
+        )?
+        && step.updates_existing_chat()
+        && step.after == intent.after.conversations
+    {
+        state.resolution = None;
+        cursor.save(state.clone())?;
+    }
     if !received_chat
         && let Some(intent) = state.resolution
         && (state.discard_unapplied_resolution(local)
@@ -852,31 +908,12 @@ async fn exchange_bound(
             if local.conversations != incoming.domains.conversations
                 && chat_target.domains.conversations != base.conversations
             {
-                let mut step = if let Some(chats) = conversations.snapshot() {
-                    chats.plan_independent_change(
-                        &incoming_workspace.git.history,
-                        state.previous_targets(log, |s| s.conversations == base.conversations),
-                        situate_core::sync_portable_conversations::ChatBatch {
-                            base: base.conversations,
-                            completed: &state.completed_chats,
-                            partial: pending
-                                .map(|target| {
-                                    let publication = log
-                                        .git_target_for(&target.head.revision)
-                                        .ok_or(ExchangeError::ApplyInterrupted)?;
-                                    Ok::<_, ExchangeError>((
-                                        publication,
-                                        target.domains.conversations,
-                                    ))
-                                })
-                                .transpose()?,
-                        },
-                        capture.staging.path(),
-                        MAX_STAGED_BYTES,
-                    )?
-                } else {
-                    None
-                };
+                let mut step = plan_chat(
+                    &state,
+                    &incoming_workspace.git.history,
+                    base.conversations,
+                    pending,
+                )?;
                 if step.is_none() && pending.is_some() {
                     return Err(ExchangeError::ApplyInterrupted);
                 }
