@@ -7,6 +7,7 @@ import {
   loadModelCatalog,
   listConnections,
   refreshModels,
+  selectConnection,
   type Status,
 } from "../ai/api";
 import * as modelCatalog from "../ai/model-catalog";
@@ -29,6 +30,7 @@ vi.mock("../ai/api", async (original) => ({
   ...(await original<typeof import("../ai/api")>()),
   getStatus: vi.fn(),
   refreshModels: vi.fn(),
+  selectConnection: vi.fn(),
   loadModelCatalog: vi.fn(),
   listConnections: vi.fn().mockResolvedValue([]),
 }));
@@ -68,6 +70,7 @@ test("without an open workspace settings stay disabled and do not read storage",
   ).toBeDefined();
   expect(invoke).not.toHaveBeenCalled();
   expect(getStatus).not.toHaveBeenCalled();
+  expect(listConnections).not.toHaveBeenCalled();
 });
 test("without a selected connection, model settings are disabled without a read or retry error", async () => {
   vi.mocked(getStatus).mockResolvedValue({
@@ -548,6 +551,8 @@ test("a renewal notification during save preserves the confirmed edit and update
   finish();
   await flushPromises();
   expect(wrapper.emitted("saved")).toEqual([[saved]]);
+  expect(getStatus).toHaveBeenCalledTimes(2);
+  expect(listConnections).toHaveBeenCalledTimes(2);
   expect(
     wrapper.get("[id^='settings-inline-']").attributes("disabled"),
   ).toBeDefined();
@@ -659,8 +664,8 @@ test.each(["account", "provider"] as const)(
     });
   },
 );
-test("an open connection list reflects failed renewal and recovery only in its workspace", async () => {
-  const personal: Status = {
+function twoConnections() {
+  const first: Status = {
     config: {
       provider: "openai",
       endpoint: null,
@@ -672,12 +677,101 @@ test("an open connection list reflects failed renewal and recovery only in its w
     selectedModel: null,
     modelError: null,
   };
-  const work = {
-    ...personal,
-    config: { ...personal.config!, connectionId: "work" },
+  const second = {
+    ...first,
+    config: { ...first.config!, connectionId: "work" },
   };
-  vi.mocked(getStatus).mockResolvedValue(personal);
-  vi.mocked(listConnections).mockResolvedValue([personal, work]);
+  vi.mocked(getStatus).mockResolvedValue(first);
+  vi.mocked(listConnections).mockResolvedValue([first, second]);
+  return { first, second };
+}
+test("opening settings and changing the chat connection each read one shared snapshot", async () => {
+  const { second } = twoConnections();
+  const scope = "select-connection";
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  const select = wrapper.get<HTMLSelectElement>(".connections select");
+  expect(select.element.value).toBe("personal");
+  expect(getStatus).toHaveBeenCalledTimes(1);
+  expect(listConnections).toHaveBeenCalledTimes(1);
+  vi.mocked(selectConnection).mockResolvedValueOnce(second);
+  vi.mocked(getStatus).mockResolvedValue(second);
+  await select.setValue("work");
+  await flushPromises();
+  expect(selectConnection).toHaveBeenCalledWith(scope, "work");
+  expect(select.element.value).toBe("work");
+  expect(invoke).toHaveBeenLastCalledWith("ai_settings_load", {
+    scope,
+    connectionId: "work",
+  });
+  expect(getStatus).toHaveBeenCalledTimes(2);
+  expect(listConnections).toHaveBeenCalledTimes(2);
+});
+test("a delayed connection list cannot replace the next workspace's selection", async () => {
+  const { first, second } = twoConnections();
+  let finish!: (items: Status[]) => void;
+  vi.mocked(listConnections).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const wrapper = mount(AiSettings, {
+    props: { workspaceScope: "before-switch" },
+  });
+  await flushPromises();
+  expect(wrapper.get(".add-connection").attributes("disabled")).toBeDefined();
+  vi.mocked(getStatus).mockResolvedValue(second);
+  vi.mocked(listConnections).mockResolvedValue([second]);
+  await wrapper.setProps({ workspaceScope: "after-switch" });
+  await flushPromises();
+  const select = wrapper.get<HTMLSelectElement>(".connections select");
+  expect(select.element.value).toBe("work");
+  finish([first]);
+  await flushPromises();
+  expect(select.element.value).toBe("work");
+  expect(select.element.disabled).toBe(false);
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦ai.connections.selected⟧",
+  );
+});
+test("partial reload failures never leave a stale connection marked as ready", async () => {
+  const scope = "partial";
+  const { first, second } = twoConnections();
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  const work = () => wrapper.findAll(".connections li")[1].text();
+  expect(work()).toContain("⟦ai.connections.ready⟧");
+  vi.mocked(listConnections).mockRejectedValueOnce("native.ai.storage.busy");
+  changed({ payload: scope });
+  await flushPromises();
+  expect(work()).not.toContain("⟦ai.connections.ready⟧");
+  expect(work()).toContain("⟦ai.connections.unverified⟧");
+
+  vi.mocked(listConnections).mockResolvedValueOnce([
+    first,
+    { ...second, available: false, reason: "native.ai.access.rejected" },
+  ]);
+  vi.mocked(getStatus).mockRejectedValueOnce("native.ai.storage.busy");
+  changed({ payload: scope });
+  await flushPromises();
+  expect(work()).toContain("⟦native.ai.access.rejected⟧");
+  expect(wrapper.text()).not.toContain("⟦ai.connections.selected⟧");
+  expect(wrapper.get(".connections [role=alert]").text()).toContain(
+    "⟦native.ai.storage.busy⟧",
+  );
+  await wrapper.get(".connection-retry").trigger("click");
+  await flushPromises();
+  expect(work()).toContain("⟦ai.connections.ready⟧");
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+  expect(getStatus).toHaveBeenCalledTimes(4);
+  expect(listConnections).toHaveBeenCalledTimes(4);
+});
+
+test("an open connection list reflects failed renewal and recovery only in its workspace", async () => {
+  const { first: personal, second: work } = twoConnections();
   const wrapper = mount(AiSettings, { props: { workspaceScope: "garden" } });
   await flushPromises();
   const changed = listen.mock.calls.find(
@@ -693,6 +787,8 @@ test("an open connection list reflects failed renewal and recovery only in its w
   ]);
   changed({ payload: "elsewhere" });
   await flushPromises();
+  expect(getStatus).toHaveBeenCalledTimes(1);
+  expect(listConnections).toHaveBeenCalledTimes(1);
   expect(rows()[1]).toContain(ready);
   changed({ payload: "garden" });
   await flushPromises();
@@ -990,12 +1086,44 @@ test.each([true, false])(
     });
     await wrapper.get(".model-discovery button").trigger("click");
     await flushPromises();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(listConnections).toHaveBeenCalledTimes(2);
     expect(wrapper.get(".connections li").text()).toContain(`⟦${reason}⟧`);
     expect(wrapper.get("dialog[open] [role=alert]").text()).toBe(`⟦${reason}⟧`);
     expect(control().attributes("disabled")).toBeDefined();
   },
 );
 
+test("manual discovery and a concurrent renewal share one read of the latest access state", async () => {
+  const { first } = twoConnections();
+  const scope = "discovery-renewal";
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  const changed = listen.mock.calls.find(
+    ([name]) => name === "ai-models-changed",
+  )![1];
+  vi.mocked(refreshModels).mockImplementationOnce(async () => {
+    const blocked = {
+      ...first,
+      available: false,
+      reason: "native.ai.access.rejected",
+    };
+    vi.mocked(getStatus).mockResolvedValue(blocked);
+    vi.mocked(listConnections).mockResolvedValue([blocked]);
+    changed({ payload: scope });
+    return first;
+  });
+  await wrapper.get(".model-discovery button").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦native.ai.access.rejected⟧",
+  );
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+  expect(getStatus).toHaveBeenCalledTimes(2);
+  expect(listConnections).toHaveBeenCalledTimes(2);
+});
 test("a late model refresh cannot replace another workspace's catalog", async () => {
   const initial: Status = {
     config: { provider: "openai", endpoint: null, connectionId: "one" },
@@ -1072,6 +1200,8 @@ test("model refresh can update the catalog while a response is running", async (
   await button.trigger("click");
   await flushPromises();
   expect(refreshModels).toHaveBeenCalledWith("discovery-running", "work");
+  expect(getStatus).toHaveBeenCalledTimes(1);
+  expect(listConnections).toHaveBeenCalledTimes(2);
   expect(
     wrapper
       .find('[id^=settings-chat-model-] + select option[value="gpt-6.1-sol"]')
