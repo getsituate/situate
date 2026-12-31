@@ -917,7 +917,9 @@ mod tests {
                 .map_err(Into::into)
         }
         async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
-            self.storage.preserve_conversation_draft(draft)
+            self.storage
+                .preserve_conversation_draft("setup", draft)
+                .map(|_| ())
         }
         async fn check_draft_size(
             &self,

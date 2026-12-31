@@ -627,10 +627,22 @@ impl Host for NativeHost {
         .map_err(SaveFailure::from)
     }
     async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
-        self.with_storage(true, move |storage| {
-            storage.preserve_conversation_draft(draft)
-        })
-        .await
+        let source = self.conversation.clone();
+        let copy = self
+            .with_storage(true, move |storage| {
+                storage.preserve_conversation_draft(&source, draft)
+            })
+            .await?;
+        #[cfg(any(target_vendor = "apple", windows))]
+        crate::sync_account::setup::exchange::runtime::preserved_draft(
+            &self.context.app,
+            &self.context.scope,
+            &self.context.authorization,
+            copy,
+        );
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        let _ = copy;
+        Ok(())
     }
     async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
         self.with_storage(false, move |storage| {

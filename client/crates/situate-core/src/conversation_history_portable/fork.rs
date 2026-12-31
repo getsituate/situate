@@ -61,15 +61,19 @@ pub(crate) fn stage_fork(
         }
         let incoming: ConversationMetadata =
             serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-        // Each branch retains its own mode. Different plugin or origin
-        // associations are not interchangeable, even with matching history.
-        if !super::addition::compatible_mode(&metadata, &incoming, true)
+        // Independently preserved origins can split the same assignment.
+        // Keep each link with its own branch rather than rewriting either one.
+        let split_origin = title_copy.is_some() && competing_origins(&metadata, &incoming);
+        if !split_origin
+            && !super::addition::compatible_mode(&metadata, &incoming, true)
             && !super::addition::compatible_mode(&incoming, &metadata, true)
         {
             return Ok(None);
         }
         let fork_id = if let Some(copy) = title_copy.as_ref()
-            && (metadata.title != incoming.title || metadata.legacy_draft != incoming.legacy_draft)
+            && (split_origin
+                || metadata.title != incoming.title
+                || metadata.legacy_draft != incoming.legacy_draft)
             && if old.length <= next.length {
                 super::addition::matches_prefix(&mut old, &mut next)?
             } else {
@@ -151,6 +155,21 @@ pub(crate) fn stage_fork(
         id: fork_id,
         attachments: attachments.into_keys().collect(),
     }))
+}
+
+fn competing_origins(left: &ConversationMetadata, right: &ConversationMetadata) -> bool {
+    let (Some(a), Some(b)) = (&left.development, &right.development) else {
+        return false;
+    };
+    let copy = |id: &Option<String>| {
+        id.as_deref()
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok_and(|v| v.get_version_num() == 8))
+    };
+    a.version == b.version
+        && a.plugin_id == b.plugin_id
+        && a.origin_conversation_id != b.origin_conversation_id
+        && copy(&a.origin_conversation_id)
+        && copy(&b.origin_conversation_id)
 }
 
 fn divergent_child(

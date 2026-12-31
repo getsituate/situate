@@ -19,7 +19,13 @@ export interface ConversationInput {
   references: ContentReference[];
 }
 export type ConversationAction = { version: 1 } & (
-  | { type: "draft"; expected: ConversationInput; input: ConversationInput }
+  | {
+      type: "draft";
+      expected: ConversationInput;
+      input: ConversationInput;
+      retain?: boolean;
+      preserveExpected?: boolean;
+    }
   | { type: "submit"; input: ConversationInput; timestamp: number }
   | {
       type: "enqueue";

@@ -189,14 +189,11 @@ impl<H: Host> Owner<H> {
                         let base = persistence::stored_draft(&state.metadata)?;
                         if state.snapshot.draft_too_large || draft != base {
                             let incoming = actions::draft(&fresh.snapshot.record);
-                            if incoming != base
-                                && incoming != draft
-                                && incoming != Input::default()
-                                && let Some(input) = fresh.metadata.legacy_draft.clone()
+                            if incoming != base && incoming != draft && incoming != Input::default()
                             {
                                 // Adopting this revision would let a later local edit
                                 // replace an incoming draft the editor never saw.
-                                self.host.preserve_draft(input).await?;
+                                self.host.preserve_draft(json!(incoming)).await?;
                             }
                             fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             actions::set_draft(&mut fresh.snapshot.record, draft);

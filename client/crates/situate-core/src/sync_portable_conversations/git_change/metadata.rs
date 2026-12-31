@@ -14,7 +14,16 @@ pub(super) fn read(repo: &Repository, chat: Oid) -> io::Result<ConversationMetad
 pub(super) fn different_inputs(repo: &Repository, here: Oid, there: Oid) -> io::Result<bool> {
     let here = read(repo, here)?;
     let there = read(repo, there)?;
-    Ok(here.title != there.title || here.legacy_draft != there.legacy_draft)
+    Ok(here.title != there.title
+        || here.legacy_draft != there.legacy_draft
+        || here
+            .development
+            .as_ref()
+            .and_then(|d| d.origin_conversation_id.as_ref())
+            != there
+                .development
+                .as_ref()
+                .and_then(|d| d.origin_conversation_id.as_ref()))
 }
 
 fn rename_only(base: &ConversationMetadata, next: &ConversationMetadata) -> bool {

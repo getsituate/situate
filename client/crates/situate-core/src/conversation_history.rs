@@ -660,10 +660,40 @@ impl Storage {
         Ok(())
     }
 
-    pub fn preserve_conversation_draft(&self, draft: Value) -> Result<(), String> {
-        let mut copy = ConversationMetadata::new(uuid::Uuid::new_v4().to_string(), "");
+    pub fn preserve_conversation_draft(
+        &self,
+        source: &str,
+        draft: Value,
+    ) -> Result<String, String> {
+        // Hash portable references and the published ID, not device-local bindings.
+        let mut portable = draft.clone();
+        references(&mut portable, &self.scope, true)?;
+        #[cfg(any(target_vendor = "apple", windows))]
+        let ids = {
+            let _lock = self.lock_conversation(false)?;
+            let dir = self.conversations_directory(false)?.ok_or(CONFLICT)?;
+            portable::identities::for_directory(&dir).map_err(|_| INVALID)?
+        };
+        #[cfg(any(target_vendor = "apple", windows))]
+        let source = ids.wire(source);
+        let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, portable))
+            .map_err(|_| INVALID)?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        let id =
+            uuid::Builder::from_custom_bytes(digest.as_ref()[..16].try_into().expect("SHA-256"))
+                .into_uuid()
+                .to_string();
+        #[cfg(any(target_vendor = "apple", windows))]
+        let id = ids.physical(&id).to_owned();
+        let mut copy = ConversationMetadata::new(&id, "");
         copy.legacy_draft = Some(draft);
-        self.create_conversation_metadata(&copy).map(|_| ())
+        if let Err(error) = self.create_conversation_metadata(&copy) {
+            if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {
+                return Err(error);
+            }
+            self.confirm_conversation_creation(&id)?;
+        }
+        Ok(id)
     }
 
     pub fn check_conversation_draft_size(

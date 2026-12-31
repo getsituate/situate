@@ -123,7 +123,7 @@ interface Session {
   client: NativeConversation;
   draftBase: ConversationInput;
   writingDraft?: ConversationInput;
-  draftCopy?: { id: string; input: ConversationInput };
+  retainInitialDraft?: boolean;
   draftVersion: number;
   restoringDraft: boolean;
   draftTimer?: ReturnType<typeof setTimeout>;
@@ -1274,57 +1274,17 @@ export function workspaceChat(
     return current.selectionCompletion;
   }
 
-  async function preserveIncomingDraft(incoming: ConversationInput) {
-    const previous = current.draftCopy;
-    const id =
-      previous && sameInput(previous.input, incoming)
-        ? previous.id
-        : crypto.randomUUID();
-    current.draftCopy = { id, input: incoming };
-    let stored: ConversationRecord;
-    try {
-      stored = readConversationRecord(
-        await invoke("ai_create_conversation", {
-          scope,
-          id,
-          title: "",
-          initial: {
-            draft: incoming.text,
-            attachments: incoming.attachments,
-            references: incoming.references,
-          },
-        }),
-        id,
-      );
-    } catch (error) {
-      try {
-        stored = readConversationRecord(
-          await invoke("ai_conversation_read", { scope, conversation: id }),
-          id,
-        );
-      } catch {
-        throw error;
-      }
-    }
-    if (!sameInput(recordInput(stored), incoming))
-      throw new Error("native.ai.conversation.conflict");
-    if (!live()) throw new Error("plugins.workspaceUnavailable");
-    updateSummary(owner, stored, true);
-    current.draftCopy = undefined;
-    current.draftBase = incoming;
-  }
   async function writeDraft(
     expected: ConversationInput,
     value: ConversationInput,
   ) {
-    if (
+    const preserveExpected =
       !sameInput(expected, current.draftBase) &&
-      (expected.text ||
+      !!(
+        expected.text ||
         expected.attachments.length ||
-        expected.references.length)
-    ) {
-      await preserveIncomingDraft(expected);
-    }
+        expected.references.length
+      );
     current.writingDraft = value;
     try {
       await current.client.action({
@@ -1332,7 +1292,10 @@ export function workspaceChat(
         type: "draft",
         expected,
         input: value,
+        ...(preserveExpected ? { preserveExpected: true } : {}),
+        ...(current.retainInitialDraft ? { retain: true } : {}),
       });
+      current.retainInitialDraft = false;
     } finally {
       current.writingDraft = undefined;
     }
@@ -1475,6 +1438,7 @@ export function workspaceChat(
               current.creationAttempted = undefined;
               if (submitting && input && canStart()) {
                 // A message can fit in history even when it cannot fit in metadata.
+                current.retainInitialDraft = true;
                 current.initialConversation = {
                   ...current.initialConversation,
                   draft: "",

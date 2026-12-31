@@ -205,6 +205,71 @@ fn a_rename_and_an_independent_continuation_merge_in_both_directions() {
 }
 
 #[test]
+fn independent_origin_copies_keep_both_development_links() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let deleting = a.storage();
+    let local = b.storage();
+    let remote = c.storage();
+    for store in [&deleting, &local, &remote] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&deleting, STREAM_LIMIT).unwrap();
+    deleting.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&deleting, STREAM_LIMIT).unwrap();
+    for (store, title) in [(&local, "Local"), (&remote, "Remote")] {
+        rename(store, "retained", title);
+        step(&capture(store), &base, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    let receive = |store: &Storage, base: &ChatSnapshot, target: &ChatSnapshot| {
+        for _ in 0..6 {
+            let change = step(&capture(store), base, target).expect("receive both origins");
+            let complete = change.complete;
+            change.install(store, &ChatTrees::default()).unwrap();
+            if complete {
+                return;
+            }
+        }
+        panic!("origins did not converge");
+    };
+    receive(&local, &deleted, &published);
+    let joined = capture(&local);
+    published.install(&joined.open().unwrap()).unwrap();
+    receive(&remote, &published, &joined);
+    assert_eq!(snapshot(&local), snapshot(&remote));
+    for store in [&local, &remote] {
+        let mut titles = store
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .filter_map(|chat| {
+                store
+                    .read_conversation_metadata(&chat.id)
+                    .unwrap()
+                    .unwrap()
+                    .development
+            })
+            .map(|dev| {
+                store
+                    .read_conversation_metadata(dev.origin_conversation_id.as_deref().unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .title
+            })
+            .collect::<Vec<_>>();
+        titles.sort();
+        assert_eq!(titles, ["Local", "Remote"]);
+    }
+}
+
+#[test]
 fn a_development_chat_follows_its_preserved_origin_on_both_devices() {
     let a = Fixture::new();
     let b = Fixture::new();

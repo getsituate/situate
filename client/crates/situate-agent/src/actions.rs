@@ -13,6 +13,10 @@ enum Action {
     Draft {
         expected: Input,
         input: Input,
+        #[serde(default)]
+        retain: bool,
+        #[serde(default)]
+        preserve_expected: bool,
     },
     Submit {
         input: Input,
@@ -285,11 +289,20 @@ impl<H: Host> Owner<H> {
         }
         let mut record = state.snapshot.record.clone();
         match action {
-            Action::Draft { expected, input } => {
+            Action::Draft {
+                expected,
+                input,
+                retain,
+                preserve_expected,
+            } => {
                 if draft(&record) != expected {
                     return Err("native.ai.conversation.conflict".into());
                 }
-                if state.metadata.legacy_draft.is_some() || state.snapshot.draft_too_large {
+                if preserve_expected && expected != Input::default() && expected != input {
+                    self.host.preserve_draft(json!(expected)).await?;
+                }
+                if retain || state.metadata.legacy_draft.is_some() || state.snapshot.draft_too_large
+                {
                     self.save_retained_input(&mut state, &input).await?;
                     record.revision = state.metadata.revision;
                 }

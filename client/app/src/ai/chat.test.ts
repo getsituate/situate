@@ -274,9 +274,14 @@ async function native(
         attachments: record.runtime?.draftAttachments ?? [],
         references: record.runtime?.draftReferences ?? [],
       });
+      if (action.preserveExpected)
+        setDraft(ensure(scope, "preserved").record, action.expected);
+      if (action.retain || value.draftTooLarge)
+        value.draftTooLarge = action.input.text.length > 65536;
       setDraft(record, action.input);
     }
     if (action.type === "submit") {
+      value.draftTooLarge = false;
       record.messages.push({
         role: "user",
         content: action.input.text,
@@ -1487,19 +1492,17 @@ test("a failed draft copy cannot overwrite the incoming input", async () => {
   remote.record.draft = "Remote edit";
   publish(remote);
   mock.invoke.mockImplementation((command, args) =>
-    command === "ai_create_conversation"
+    command === "ai_conversation_action" && args.action.preserveExpected
       ? Promise.reject("storage unavailable")
       : native(command, args),
   );
   await expect(chat.saveDraft()).rejects.toBe("storage unavailable");
-  expect(actionCalls("draft")).toHaveLength(0);
+  expect(actionCalls("draft")).toHaveLength(1);
   expect(remote.record.draft).toBe("Remote edit");
   expect(chat.state.draft).toBe("Local edit");
   mock.invoke.mockImplementation(native);
-  await chat.saveDraft();
-  const ids = mock.invoke.mock.calls
-    .filter(([name]) => name === "ai_create_conversation")
-    .map(([, args]) => args.id);
+  await chat.retrySave();
+  const ids = actionCalls("draft").map(([, args]) => args.actionId);
   expect(ids).toHaveLength(2);
   expect(ids[0]).toBe(ids[1]);
   expect(
@@ -2262,6 +2265,32 @@ test.each([false, true])(
     await send;
   },
 );
+
+test("stopping a large first message keeps the input until it can be saved", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = workspaceChat("scope", id);
+  const text = "x".repeat(70 * 1024);
+  chat.state.draft = text;
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    const result = await native(command, args);
+    if (command === "ai_create_conversation") chat.abort();
+    return result;
+  });
+  await chat.send();
+  expect(actionCalls("submit")).toHaveLength(0);
+  expect(chat.state.draft).toBe(text);
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "native.ai.conversation.tooLargeToSave",
+  );
+  chat.state.draft = "Short";
+  await saveChatDrafts("scope");
+  expect(ensure("scope", id).record.draft).toBe("Short");
+});
 
 test("a first message can exceed the portable draft size without being truncated or sent twice", async () => {
   const id = (await workspaceConversations("scope").create())!;

@@ -336,7 +336,9 @@ impl Host for Fixture {
         Ok(saved)
     }
     async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
-        self.storage.preserve_conversation_draft(draft)
+        self.storage
+            .preserve_conversation_draft(&self.conversation, draft)
+            .map(|_| ())
     }
     async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
         self.storage.check_conversation_draft_size(metadata)
@@ -1874,12 +1876,13 @@ async fn a_large_first_input_round_trips_in_history_without_a_metadata_draft() {
     owner
         .apply(
             "write".into(),
-            json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":text}}),
+            json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":text},"retain":true}),
         )
         .await
         .unwrap();
+    assert!(owner.snapshot().await.unwrap().draft_too_large);
     owner.submit("send".into(), text.clone(), 10).await.unwrap();
-    owner.settled().await.unwrap();
+    assert!(!owner.settled().await.unwrap().draft_too_large);
     drop(owner);
     let reopened = Owner::open(host.clone())
         .await
@@ -1910,6 +1913,60 @@ async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
         owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":text},"input":{"text":"Short"}})).await.unwrap();
         assert_eq!(host.durable().draft, "Short");
     }
+}
+
+#[tokio::test]
+async fn a_cancelled_first_submission_can_be_shortened_and_reopened() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let large = "a".repeat(70 * 1024);
+    let result=owner.apply("cancel".into(),json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":large},"retain":true})).await.unwrap();
+    assert!(result.draft_too_large);
+    let saved = owner
+        .apply(
+            "shorten".into(),
+            json!({"version":1,"type":"draft","expected":{"text":large},"input":{"text":"Short"}}),
+        )
+        .await
+        .unwrap();
+    assert!(!saved.draft_too_large);
+    drop(owner);
+    assert_eq!(host.durable().draft, "Short");
+}
+
+#[tokio::test]
+async fn repeated_draft_preservation_on_two_devices_produces_one_identity() {
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", "Shared".into()).await.unwrap();
+        owner.checkpoint_retained_draft().await.unwrap();
+        owner.apply("write".into(),json!({"version":1,"type":"draft","expected":{"text":"Shared"},"input":{"text":"Local"},"preserveExpected":true})).await.unwrap();
+        assert_eq!(host.durable().draft, "Local");
+        assert_eq!(
+            host.storage
+                .list_conversations_for_navigation()
+                .unwrap()
+                .len(),
+            2
+        );
+        for _ in 0..2 {
+            host.preserve_draft(json!({"text":"Shared","attachments":[],"references":[]}))
+                .await
+                .unwrap();
+        }
+        let copies = host
+            .storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .filter(|chat| chat.id != "chat")
+            .collect::<Vec<_>>();
+        assert_eq!(copies.len(), 1);
+        ids.push(copies[0].id.clone());
+    }
+    assert_eq!(ids[0], ids[1]);
 }
 
 #[tokio::test]
