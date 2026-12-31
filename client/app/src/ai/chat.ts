@@ -542,6 +542,26 @@ export function workspaceConversations(scope: string) {
     isLocalDraft(id: string): boolean {
       return owner.sessions.get(id)?.state.ephemeral === true;
     },
+    draftsOutsidePage(listed: ReadonlySet<string>): string[] {
+      const ids: string[] = [];
+      for (const [id, session] of owner.sessions) {
+        if (listed.has(id) || session.deletion || session.state.ephemeral)
+          continue;
+        const state = session.state;
+        if (
+          state.draft ||
+          state.draftAttachments.length ||
+          state.draftReferences.length ||
+          state.attachmentBusy ||
+          state.submitting ||
+          state.unsaved ||
+          ownsDictation(scope, id) ||
+          pendingDictation(scope, id)
+        )
+          ids.push(id);
+      }
+      return ids;
+    },
     async recoverMissingDraft(
       id: string,
       current: () => boolean,

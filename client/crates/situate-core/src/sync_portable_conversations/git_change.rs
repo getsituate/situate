@@ -854,12 +854,26 @@ fn next_chat(
     } else {
         false
     };
+    // A new assignment belongs to the published branch. Install its parent
+    // first so localization sees the final alias instead of the local branch.
+    let mut incoming_dependents = std::collections::BTreeSet::new();
+    for change in pending.values() {
+        if change.current.is_none()
+            && let Some(next) = change.next
+            && let Some(parent) = deletion::origin(repo, next)?
+            && pending.get(&parent).is_some_and(|origin| {
+                origin.diverged && origin.current.is_some() && origin.next.is_some()
+            })
+        {
+            incoming_dependents.insert(change.id.clone());
+        }
+    }
     let complete = pending.len() == 1 && !waiting && !follow_up;
     let settled = pending.is_empty() && !waiting;
     if let Some(mut change) = pending
         .into_values()
         // Preserve children before an alias changes the tree used for their copy ID.
-        .filter(|chat| !origins.contains(&chat.id))
+        .filter(|chat| !origins.contains(&chat.id) && !incoming_dependents.contains(&chat.id))
         // A split installs both IDs. Adding the published copy first would
         // occupy its destination. Recheck it afterwards for subsequent edits.
         .min_by_key(|chat| {

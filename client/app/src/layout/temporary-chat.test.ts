@@ -28,6 +28,7 @@ vi.mock("../ai/chat", () => ({
   workspaceConversations: () => ({
     state: chats.summaries,
     openedTitle: () => undefined,
+    draftsOutsidePage: () => [],
     recoverMissingDraft: async () => undefined,
     isLocalDraft: (id: string) => chats.sessions.get(id)?.ephemeral === true,
   }),

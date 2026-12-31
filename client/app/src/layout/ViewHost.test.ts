@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
+import { emptyRuntime } from "../ai/queue-runtime";
 import { dictateDraft } from "../dictation/draft";
 import {
   dictation,
@@ -239,6 +240,46 @@ it("waits for the dictation result even when the native owner has just finished"
   expect(workspaceChat("workspace", draft).state.draft).toBe(
     "Plant the seeds.",
   );
+});
+
+it("recovers input after the originating tab has closed", async () => {
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "layout_load") return { revision: null, data: null };
+    if (command === "ai_conversation_title") return null;
+    if (command === "ai_create_conversation") {
+      const { id, title, initial } = args as {
+        id: string;
+        title: string;
+        initial: { draft: string };
+      };
+      return {
+        id,
+        title,
+        version: 2,
+        revision: 0,
+        draft: initial.draft,
+        messages: [],
+        runtime: emptyRuntime(),
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  chat.state.draft = "Notes from a closed tab";
+  inventory.conversations = [];
+  await flushPromises();
+  expect(inventory.conversations).toHaveLength(1);
+  const next = inventory.conversations[0]!.id;
+  expect(next).not.toBe("garden");
+  expect(workspaceChat("workspace", next).state.draft).toBe(
+    "Notes from a closed tab",
+  );
+  await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
 });
 
 it("keeps recovered input in the same pane and blocks close when saving fails", async () => {

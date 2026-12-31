@@ -181,6 +181,7 @@ function createWorkspaceUi(workspaceId: string) {
         }),
       ),
     );
+    for (const id of inventory.draftsOutsidePage(durable)) retained.add(id);
     for (const id of retainedTitles.keys())
       if (!retained.has(id) || deletedConversationIds.has(id))
         retainedTitles.delete(id);

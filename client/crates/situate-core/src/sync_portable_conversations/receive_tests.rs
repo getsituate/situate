@@ -740,6 +740,60 @@ fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
 }
 
 #[test]
+fn an_incoming_assignment_stays_with_its_published_continuation() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let child = "00000000-2222-4333-8444-555555555555";
+    for store in [&local, &remote] {
+        development_chat(store);
+        append_messages(store, ["start".into()]);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    append_messages(&local, ["local".into()]);
+    append_messages(&remote, ["remote".into()]);
+    remote
+        .create_development_conversation(child, "garden", Some(DEVELOPMENT), "Child", "", "")
+        .unwrap();
+    let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for _ in 0..3 {
+        let plan = step(&capture(&local), &base, &incoming).expect("receive both branches");
+        let done = plan.complete;
+        plan.install(&local, &ChatTrees::default()).unwrap();
+        if done {
+            break;
+        }
+    }
+    let check = |store: &Storage| {
+        let assignment = store.read_conversation_metadata(child).unwrap().unwrap();
+        let parent = assignment
+            .development
+            .unwrap()
+            .origin_conversation_id
+            .unwrap();
+        assert_eq!(
+            store
+                .read_conversation_metadata(&parent)
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("remote")
+        );
+    };
+    check(&local);
+    let merged = capture(&local);
+    incoming.install(&merged.open().unwrap()).unwrap();
+    let plan = step(&capture(&remote), &incoming, &merged).unwrap();
+    assert!(plan.complete);
+    plan.install(&remote, &peer).unwrap();
+    check(&remote);
+    assert_eq!(capture(&remote).digest(), merged.digest());
+}
+
+#[test]
 fn a_title_fork_keeps_its_dependent_on_all_three_devices() {
     let a = Fixture::new();
     let b = Fixture::new();
