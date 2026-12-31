@@ -113,6 +113,7 @@ test("Website layout, navigation and interactions", async () => {
       await reel.locator(".day-list").innerText(),
       /Maya Chen · Daniel Brooks[\s\S]*Alex Reed[\s\S]*Sarah Miller[\s\S]*James Wilson/,
     );
+    assert.equal(await reel.locator(".day-art:visible").count(), 4);
     const fits = await reel.evaluate((el) => {
       const area = el.querySelector(".reel-window").getBoundingClientRect();
       return [...el.querySelectorAll(".day-event")].every((event) => {
@@ -403,7 +404,7 @@ test("Website layout, navigation and interactions", async () => {
     await press("Skip to result");
     assert.ok(await today.isVisible());
     assert.match(await result.innerText(), /Today is ready/);
-    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    assert.ok(await demo.locator(".day-list").isHidden());
     await press("Start over");
     await start();
     await press("Start over");
@@ -438,14 +439,14 @@ test("Website layout, navigation and interactions", async () => {
     assert.match(await call.innerText(), /Maya Chen and Daniel Brooks/);
     await today.press("Enter");
     assert.match(
-      await demo.locator(".demo-heading:visible").innerText(),
+      await demo.locator(".day-heading").innerText(),
       /Microsoft 365/,
     );
     await press("Adapt plugin");
     await press("What I promised each person");
     await page.clock.runFor(1500);
     assert.ok(await result.isHidden());
-    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    assert.ok(await demo.locator(".day-list").isHidden());
     await page.emulateMedia({ reducedMotion: "reduce" });
     await result.waitFor();
     assert.match(await result.innerText(), /I updated Today/);
@@ -455,7 +456,7 @@ test("Website layout, navigation and interactions", async () => {
     );
     await today.press("Enter");
     assert.match(
-      await demo.locator(".demo-agenda").innerText(),
+      await demo.locator(".day-list").innerText(),
       /Send Daniel the final crop sizes/,
     );
     checks += 1;
@@ -497,6 +498,21 @@ test("Website layout, navigation and interactions", async () => {
     );
   }
 
+  async function agendaSnapshot(view) {
+    const labels = await view
+      .locator(".day-title, .day-date, .day-event")
+      .allInnerTexts();
+    const cards = await view.locator(".day-card").evaluateAll((items) =>
+      items.map((card) => ({
+        color: getComputedStyle(card).backgroundColor,
+        accent: getComputedStyle(card).borderLeftColor,
+        illustrated:
+          card.querySelector(".day-art").getBoundingClientRect().width > 0,
+      })),
+    );
+    return { labels, cards };
+  }
+
   async function tryMeetingDemo(page, width) {
     const trial = page.locator("#try");
     const demo = trial.locator(".meeting-demo");
@@ -527,7 +543,7 @@ test("Website layout, navigation and interactions", async () => {
       await demo.locator(".demo-result:visible").innerText(),
       /Today is ready/,
     );
-    assert.ok(await demo.locator(".demo-agenda").isHidden());
+    assert.ok(await demo.locator(".day-list").isHidden());
     const next = demo.locator(
       width <= 880 ? '[data-action="menu"]' : '.demo-sidebar [data-go="today"]',
     );
@@ -546,12 +562,22 @@ test("Website layout, navigation and interactions", async () => {
     );
     await navigate("Today");
     assert.ok(await tip.isHidden());
-    assert.equal(await demo.locator(".demo-event:visible").count(), 4);
+    const rows = demo.locator("button.day-event");
+    assert.equal(await rows.count(), 4);
+    const preview = await agendaSnapshot(page.locator(".reel-board"));
+    assert.deepEqual(await agendaSnapshot(demo), preview);
+    assert.equal(await demo.locator(".day-detail:visible").count(), 4);
     assert.match(
-      await demo.locator(".demo-heading:visible").innerText(),
+      await demo.locator(".day-heading").innerText(),
       /Google Calendar/,
     );
     await press(/Website launch/);
+    const illustration = (locator) =>
+      locator.locator(".day-art").evaluate((svg) => svg.innerHTML);
+    assert.equal(
+      await illustration(demo.locator(".demo-heading:visible")),
+      await illustration(rows.first()),
+    );
     const guests = demo.locator(".demo-guest:visible");
     assert.equal(await guests.count(), 2);
     assert.match(
@@ -596,13 +622,16 @@ test("Website layout, navigation and interactions", async () => {
       /I updated Today/,
     );
     await navigate("Today");
-    const rows = demo.locator(".demo-event");
     assert.match(await rows.first().innerText(), /Send Maya.*Send Daniel/);
     assert.match(await rows.last().innerText(), /uncoated paper/);
     await press(/Coffee with James/);
     assert.match(
       await demo.getByRole("status").innerText(),
       /applies to every meeting/,
+    );
+    await press("Go back");
+    assert.ok(
+      await rows.last().evaluate((el) => el === document.activeElement),
     );
     await navigate("Files");
     await browseMeetingFiles(demo, width);
@@ -613,11 +642,12 @@ test("Website layout, navigation and interactions", async () => {
     await navigate("Today");
     assert.match(await rows.last().innerText(), /short first print run/);
     assert.doesNotMatch(await rows.last().innerText(), /uncoated paper/);
+    assert.deepEqual(await agendaSnapshot(demo), preview);
     await inspect(page, `meeting/agenda-${width}`);
     await press("Adapt plugin");
     await press("Just the names");
     await navigate("Today");
-    assert.equal(await demo.locator(".demo-detail:visible").count(), 0);
+    assert.equal(await demo.locator(".day-detail:visible").count(), 0);
     if (width > 880) await press("Enter full screen");
     const more = demo
       .locator(".tab-header")

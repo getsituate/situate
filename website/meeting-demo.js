@@ -160,7 +160,7 @@
       case "adapt":
         return [step, page.querySelector(".question-options")];
       case "today":
-        return [rule || step, page.querySelector(".demo-event")];
+        return [rule || step, page.querySelector(".day-event")];
       case "meeting": {
         const links = [...page.querySelectorAll(".demo-link")];
         const area = page.querySelector(".demo-guests").getBoundingClientRect();
@@ -233,7 +233,7 @@
         .closest(".demo-composer, .question-prompt")
         ?.getBoundingClientRect() ?? rect;
     const above = avoid.top - height - 8;
-    const agenda = target.closest(".demo-agenda")?.getBoundingClientRect();
+    const agenda = target.closest(".day-list")?.getBoundingClientRect();
     const beside = rect.left - 18 - width;
     const after = rect.right + 18;
     let x = Math.min(
@@ -410,8 +410,9 @@
     page.hidden = false;
     displayFiles();
     context.hidden = !page.querySelector(".demo-chat");
-    const scroller = page.querySelector(".demo-guests") ?? page;
-    scroller.scrollTop = 0;
+    page.scrollTop = 0;
+    const guests = page.querySelector(".demo-guests");
+    if (guests) guests.scrollTop = 0;
     updateNavigation();
     updateHint();
     if (demo.hidden) return;
@@ -431,13 +432,14 @@
 
   function adapt(option) {
     rule = option?.dataset.rule;
-    const detail = { promises: "promise", topics: "topic" }[rule];
+    const mode = rule ?? "topics";
+    const detail = { promises: "promise", topics: "topic" }[mode];
     for (const row of demo.querySelectorAll("[data-detail]"))
       row.hidden = row.dataset.detail !== detail;
     for (const choice of demo.querySelectorAll("[data-rule]"))
-      choice.hidden = choice.dataset.rule === (rule || "simple");
+      choice.hidden = choice.dataset.rule === mode;
     const label = find(".demo-rule");
-    label.hidden = !detail;
+    label.hidden = mode === "topics";
     label.textContent = option?.textContent.trim() || "";
   }
 
@@ -591,7 +593,7 @@
     else if (destination) go(destination);
     else if (action === "back" || action === "forward") {
       const source =
-        page.dataset.step === "file" && action === "back"
+        action === "back" && ["file", "meeting"].includes(page.dataset.step)
           ? page.dataset.screen
           : null;
       position += action === "back" ? -1 : 1;

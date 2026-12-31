@@ -44,6 +44,7 @@ async function copyWebsiteBuilder(directory) {
     "site.mjs",
     "hero.mjs",
     "meeting-demo.mjs",
+    "today.mjs",
     "hiking-dashboard.mjs",
     "../client/packages/ui/src/icons.ts",
     "components.mjs",
@@ -235,6 +236,7 @@ test("preview serves the landing page at the root and only public assets", async
     "/components.mjs",
     "/hero.mjs",
     "/meeting-demo.mjs",
+    "/today.mjs",
     "/hiking-dashboard.mjs",
     "/client/packages/ui/src/icons.ts",
     "/legal/messages.en.json",
@@ -261,6 +263,7 @@ test("preview serves the landing page at the root and only public assets", async
     "hero.css",
     "meeting-demo.js",
     "meeting-demo.css",
+    "today.css",
     "plugin-examples.css",
     "briefing.js",
     "travel-story.css",
@@ -1029,16 +1032,24 @@ test("landing turns a morning question into a reusable agenda before the plugin 
     /sample data|simulated|scripted|limit access|no sign-in|\bdownload="/i,
   );
   assert.match(stage, /Studio — Situate/);
-  const appointments = [
-    ...hero.matchAll(
-      /<time>(\d\d:\d\d)<\/time>\s*<div>\s*<strong>([^<]+)<\/strong>\s*<span>([^<]+)<\/span>/g,
-    ),
-  ];
-  assert.equal(appointments.length, 4);
-  for (const [, time, title, guests] of appointments) {
-    for (const value of [time, title, ...guests.split(" · ")])
-      assert.ok(stage.includes(value), value);
-  }
+  const appointments = (section) =>
+    section.match(
+      /<time>\d\d:\d\d<\/time>[\s\S]*?data-detail="topic">[^<]+<\/span>/g,
+    );
+  const preview = appointments(hero);
+  assert.equal(preview.length, 4);
+  assert.deepEqual(appointments(stage), preview);
+  const illustrations = preview.map(
+    (card) =>
+      card.match(
+        /<svg class="day-art"[^>]*aria-hidden="true">([\s\S]+?)<\/svg>/,
+      )[1],
+  );
+  assert.equal(new Set(illustrations).size, 4);
+  assert.match(
+    preview[0],
+    /Maya approved the layout\. Daniel picked frames 8 and 12/,
+  );
   assert.match(trial, /href="\/guides\/connect-your-calendar.html"/);
   assert.doesNotMatch(
     trial,
@@ -1059,7 +1070,10 @@ test("landing turns a morning question into a reusable agenda before the plugin 
   assert.equal(new Set(notes).size, 10);
   assert.deepEqual(files.sort(), notes.sort());
   assert.equal([...trial.matchAll(/data-calendar="/g)].length, 2);
-  assert.equal([...trial.matchAll(/class="demo-event"/g)].length, 4);
+  assert.equal(
+    [...trial.matchAll(/<button type="button" class="day-event /g)].length,
+    4,
+  );
   const screens = [...trial.matchAll(/data-screen="([^"]+)"/g)].map(
     (match) => match[1],
   );
@@ -1344,6 +1358,7 @@ test("static build removes retired pages and assets from reused output", async (
     for (const absent of [
       "messages.en.json",
       "meeting-demo.mjs",
+      "today.mjs",
       "hiking-dashboard.mjs",
       "hub.css",
       "system",
@@ -1453,6 +1468,7 @@ test("built preview serves the generated files and excludes sources and escaping
     "hero.js",
     "hero.css",
     "meeting-demo.css",
+    "today.css",
     "meeting-demo.js",
     "plugin-examples.css",
     "briefing.js",

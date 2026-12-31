@@ -1,20 +1,4 @@
-import { icons } from "../client/packages/ui/src/icons.ts";
-
-export const meetings = [
-  {
-    id: "launch",
-    folder: "website",
-    time: "09:00",
-    guests: ["maya", "daniel"],
-  },
-  { id: "catering", folder: "workshop", time: "11:00", guests: ["alex"] },
-  { id: "briefing", folder: "portraits", time: "14:30", guests: ["sarah"] },
-  { id: "coffee", folder: "book", time: "16:00", guests: ["james"] },
-];
-
-export function icon(name) {
-  return `<svg class="situate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
-}
+import { meetings, icon, meetingMotif, renderToday } from "./today.mjs";
 
 export function renderMeetingDemo(text) {
   const t = (id) => text(`demo.${id}`);
@@ -146,15 +130,6 @@ export function renderMeetingDemo(text) {
         <div class="file-status">${t("markdown")}<span>${t("readOnly")}</span></div>
       </div>
     </div>`;
-  const event = ({ id, time, guests }) => `
-    <button type="button" class="demo-event" data-go="${id}">
-      <time>${time}</time>
-      <span><b>${t(id)}</b>
-        <span>${guests.map((person) => t(`${person}.name`)).join(" · ")}</span>
-        ${["topic", "promise"].map((field) => `<span class="demo-detail" data-detail="${field}" hidden>${guests.map((person) => t(`${person}.${field}`)).join(" ")}</span>`).join("")}
-      </span>
-      ${icon("forward")}
-    </button>`;
   const adapt = `<button type="button" class="demo-adapt" data-go="adapt">${icon("plugins")} ${t("change")}</button>`;
   const call = (name, symbol) => `
     <details class="demo-call" data-beat hidden>
@@ -295,17 +270,7 @@ export function renderMeetingDemo(text) {
             ${screen("changed", t("adaptTitle"), "changed", work(true))}
             ${screen("views", t("newTab"), "views", `<div class="demo-picker"><h3>${t("tools")}</h3>${views}${chatLink}</div>`)}
             ${screen("plugins", t("plugins"), "plugins", `<div class="demo-picker"><h3>${t("plugins")}</h3>${chatLink}<div data-installed hidden><h4>${t("today")}</h4>${adapt}</div></div>`)}
-            ${screen(
-              "today",
-              t("today"),
-              "today",
-              `
-              <div class="demo-heading">
-                <div><h3>${t("date")}</h3><span data-provider></span><strong class="demo-rule" hidden></strong></div>
-                ${adapt}
-              </div>
-              <div class="demo-agenda">${meetings.map(event).join("")}</div>`,
-            )}
+            ${screen("today", t("today"), "today", renderToday(text, adapt))}
             ${meetings
               .map((item) =>
                 screen(
@@ -313,7 +278,7 @@ export function renderMeetingDemo(text) {
                   t("today"),
                   "meeting",
                   `
-              <div class="demo-heading">${eventTitle(item)}${adapt}</div>
+              <div class="demo-heading day-${item.id}">${meetingMotif(item.id)}${eventTitle(item)}${adapt}</div>
               <div class="demo-guests">${item.guests.map(guest).join("")}</div>`,
                 ),
               )

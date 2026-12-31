@@ -1,21 +1,8 @@
-import { meetings, icon } from "./meeting-demo.mjs";
+import { icon, renderToday } from "./today.mjs";
 
 export function renderHeroPreview(text) {
   const d = (key) => text("demo." + key);
   const t = (key) => text("hero.scene." + key);
-  const agenda = meetings
-    .map(
-      ({ id, time, guests }) => `
-    <div class="day-event day-${id}">
-      <time>${time}</time>
-      <div>
-        <strong>${d(id)}</strong>
-        <span>${guests.map((person) => d(person + ".name")).join(" · ")}</span>
-        <div>${id === "launch" ? t(id) : d(guests[0] + ".topic")}</div>
-      </div>
-    </div>`,
-    )
-    .join("");
   const calendar = icon("calendar");
   const spark = `<svg class="reel-spark" viewBox="0 0 52 54" fill="currentColor">
     <path d="M22 4Q22 26 3 28Q22 29 22 51Q24 29 42 28Q24 26 22 4Z"/>
@@ -81,10 +68,7 @@ export function renderHeroPreview(text) {
           <div class="reel-pane">
             ${chat}${build}
             <div class="reel-field">${icon("plus")}<span>${d("message")}</span>${icon("mic")}${icon("arrow")}</div>
-            <div class="reel-board">
-              <div class="reel-title">${calendar}${d("today")}<span>${d("date")}</span></div>
-              <div class="day-list">${agenda}</div>
-            </div>
+            <div class="reel-board">${renderToday(text)}</div>
           </div>
         </div>
         ${thought}
