@@ -210,6 +210,112 @@ fn an_identical_rename_can_be_acknowledged_after_a_local_continuation() {
     assert_eq!(capture(&local).digest(), here.digest());
 }
 
+fn append_image(remote: &Storage, tip: &str) -> String {
+    let chat = remote
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    let image = remote
+        .put_attachment("image/gif", "design.gif", IMAGE)
+        .unwrap();
+    let message = crate::conversation_history::HistoryEntry::new(
+        tip,
+        chat.selected_entry_id,
+        "message",
+        json!({"message":{"role":"user","timestamp":1,"content":[
+            {"type":"image","mimeType":"image/gif","data":format!("attachment:{}", image.id)}
+        ]}}),
+    );
+    remote
+        .append_conversation_entries(DEVELOPMENT, chat.revision, &[message], Some(tip))
+        .unwrap();
+    image.id
+}
+
+#[test]
+fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+        append_messages(store, ["start".into()]);
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let action = crate::conversation_history::HistoryEntry::new(
+        "rename-entry",
+        Some("start".into()),
+        "action",
+        json!({"actionId":"rename","action":{"version":1,"type":"renameTitle","expected":"Garden","title":"My garden"}}),
+    );
+    local
+        .append_conversation_entries(
+            DEVELOPMENT,
+            1,
+            std::slice::from_ref(&action),
+            Some("rename-entry"),
+        )
+        .unwrap();
+    rename(&local, DEVELOPMENT, "My garden");
+    append_messages(&remote, ["one".into()]);
+    append_image(&remote, "two");
+    let branch = reconstruct_stream(
+        snapshot(&remote).0.as_slice(),
+        &std::env::temp_dir(),
+        STREAM_LIMIT,
+    )
+    .unwrap();
+    let renamed = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let continued = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for (store, here, there) in [
+        (&local, &renamed, &continued),
+        (&remote, &continued, &renamed),
+    ] {
+        let change = step(here, &base, there).expect("merge the rename action");
+        assert!(change.complete && change.copy_details().is_none());
+        change.install(store, &ChatTrees::default()).unwrap();
+        let chat = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chat.title, "My garden");
+        assert_eq!(chat.selected_entry_id.as_deref(), Some("two"));
+        assert_eq!(
+            store
+                .read_conversation_entry(DEVELOPMENT, "rename-entry")
+                .unwrap()
+                .as_ref(),
+            Some(&action)
+        );
+        let installed = capture(store);
+        let receipt = step(&installed, &base, there).expect("recognize the merge");
+        assert_eq!(receipt.after, installed.digest());
+    }
+    assert_eq!(snapshot(&local), snapshot(&remote));
+    let writer = open_records(&branch, "writer").unwrap();
+    let peer = ChatTrees::default();
+    let prior = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    assert_eq!(continued.digest(), prior.digest());
+    append_messages(&writer, ["three".into()]);
+    let later = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    let change = step(&capture(&local), &prior, &later).expect("receive another message");
+    assert!(change.complete && change.copy_details().is_none());
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(
+        local
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+            .selected_entry_id
+            .as_deref(),
+        Some("three")
+    );
+}
+
 #[test]
 fn a_rename_and_an_independent_continuation_merge_in_both_directions() {
     let a = Fixture::new();
@@ -499,7 +605,7 @@ fn both_development_branches_follow_an_independently_preserved_origin() {
             let plan = capture(&local)
                 .plan_batch(
                     incoming.open().unwrap().path(),
-                    base.tree,
+                    (base.tree, std::iter::empty()),
                     (incoming.tree, &incoming.verified),
                     &std::env::temp_dir(),
                     STREAM_LIMIT,
@@ -569,7 +675,7 @@ fn opposing_deletions_keep_the_child_linked_to_the_retained_origin() {
             let plan = capture(store)
                 .plan_batch(
                     incoming.open().unwrap().path(),
-                    base.tree,
+                    (base.tree, std::iter::empty()),
                     (incoming.tree, &incoming.verified),
                     &std::env::temp_dir(),
                     STREAM_LIMIT,
@@ -1495,7 +1601,7 @@ fn deleting_an_installed_alias_does_not_restore_the_copy_during_a_partial_receiv
     let next = capture(&local)
         .plan_batch(
             published.open().unwrap().path(),
-            base.tree,
+            (base.tree, std::iter::empty()),
             (published.tree, &published.verified),
             &std::env::temp_dir(),
             STREAM_LIMIT,
@@ -1540,27 +1646,7 @@ fn receive_relinked_origin(diverge: bool) {
         .unwrap()
         .install(&remote, &peer)
         .unwrap();
-    let append_image = |remote: &Storage, tip: &str| {
-        let chat = remote
-            .read_conversation_metadata(DEVELOPMENT)
-            .unwrap()
-            .unwrap();
-        let image = remote
-            .put_attachment("image/gif", "design.gif", IMAGE)
-            .unwrap();
-        let message = crate::conversation_history::HistoryEntry::new(
-            tip,
-            chat.selected_entry_id,
-            "message",
-            json!({"message":{"role":"user","timestamp":1,"content":[
-                {"type":"image","mimeType":"image/gif","data":format!("attachment:{}", image.id)}
-            ]}}),
-        );
-        remote
-            .append_conversation_entries(DEVELOPMENT, chat.revision, &[message], Some(tip))
-            .unwrap();
-        image.id
-    };
+
     let image = diverge.then(|| append_image(&remote, "remote"));
     if !diverge {
         remote.set_conversation_archived(DEVELOPMENT, true).unwrap();
@@ -2616,6 +2702,53 @@ fn multiple_deletions_leave_a_local_addition_and_skip_a_shared_deletion() {
     }
     remote.create_conversation("mine", "Draft").unwrap();
     assert_eq!(snapshot(&local), snapshot(&remote));
+}
+
+#[test]
+fn a_later_publication_advances_the_preserved_continuation_in_place() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+        append_messages(store, ["start".into()]);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    local.delete_conversation(DEVELOPMENT).unwrap();
+    append_messages(&remote, ["first".into()]);
+    let first = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let change = step(&capture(&local), &base, &first).unwrap();
+    let copy = change.copy_details().unwrap().0.to_owned();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    let mut previous = first.clone();
+    for id in ["second", "third"] {
+        append_messages(&remote, [id.into()]);
+        let next = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let receive = |here: &ChatSnapshot| {
+            here.plan_batch(
+                next.open().unwrap().path(),
+                (previous.tree, std::iter::once(first.tree)),
+                (next.tree, &next.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let change = receive(&capture(&local));
+        assert!(change.complete && change.copy_details().is_none());
+        change.install(&local, &ChatTrees::default()).unwrap();
+        let record = local.read_conversation_metadata(&copy).unwrap().unwrap();
+        assert_eq!(record.selected_entry_id.as_deref(), Some(id));
+        assert!(local.read_conversation(DEVELOPMENT).unwrap().is_none());
+        let installed = capture(&local);
+        let replay = receive(&installed);
+        assert_eq!(replay.after, installed.digest());
+        previous = next;
+    }
 }
 
 #[test]

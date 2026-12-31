@@ -470,6 +470,118 @@ pub(crate) fn copy_digest(repo: &Repository, id: &str, oid: Oid) -> io::Result<[
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+fn suffix<'a>(
+    repo: &'a Repository,
+    base: Oid,
+    next: Oid,
+) -> io::Result<Option<Lines<History<'a>>>> {
+    let (_, _, mut prefix) = open_chat(repo, base)?;
+    let (_, _, mut history) = open_chat(repo, next)?;
+    let length = u64::from(prefix.length);
+    if history.length <= prefix.length
+        || !super::super::addition::same_prefix(&mut prefix, &mut history, length)?
+    {
+        return Ok(None);
+    }
+    let remaining = u64::from(history.length) - length;
+    Ok(Some(Lines::new(history, remaining)))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn only_renames_since(repo: &Repository, base: Oid, next: Oid) -> io::Result<bool> {
+    let Some(mut lines) = suffix(repo, base, next)? else {
+        return Ok(false);
+    };
+    while let Some(line) = lines.next()? {
+        let entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if !super::super::addition::rename_action(&entry) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Keep the continued path selected. The rename receipts keep their original
+// IDs and parents on the sibling path, independent of which peer receives first.
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn join_rename(
+    repo: &Repository,
+    base: Oid,
+    renamed: Oid,
+    continued: Oid,
+) -> io::Result<Option<Oid>> {
+    use crate::conversation_history::{ConversationMetadata, HistoryEntry};
+    let Some(mut actions) = suffix(repo, base, renamed)? else {
+        return Ok(None);
+    };
+    let Some(mut incoming) = suffix(repo, base, continued)? else {
+        return Ok(None);
+    };
+    let metadata = |tree| -> io::Result<ConversationMetadata> {
+        serde_json::from_str(&open_chat(repo, tree)?.0).map_err(|_| invalid())
+    };
+    let mut previous = metadata(base)?;
+    let expected = metadata(renamed)?;
+    let detached = previous.selected_entry_id == expected.selected_entry_id;
+    let mut pages = Pages {
+        repo,
+        tree: builder(repo)?,
+        tail: Vec::new(),
+    };
+    let mut history = open_chat(repo, continued)?.2;
+    io::copy(&mut history, &mut pages)?;
+    let mut included = None;
+    while let Some(line) = actions.next()? {
+        let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        let action = &entry.data["action"];
+        if !super::super::addition::rename_action(&entry)
+            || ((!detached || included.is_some()) && entry.parent_id != previous.selected_entry_id)
+            || action["expected"] != previous.title
+        {
+            return Ok(None);
+        }
+        previous.title = action["title"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .trim()
+            .to_owned();
+        previous.selected_entry_id = Some(entry.id.clone());
+        let mut found = false;
+        while let Some(other) = incoming.next()? {
+            let item: HistoryEntry = serde_json::from_slice(other).map_err(|_| invalid())?;
+            if item.id == entry.id {
+                if line != other {
+                    return Ok(None);
+                }
+                found = true;
+                break;
+            }
+        }
+        if included.replace(found).is_some_and(|prior| prior != found) {
+            return Ok(None);
+        }
+        if !found {
+            pages.write_all(line)?;
+        }
+    }
+    if (!detached && previous.selected_entry_id != expected.selected_entry_id)
+        || previous.title != expected.title
+    {
+        return Ok(None);
+    }
+    if included == Some(true) {
+        return Ok(Some(continued));
+    }
+    if !pages.tail.is_empty() {
+        pages.seal()?;
+    }
+    let chat = repo.find_tree(continued).map_err(io::Error::other)?;
+    let mut result = repo.treebuilder(Some(&chat)).map_err(io::Error::other)?;
+    subtree(repo, &mut result, "history", &mut pages.tree)?;
+    Ok(Some(result.write().map_err(io::Error::other)?))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn empty_history(repo: &Repository, chat: Oid) -> io::Result<bool> {
     Ok(open_chat(repo, chat)?.2.length == 0)
 }

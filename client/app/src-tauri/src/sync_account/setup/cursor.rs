@@ -32,8 +32,9 @@ const MAX_RECORD: u64 = 8192 + (MAX_CHAT_SLOTS as u64 / 8) * 4;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sync_account::setup) struct Cursor {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) completed_chats: Vec<u8>,
+    // A legacy receive has no bitmap, which is not evidence of zero progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) completed_chats: Option<Vec<u8>>,
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +146,13 @@ impl Cursor {
         }
     }
 
+    pub(super) fn unknown_chat_progress(&self) -> bool {
+        self.completed_chats.is_none()
+            && self
+                .receiving
+                .is_some_and(|r| r.base.conversations != r.target.domains.conversations)
+    }
+
     pub(super) fn retry_chat(&mut self, intent: LocalResolution) -> bool {
         if !matches!(
             intent.kind,
@@ -160,6 +168,9 @@ impl Cursor {
         let base = self
             .receiving
             .map_or(integrated.domains, |progress| progress.base);
+        if !self.unknown_chat_progress() {
+            self.completed_chats.get_or_insert_default();
+        }
         self.receiving = Some(Receiving {
             target: intent.predecessor,
             base,
@@ -179,16 +190,18 @@ impl Cursor {
                         || old.base.conversations != base.conversations
                 })
             {
-                self.completed_chats.clear();
+                self.completed_chats = (base.conversations != target
+                    && intent.kind != ResolutionKind::ConversationAddition)
+                    .then(Vec::new);
             }
-            if base.conversations != target
+            if let Some(completed) = &mut self.completed_chats
                 && let Some(index) = intent.received_chat
             {
                 let byte = index as usize / 8;
-                if self.completed_chats.len() <= byte {
-                    self.completed_chats.resize(byte + 1, 0);
+                if completed.len() <= byte {
+                    completed.resize(byte + 1, 0);
                 }
-                self.completed_chats[byte] |= 1 << (index % 8);
+                completed[byte] |= 1 << (index % 8);
             }
             self.receiving = Some(Receiving {
                 target: intent.predecessor,
@@ -201,7 +214,7 @@ impl Cursor {
 
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
         self.receiving = None;
-        self.completed_chats.clear();
+        self.completed_chats = None;
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
             self.integrated_at = std::time::SystemTime::now()
@@ -418,7 +431,10 @@ impl Store {
             return Err(invalid());
         }
         let cursor: Cursor = serde_json::from_slice(body).map_err(|_| invalid())?;
-        if cursor.completed_chats.len() > MAX_CHAT_SLOTS as usize / 8
+        if cursor
+            .completed_chats
+            .as_ref()
+            .is_some_and(|v| v.len() > MAX_CHAT_SLOTS as usize / 8)
             || cursor
                 .resolution
                 .and_then(|r| r.received_chat)
@@ -769,6 +785,8 @@ mod tests {
         let reopened = Store::acquire(data.path(), scope).unwrap();
         assert_eq!(reopened.load().unwrap(), cursor);
         let kind = ResolutionKind::conversation(Some("copy"));
+        assert!(cursor.unknown_chat_progress());
+        cursor.completed_chats = Some(Vec::new());
         cursor.resolution.as_mut().unwrap().kind = kind;
         cursor.resolution.as_mut().unwrap().received_chat = Some(17);
         cursor.resolution.as_mut().unwrap().chat_receipt = Some(Sha256::digest(b"copy").into());
@@ -787,14 +805,14 @@ mod tests {
         store.save(resumed).unwrap();
         drop(store);
         let mut saved = Store::acquire(data.path(), scope).unwrap().load().unwrap();
-        assert_eq!(saved.completed_chats, [0, 0, 2]);
+        assert_eq!(saved.completed_chats, Some(vec![0, 0, 2]));
         saved.finish_receive(LocalResolution {
             partial_base: Some(intent.predecessor.domains),
             received_chat: None,
             chat_receipt: None,
             ..intent
         });
-        assert!(saved.completed_chats.is_empty());
+        assert!(saved.completed_chats.is_none());
     }
 
     #[test]

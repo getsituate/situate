@@ -658,6 +658,84 @@ async fn development_mode_applies_to_the_next_request_and_survives_reopen() {
 
 #[cfg(any(target_vendor = "apple", windows))]
 #[tokio::test]
+async fn a_ui_rename_receipt_survives_receiving_a_concurrent_message() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    let local = plugin_development_fixture();
+    let remote = plugin_development_fixture();
+    let id = local.conversation.as_str();
+    let owner = Owner::open(local.clone()).await.unwrap();
+    owner
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"My title"}),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    let receipt = local
+        .storage
+        .find_conversation_action(id, "rename")
+        .unwrap()
+        .unwrap();
+    let message = HistoryEntry::new(
+        "new",
+        None,
+        "message",
+        json!({"message":{"role":"user","timestamp":1,"content":"Continue"}}),
+    );
+    remote
+        .storage
+        .append_conversation_entries(id, 0, &[message], Some("new"))
+        .unwrap();
+    let mut metadata = remote
+        .storage
+        .append_conversation_entries(id, 1, std::slice::from_ref(&receipt), Some("new"))
+        .unwrap();
+    metadata.title = "My title".into();
+    remote
+        .storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    const LIMIT: u64 = 64 << 10;
+    let stage = |host: &Fixture| {
+        let mut bytes = vec![];
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let (here, before) = stage(&local);
+    let (there, after) = stage(&remote);
+    there
+        .plan_live_change(&here, before, after, LIMIT)
+        .unwrap()
+        .expect("retain the action and message")
+        .install(&local.storage)
+        .unwrap();
+    let reopened = Owner::open(local.clone()).await.unwrap();
+    let state = reopened.snapshot().await.unwrap();
+    assert_eq!(state.record.title, "My title");
+    assert_eq!(state.selected_entry_id.as_deref(), Some("new"));
+    assert_eq!(
+        local
+            .storage
+            .read_conversation_entry(id, &receipt.id)
+            .unwrap(),
+        Some(receipt)
+    );
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
 async fn a_rename_and_development_action_preserve_both_durable_branches() {
     use situate_core::sync_portable_conversations::{
         ChatTrees, capture_stream, reconstruct_stream,

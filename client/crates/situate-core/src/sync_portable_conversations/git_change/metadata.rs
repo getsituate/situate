@@ -34,8 +34,7 @@ fn rename_only(base: &ConversationMetadata, next: &ConversationMetadata) -> bool
     renamed == *next && next.revision > base.revision
 }
 
-// A title edit does not select a transcript. Only combine it with the other
-// branch if the selection and every other field still match the common base.
+// Title actions can change the selected entry without adding a message.
 pub(super) fn merge_title(
     repo: &Repository,
     base: Oid,
@@ -98,6 +97,33 @@ pub(super) fn merge_title(
         unchanged.revision = record.revision;
         if tree != base && entries == base_history && unchanged == *record {
             return merge_record(changed, other, other.clone());
+        }
+    }
+    if rename_only(&there, &here) && stream::git_tree::only_renames_since(repo, remote, local)? {
+        return with_archive(repo, local, archived, None).map(Some);
+    }
+    for (tree, rename, continued, other) in [
+        (local, &here, remote, &there),
+        (remote, &there, local, &here),
+    ] {
+        let mut start = old.clone();
+        start
+            .selected_entry_id
+            .clone_from(&rename.selected_entry_id);
+        if other.message_count > old.message_count
+            && history(tree)? != base_history
+            && rename_only(&start, rename)
+            && ((other.title == old.title && other.title_input == old.title_input)
+                || (other.title == rename.title && other.title_input == rename.title_input))
+            && let Some(joined) = stream::git_tree::join_rename(repo, base, tree, continued)?
+        {
+            let mut merged = other.clone();
+            merged.title.clone_from(&rename.title);
+            merged.title_input.clone_from(&rename.title_input);
+            if joined == continued {
+                return with_archive(repo, continued, archived, None).map(Some);
+            }
+            return merge_record(joined, other, merged);
         }
     }
     let (rename, other, transcript) = if local_history == remote_history

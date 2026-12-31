@@ -1343,7 +1343,14 @@ async fn upgrading_before_installing_a_continuation_can_resume_it() {
     partial_receive(Interruption::LegacyBeforeContinuation).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_a_confirmed_partial_receive_does_not_restore_a_deleted_chat() {
+    partial_receive(Interruption::LegacyPartial).await;
+}
+
 enum Interruption {
+    LegacyPartial,
     LegacyBeforeContinuation,
     LegacyDeleteAddition { edit_file: bool },
     LegacyDeleteUpdate,
@@ -1464,6 +1471,11 @@ async fn partial_receive(interruption: Interruption) {
         storage
             .update_conversation_metadata(&chat, chat.revision)
             .unwrap();
+    }
+    if matches!(interruption, Interruption::LegacyPartial) {
+        let storage = Storage::open(&peer_root, "writer").unwrap();
+        storage.create_conversation("added", "First").unwrap();
+        storage.create_conversation("second", "Second").unwrap();
     }
     if interrupt_chats || legacy_addition {
         Storage::open(&peer_root, "writer")
@@ -1844,6 +1856,22 @@ async fn partial_receive(interruption: Interruption) {
     });
     assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
     assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    if matches!(interruption, Interruption::LegacyPartial) {
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(local.read_conversation("added").unwrap().is_some());
+        crate::sync_account::setup::exchange::save_legacy_chat_progress(data, pin.scope);
+        local.delete_conversation("added").unwrap();
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(local.read_conversation("added").unwrap().is_none());
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+        tls.stop().await;
+        return;
+    }
     if interrupt_chats {
         let local = Storage::open(&root, "reader").unwrap();
         assert!(local.read_conversation("ephemeral").unwrap().is_some());

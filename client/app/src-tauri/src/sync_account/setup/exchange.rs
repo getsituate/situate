@@ -645,7 +645,7 @@ async fn exchange_bound(
             situate_core::sync_portable_conversations::ChatBatch {
                 base,
                 partial,
-                completed: &state.completed_chats,
+                completed: state.completed_chats.as_deref().unwrap_or_default(),
             },
             capture.staging.path(),
             MAX_STAGED_BYTES,
@@ -901,7 +901,11 @@ async fn exchange_bound(
                 target.domains.conversations != base.conversations
                     && target.domains.conversations != incoming.domains.conversations
                     && (local.conversations != base.conversations
-                        || !state.completed_chats.is_empty())
+                        || state.unknown_chat_progress()
+                        || state
+                            .completed_chats
+                            .as_ref()
+                            .is_some_and(|bits| !bits.is_empty()))
                     && local.conversations != incoming.domains.conversations
             });
             let chat_target = pending.unwrap_or(incoming);
@@ -914,6 +918,9 @@ async fn exchange_bound(
                     base.conversations,
                     pending,
                 )?;
+                if state.unknown_chat_progress() && step.as_ref().is_none_or(|s| s.adds_chat()) {
+                    return Err(ExchangeError::ApplyInterrupted);
+                }
                 if step.is_none() && pending.is_some() {
                     return Err(ExchangeError::ApplyInterrupted);
                 }
@@ -1439,6 +1446,23 @@ fn download_error(error: DownloadError) -> ExchangeError {
 }
 
 #[cfg(test)]
+pub(in crate::sync_account) fn save_legacy_chat_progress(
+    data: &Path,
+    scope: situate_core::sync_pin::PinScope,
+) {
+    let store = Store::acquire(data, scope).unwrap();
+    let mut cursor = store.load().unwrap();
+    assert!(cursor.resolution.is_none() && cursor.receiving.is_some());
+    assert!(
+        cursor
+            .completed_chats
+            .take()
+            .is_some_and(|bits| !bits.is_empty())
+    );
+    store.save(cursor).unwrap();
+}
+
+#[cfg(test)]
 pub(in crate::sync_account) fn save_legacy_chat_intent(
     data: &Path,
     scope: situate_core::sync_pin::PinScope,
@@ -1449,7 +1473,7 @@ pub(in crate::sync_account) fn save_legacy_chat_intent(
     assert!(intent.chat_receipt.take().is_some());
     intent.kind = ResolutionKind::ConversationAddition;
     intent.received_chat = None;
-    cursor.completed_chats.clear();
+    cursor.completed_chats = None;
     store.save(cursor).unwrap();
 }
 

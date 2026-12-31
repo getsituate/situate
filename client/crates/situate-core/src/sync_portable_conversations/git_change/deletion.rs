@@ -71,6 +71,48 @@ fn reidentify(
     Ok((updated.write().map_err(io::Error::other)?, parsed.title))
 }
 
+// A copy keeps the ID of the first signed edit we preserved, even when
+// the peer publishes more turns before learning of the deletion.
+pub(super) fn preserved_continuation(
+    repo: &Repository,
+    id: &str,
+    base: Oid,
+    incoming: Oid,
+    local: &git2::Tree<'_>,
+    target: &git2::Tree<'_>,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<Option<(String, Oid, Oid, String)>> {
+    if !stream::git_tree::retains_copy(repo, base, incoming)? {
+        return Ok(None);
+    }
+    let mut candidates = std::collections::BTreeSet::new();
+    candidates.insert(copy_id(base));
+    for root in publications {
+        let root = repo.find_tree(root).map_err(io::Error::other)?;
+        if let Some(chats) = root.get_name("chats") {
+            let chats = repo.find_tree(chats.id()).map_err(io::Error::other)?;
+            if let Some(original) = chats.get_name(id)
+                && original.id() != incoming
+            {
+                candidates.insert(copy_id(original.id()));
+            }
+        }
+    }
+    for copy in candidates {
+        let Some(installed) = local.get_name(&copy) else {
+            continue;
+        };
+        if target.get_name(&copy).is_some() {
+            continue;
+        }
+        let (next, title) = reidentify(repo, incoming, id, &copy)?;
+        if installed.id() == next || installed.id() == reidentify(repo, base, id, &copy)?.0 {
+            return Ok(Some((copy, installed.id(), next, title)));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn published_title_fork(
     repo: &Repository,
     id: &str,

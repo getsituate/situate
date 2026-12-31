@@ -165,6 +165,16 @@ enum ChatAction {
 }
 
 impl ChatStep {
+    pub fn adds_chat(&self) -> bool {
+        matches!(
+            self.action,
+            ChatAction::Change(ChatChange {
+                change: Change::New(..),
+                ..
+            })
+        )
+    }
+
     pub fn updates_existing_chat(&self) -> bool {
         matches!(
             self.action,
@@ -294,7 +304,7 @@ impl ChatSnapshot {
         };
         self.plan_batch(
             incoming.files().path(),
-            base,
+            (base, incoming.published_chat_trees()),
             target,
             parent,
             limit,
@@ -324,13 +334,20 @@ impl ChatSnapshot {
         parent: &Path,
         limit: u64,
     ) -> io::Result<Option<ChatStep>> {
-        self.plan_batch(source, base, target, parent, limit, &[])
+        self.plan_batch(
+            source,
+            (base, std::iter::empty()),
+            target,
+            parent,
+            limit,
+            &[],
+        )
     }
 
     pub(super) fn plan_batch(
         &self,
         source: &Path,
-        base: Oid,
+        (base, publications): (Oid, impl Iterator<Item = Oid> + Clone),
         target: (Oid, &stream::git_tree::VerifiedChats),
         parent: &Path,
         limit: u64,
@@ -356,7 +373,7 @@ impl ChatSnapshot {
                 }),
             }));
         }
-        let mut pending = match next_chat(&repo, base, self, target, completed)? {
+        let mut pending = match next_chat(&repo, base, self, target, completed, publications)? {
             Some(Selection::Apply(change)) => change,
             Some(Selection::Confirm) => return self.confirm_step(limit),
             None => return Ok(None),
@@ -371,7 +388,8 @@ impl ChatSnapshot {
         if let Some((id, _)) = &copy {
             pending.id.clone_from(id);
         }
-        let images = if pending.keeps_local_attachments(&repo)? {
+        let copy = copy.filter(|_| pending.current.is_none());
+        let images = if pending.id == original && pending.keeps_local_attachments(&repo)? {
             &self.verified
         } else {
             target.1
@@ -600,6 +618,7 @@ fn next_chat(
     snapshot: &ChatSnapshot,
     (target, verified): (Oid, &stream::git_tree::VerifiedChats),
     completed: &[u8],
+    publications: impl Iterator<Item = Oid> + Clone,
 ) -> io::Result<Option<Selection>> {
     let local = snapshot.tree;
     let before = repo.find_tree(base).map_err(io::Error::other)?;
@@ -687,7 +706,7 @@ fn next_chat(
         if !seen.insert(id.to_owned()) {
             continue;
         }
-        let current = left.as_ref().and_then(|tree| entry(tree, id));
+        let mut current = left.as_ref().and_then(|tree| entry(tree, id));
         let mut old = prior
             .as_ref()
             .and_then(|tree| entry(tree, id))
@@ -750,6 +769,7 @@ fn next_chat(
             && right.as_ref().and_then(|tree| entry(tree, id)).is_none()
             && snapshot.has_draft(id)?;
         let mut one_sided = false;
+        let mut advance = None;
         // A deterministic copy can have a common creation point even if
         // neither device published it before their first independent edits.
         let shared_copy = previous != id || installed.is_some();
@@ -826,6 +846,29 @@ fn next_chat(
                 )?;
                 Some(there)
             }
+            (Some(base), None, Some(there))
+                if let (Some(local), Some(target)) = (&left, &right)
+                    && let Some((copy, installed, next, title)) =
+                        deletion::preserved_continuation(
+                            repo,
+                            id,
+                            base,
+                            there,
+                            local,
+                            target,
+                            publications.clone(),
+                        )? =>
+            {
+                copies.insert(id.to_owned(), copy.clone());
+                if installed == next {
+                    confirm = true;
+                    continue;
+                }
+                current = Some(installed);
+                one_sided = true;
+                advance = Some((copy, title));
+                Some(next)
+            }
             (_, None, Some(there)) if old.is_some() || deleted_alias => {
                 let copy = deletion::copy_id(there);
                 copies.insert(id.to_owned(), copy.clone());
@@ -888,7 +931,7 @@ fn next_chat(
                 diverged,
                 relink,
                 intermediate,
-                copy: None,
+                copy: advance,
                 complete: false,
             },
         );
@@ -992,8 +1035,11 @@ impl PendingChat {
                 .map(|chat| chat.get_name("history").map(|entry| entry.id()))
                 .map_err(io::Error::other)
         };
-        Ok(history(here)? == history(next)?
-            && metadata::read(repo, here)?.legacy_draft == metadata::read(repo, next)?.legacy_draft)
+        Ok(
+            metadata::read(repo, here)?.legacy_draft == metadata::read(repo, next)?.legacy_draft
+                && (history(here)? == history(next)?
+                    || stream::git_tree::only_renames_since(repo, here, next)?),
+        )
     }
 
     fn merge(
@@ -1028,7 +1074,7 @@ impl PendingChat {
         let local_images = subtree("attachments")?;
         let mut images = repo.treebuilder(local_images.as_ref())?;
         // A fork projection must not include images unique to the other branch.
-        for name in local.verified.exclusive_attachments(original) {
+        for name in local.verified.exclusive_attachments(&self.id) {
             images.remove(name)?;
         }
         for (name, oid) in verified.attachments_for(original) {

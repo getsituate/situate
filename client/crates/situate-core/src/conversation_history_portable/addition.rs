@@ -88,7 +88,11 @@ pub(crate) fn history_extension(
     for id in ids {
         let mut old = stream::Chat::read(&left, &id, &mut budget)?;
         let mut next = stream::Chat::read(&right, &id, &mut remote_budget)?;
-        if old.length > next.length || !matches_prefix(&mut old, &mut next)? {
+        if old.length > next.length {
+            return Ok(None);
+        }
+        let prefix = matches_prefix(&mut old, &mut next)?;
+        if !prefix && old.length == next.length {
             return Ok(None);
         }
         if old.length == next.length && old.metadata == next.metadata && old.archive == next.archive
@@ -119,17 +123,25 @@ pub(crate) fn history_extension(
                 if !one_sided || !metadata_update(before, &after) {
                     return Ok(None);
                 }
-            } else if (!one_sided && before.title != after.title)
-                || !compatible_mode(&before, &after, one_sided)
-                || !extends_selected_tip(
-                    stream::Lines::new(&mut next.history, next.length - old.length),
-                    &before,
-                    &after,
-                    one_sided,
-                )?
-                || !preserves_work(base, incoming, &id)?
-            {
-                return Ok(None);
+            } else {
+                if (!one_sided && before.title != after.title)
+                    || !compatible_mode(&before, &after, one_sided)
+                {
+                    return Ok(None);
+                }
+                let extends = if prefix {
+                    extends_selected_tip(
+                        stream::Lines::new(&mut next.history, next.length - old.length),
+                        &before,
+                        &after,
+                        one_sided,
+                    )?
+                } else {
+                    one_sided && extends_rename(&mut old, &mut next, &before, &after)?
+                };
+                if !extends || !preserves_work(base, incoming, &id)? {
+                    return Ok(None);
+                }
             }
         }
         let mut attachments = Attachments::new();
@@ -206,6 +218,66 @@ pub(super) fn same_prefix(
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn rename_action(entry: &HistoryEntry) -> bool {
+    entry.kind == "action" && entry.data["action"]["type"] == "renameTitle"
+}
+
+// The incoming transcript can precede the local rename receipts on disk.
+// Every displaced entry must be an unchanged rename on that one sibling path.
+#[cfg(any(target_vendor = "apple", windows))]
+fn extends_rename(
+    old: &mut stream::Chat,
+    next: &mut stream::Chat,
+    before: &ConversationMetadata,
+    after: &ConversationMetadata,
+) -> io::Result<bool> {
+    let mut left = old.lines()?;
+    let mut right = next.lines()?;
+    let mut common = 0;
+    let mut previous = None;
+    let mut start = before.clone();
+    while let Some(line) = left.next()? {
+        let mut candidate = right.next()?;
+        if previous.is_none() && candidate == Some(line) {
+            common += line.len() as u64;
+            continue;
+        }
+        let action: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if !rename_action(&action) {
+            return Ok(false);
+        }
+        if previous.is_none() {
+            start.selected_entry_id = action.parent_id;
+            while candidate.is_some() && candidate != Some(line) {
+                candidate = right.next()?;
+            }
+        } else if action.parent_id != previous {
+            return Ok(false);
+        }
+        if candidate != Some(line) {
+            return Ok(false);
+        }
+        previous = Some(action.id);
+    }
+    if previous.is_none() {
+        return Ok(false);
+    }
+    if previous != before.selected_entry_id {
+        start
+            .selected_entry_id
+            .clone_from(&before.selected_entry_id);
+    }
+    use std::io::{Seek, SeekFrom};
+    next.history.seek(SeekFrom::Start(common))?;
+    extends_selected_tip(
+        stream::Lines::new(&mut next.history, next.length - common),
+        &start,
+        after,
+        true,
+    )
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 fn extends_selected_tip(
     mut suffix: stream::Lines<impl Read>,
     before: &ConversationMetadata,
@@ -221,6 +293,9 @@ fn extends_selected_tip(
     while let Some(line) = suffix.next()? {
         let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
         if entry.parent_id != tip {
+            if one_sided && rename_action(&entry) {
+                continue;
+            }
             return Ok(false);
         }
         submitted |= entry.kind == "message"
