@@ -96,7 +96,12 @@ pub struct Development {
 }
 impl Development {
     pub fn supports_conversation_id(id: &str) -> bool {
+        // Ordinary conversation forks use a lowercase SHA-256 digest.
         uuid::Uuid::parse_str(id).is_ok_and(|value| value.to_string() == id)
+            || (id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
     }
 }
 

@@ -247,6 +247,84 @@ fn third_device_origin(remove: bool) {
 }
 
 #[test]
+fn both_development_branches_follow_an_independently_preserved_origin() {
+    for parent in ["000", "zzz"] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let local = a.storage();
+        let remote = b.storage();
+        for store in [&local, &remote] {
+            store.create_conversation(parent, "Origin").unwrap();
+            store
+                .create_development_conversation(
+                    DEVELOPMENT,
+                    "garden",
+                    Some(parent),
+                    "Child",
+                    "",
+                    "",
+                )
+                .unwrap();
+            append_messages(store, ["shared".into()]);
+        }
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        local.delete_conversation(parent).unwrap();
+        append_messages(&local, ["local".into()]);
+        rename(&remote, parent, "Preserved");
+        append_messages(&remote, ["remote".into()]);
+        let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let mut completed = [0u8];
+        for index in 0..6 {
+            let plan = capture(&local)
+                .plan_batch(
+                    incoming.open().unwrap().path(),
+                    base.tree,
+                    (incoming.tree, &incoming.verified),
+                    &std::env::temp_dir(),
+                    STREAM_LIMIT,
+                    &completed,
+                )
+                .unwrap()
+                .expect("retain both continuations");
+            if let Some(position) = plan.received_chat {
+                completed[0] |= 1 << position;
+            }
+            let done = plan.complete;
+            assert!(done || index < 5);
+            plan.install(&local, &ChatTrees::default()).unwrap();
+            if done {
+                break;
+            }
+        }
+        let chats = local.list_conversations_for_navigation().unwrap();
+        let origin = chats.iter().find(|c| c.title == "Preserved").unwrap();
+        let mut tips = Vec::new();
+        for chat in chats.iter().filter(|chat| chat.development.is_some()) {
+            assert_eq!(
+                chat.development
+                    .as_ref()
+                    .unwrap()
+                    .origin_conversation_id
+                    .as_ref(),
+                Some(&origin.id),
+                "{parent}"
+            );
+            tips.push(
+                local
+                    .read_conversation_metadata(&chat.id)
+                    .unwrap()
+                    .unwrap()
+                    .selected_entry_id
+                    .unwrap(),
+            );
+        }
+        tips.sort();
+        assert_eq!(tips, ["local", "remote"]);
+    }
+}
+
+#[test]
 fn opposing_deletions_keep_the_child_linked_to_the_retained_origin() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -1333,9 +1411,8 @@ fn enter_development_after_split(transcript: bool) {
     );
     if transcript {
         assert_eq!(id.len(), 64);
-    } else {
-        assert!(crate::conversation_store::Development::supports_conversation_id(&id));
     }
+    assert!(crate::conversation_store::Development::supports_conversation_id(&id));
 }
 
 #[test]

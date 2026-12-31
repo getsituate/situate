@@ -12,8 +12,8 @@ export interface PluginDevelopment {
   readonly pluginId?: string;
   readonly originConversationId?: string;
 }
-export const developmentUuidPattern =
-  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+export const developmentConversationId =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{64})$/;
 function validDevelopment(value: unknown, id: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -22,7 +22,7 @@ function validDevelopment(value: unknown, id: unknown): boolean {
       ["version", "pluginId", "originConversationId"].includes(key),
     ) &&
     typeof id === "string" &&
-    new RegExp(developmentUuidPattern).test(id) &&
+    developmentConversationId.test(id) &&
     item.version === 2 &&
     (item.pluginId === undefined
       ? true

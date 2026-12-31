@@ -153,17 +153,7 @@ pub(super) fn compatible_mode(
     if before.development == after.development {
         return one_sided || before.active_development() == after.active_development();
     }
-    if !one_sided || before.development.is_some() {
-        return false;
-    }
-    // Older ordinary forks use the hexadecimal digest on the wire, even
-    // when the editing device still owns the chat under its original UUID.
-    let legacy_fork = after.id.len() == 64
-        && after
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    after.can_enter_development() || (legacy_fork && after.new_development_mode())
+    one_sided && before.development.is_none() && after.can_enter_development()
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

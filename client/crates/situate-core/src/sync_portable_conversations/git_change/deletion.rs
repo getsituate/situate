@@ -186,9 +186,11 @@ pub(super) fn link_origins(
             {
                 pending.remove(id);
             }
-        } else if local.get_name(copy).is_none() {
+        } else if local.get_name(copy).is_none() || pending.contains_key(id) {
+            // A pending split can leave two children pointing at the old ID.
+            // Revisit both once the new origin and branches are installed.
             waiting = true;
-        } else if !pending.contains_key(id) {
+        } else {
             pending.insert(
                 id.to_owned(),
                 PendingChat {

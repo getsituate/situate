@@ -41,7 +41,7 @@ import {
   readConversationRecord,
   conversationSummary,
   compareConversations,
-  developmentUuidPattern,
+  developmentConversationId,
   type ConversationRecord,
   type ConversationSummary,
   type PluginDevelopment,
@@ -2009,7 +2009,7 @@ export function workspaceChat(
         !live() ||
         state.loadError ||
         state.unsaved ||
-        !new RegExp(developmentUuidPattern).test(conversation)
+        !developmentConversationId.test(conversation)
       )
         throw new Error("pluginDevelopment.modeUnavailable");
       if (
