@@ -53,17 +53,16 @@ const instructions =
 const source =
   "globalThis.inspectedPluginExecuted = true;\nthrow new Error('Source inspection must not execute this file');";
 
-async function settings(page: Page) {
+async function openPlugins(page: Page) {
   await expect(
     page.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeVisible();
-  const button = page.getByRole("button", { name: "Settings", exact: true });
+  const button = page.locator(".plugins-action");
   if (!(await button.isVisible()))
     await page
       .getByRole("button", { name: "Open navigation", exact: true })
       .click();
   await button.click();
-  await page.locator('[data-action="manage-plugins"]').click();
 }
 const calls = (page: Page) =>
   page.evaluate(
@@ -211,7 +210,7 @@ for (const width of [1440, 390]) {
         },
       );
       await page.goto("/");
-      await settings(page);
+      await openPlugins(page);
       const trigger = page
         .locator('[data-plugin-id="weekly-plan"]')
         .getByRole("button", { name: "Disable", exact: true });
@@ -317,7 +316,7 @@ for (const width of [1440, 390]) {
         },
       );
       await page.goto("/");
-      await settings(page);
+      await openPlugins(page);
       const trigger = page
         .locator('[data-plugin-id="weekly-plan"]')
         .getByRole("button", { name: "Disable", exact: true });
@@ -461,7 +460,13 @@ for (const width of [1440, 700, 375]) {
         );
         await expect(shortcut).not.toHaveAttribute("aria-current");
       }
-      await page.locator('[data-action="manage-plugins"]').press("Enter");
+      await expect(
+        page
+          .locator(".settings-view")
+          .getByRole("button", { name: "Plugins", exact: true }),
+      ).toHaveCount(0);
+      if (!(await shortcut.isVisible())) await opener.click();
+      await shortcut.press("Enter");
       await expect(activeTab).toBeFocused();
       await expect(page.locator(".settings-view")).toHaveCount(0);
       await page
@@ -542,7 +547,7 @@ test(
       ],
     });
     await page.goto("/");
-    await settings(page);
+    await openPlugins(page);
     const overview = page.locator(".plugin-collection-view");
     for (const [group, card] of [
       ["Your plugins", "Weekly planning"],
@@ -585,7 +590,7 @@ for (const width of [1440, 700]) {
         },
       });
       await page.goto("/");
-      await settings(page);
+      await openPlugins(page);
       const grid = page.locator(".plugin-card-grid");
       const disabled = grid.locator('[data-plugin-id="reading-list"]');
       const enabled = grid.locator('[data-plugin-id="weekly-plan"]');
@@ -740,7 +745,7 @@ test(
       exact: true,
     });
     await composer.fill("Keep this garden question unsent.");
-    await settings(page);
+    await openPlugins(page);
     await expect(page.locator(".plugin-first-tool")).toContainText(
       "What should we make first?",
     );
@@ -1063,7 +1068,7 @@ test("device setup opens one development chat for local prerequisites and platfo
     aiModel: "test-model",
   });
   await page.goto("/");
-  await settings(page);
+  await openPlugins(page);
   const name = "Set up plugins on this device";
   await page.getByRole("button", { name, exact: true }).click();
   const dialog = page.getByRole("dialog", {
@@ -1098,7 +1103,7 @@ test("reviewing an update pre-fills a development chat without sending it or ena
     aiModel: "test-model",
   });
   await page.goto("/");
-  await settings(page);
+  await openPlugins(page);
   await page.getByRole("button", { name: "Review update in chat" }).click();
   await expect(page.locator(".plugin-development")).toBeVisible();
   await expect(
@@ -1130,7 +1135,7 @@ test("further development creates one conversation on submission with the same p
     aiModel: "test-model",
   });
   await page.goto("/");
-  await settings(page);
+  await openPlugins(page);
   await page.getByRole("button", { name: "Adapt plugin", exact: true }).click();
   await expect(page.locator(".plugin-development")).toBeVisible();
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -1187,7 +1192,7 @@ for (const failure of ["list", "source"] as const) {
           : { pluginSourceError: "native.plugins.invalidPath" }),
       });
       await page.goto("/");
-      await settings(page);
+      await openPlugins(page);
       if (failure === "source")
         await page
           .getByRole("button", { name: "View files", exact: true })
@@ -1232,7 +1237,7 @@ test(
       pluginSourceFiles: { "weekly-plan": { "SKILL.md": instructions } },
     });
     await page.goto("/");
-    await settings(page);
+    await openPlugins(page);
     await expect(page.locator(".recovery-notice")).toBeVisible();
     const grid = page.locator(".plugin-card-grid");
     await expect(
@@ -1298,7 +1303,7 @@ test("recovery resumes individual plugins and then all without enabling disabled
     ],
   });
   await page.goto("/");
-  await settings(page);
+  await openPlugins(page);
   const grid = page.locator(".plugin-card-grid");
   await grid
     .locator('[data-plugin-id="weekly-plan"]')

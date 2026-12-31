@@ -1513,7 +1513,6 @@ const sidebarActions = {
                 @accent="emit('accent', $event)"
                 @theme="emit('theme', $event)"
                 @retry-appearance="emit('retryAppearance')"
-                @plugins="showPlugins(undefined, ticket)"
                 @navigate="open($event, ticket)"
                 @overview="showSettingsOverview(pane, ticket)"
                 @connect="emit('connect')"
