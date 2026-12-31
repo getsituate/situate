@@ -1799,8 +1799,14 @@ test("the synthetic conversation uses a saved reference and starts its completio
     )
       return;
     if (command === "ai_conversation_action") return { actionId: "admitted" };
+    if (command === "ai_check_model_catalog") {
+      assert.equal(args.scope, workspace.id);
+      assert.equal(args.connectionId, "smoke-connection");
+      return;
+    }
     if (command === "ai_status")
       return {
+        config: { connectionId: "smoke-connection" },
         available: true,
         selectedModel: "gpt-4.1-mini",
         catalog: { models: ["gpt-4o-mini", "gpt-4.1-mini"] },
@@ -1842,6 +1848,10 @@ test("the synthetic conversation uses a saved reference and starts its completio
       mobileOnboardingSmoke: { unfinished: async () => {} },
     },
   });
+  assert.equal(
+    calls.filter(([command]) => command === "ai_check_model_catalog").length,
+    1,
+  );
   assert.deepEqual(waits.slice(-2), [
     ["shell-foreground", 60000, false],
     ["native-terminal", 30000, true],
