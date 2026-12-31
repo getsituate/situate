@@ -128,7 +128,7 @@ Use a clean checkout with the client dependencies installed and the [pinned depe
 
 Add `--previous "$PREVIOUS_IMAGE_ID"` to the smoke command to check an upgrade and rollback against the same disposable database. Use the full local image ID of a compatible predecessor. The test removes the private portal setting before restarting the older binary and verifies that the original sync session still works.
 
-The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. With the reviewed sync-only proxy configuration, omit `--browser`. The smoke test checks that the admin site is unavailable and exercises sync, report submission and the image rollback without configuring a staff mailbox.
+The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. Omit `--browser` to run only the HTTP checks.
 
 ## Running the image with PostgreSQL
 
@@ -146,7 +146,7 @@ By default the backend serves only probes. To enable accounts, sync records, dia
 
 Point `SITUATE_SYNC_HOSTED_FILE` at a private JSON file of at most 64 KiB. Mount it read-only and restrict access to the service user. The file requires these fields:
 
-- `trusted_peer`: Caddy’s direct socket IP, for example `172.30.94.2`. Reserve that address exclusively for Caddy.
+- `trusted_peer`: Caddy’s direct socket IP. The [application stack](../../infrastructure/production/blue-green/app/README.md) uses `127.0.0.1` on a dedicated host. Restrict access to that listener.
 - `allowed_emails`: set `"allowed_emails": "all"` to let anyone with a valid email address request a code, or supply a nonempty array such as `["Owner@example.test"]` to restrict access. Only the domain is case-insensitive. Both modes require email verification. A missing, empty or invalid value stops startup.
 - `smtp`: an object with `host`, numeric `port`, `ca_der_base64` (one DER trust anchor encoded in standard Base64), `sender`, `username` and `password`. Use authenticated implicit TLS, not STARTTLS. Invalid configuration stops startup. Delivery failures never fall back to plaintext or Mailpit.
 
@@ -170,7 +170,7 @@ In hosted mode, the optional private setting `"admin_email": "staff@example.test
 
 The service loads the Vite bundle from `/usr/share/situate-admin`. Only the portal origin at `https://admin.getsituate.com` serves the sign-in page and its assets. The browser posts JSON to the same origin. A code request returns a challenge even for an unlisted address; only the configured mailbox can receive a support code. The six-digit code expires after ten minutes or five failed attempts. Wait at least 60 seconds before requesting another. If the service cannot send a replacement, you can still enter the previous code in the same form until it expires. The portal can send at most two codes per rolling hour, including failed deliveries. Changing the mailbox or restarting the process does not reset that limit. See [mail capacity](../../infrastructure/backend/README.md#grant-or-revoke-access) before selecting a domain.
 
-A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke access, stop the service, remove `admin_email` and restart. Remove the setting before returning to an older binary that rejects it.
+A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke access, [remove the mailbox from both application hosts](../../infrastructure/backend/README.md#grant-or-revoke-access).
 
 The service checks the session and the required permission on every read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
 
@@ -184,7 +184,7 @@ Treat `diagnostics.reports` as private, untrusted support data. Unlike encrypted
 
 ### Optional PostHog analytics
 
-Hosted mode sends no analytics by default. On the [Situate production host](../../infrastructure/backend/README.md#synchronization-analytics), the deployment workflow manages this setting.
+Hosted mode sends no analytics by default. For blue-green deployments, [configure both application hosts](../../infrastructure/backend/README.md#synchronization-analytics).
 
 For a standalone deployment, add `posthog_token` to the private hosted JSON file, set it to the public project token (`phc_…`) for the intended PostHog EU project and restart the service. A personal API key or malformed token stops startup. Remove the field and restart to disable delivery. Remove it before rolling back to a version that rejects the field.
 
@@ -226,7 +226,7 @@ The service also sweeps up to 64 eligible payloads per pass. It releases ciphert
 
 ## Publishing the image
 
-[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image when backend build inputs change on protected `main`. See [first installation and automatic updates](../../infrastructure/backend/README.md#deploy-and-test) for setup and recovery.
+[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image when backend build inputs change on protected `main`. See [deployment checks](../../infrastructure/backend/README.md#deploy-and-test) and [recovery](../../infrastructure/production/blue-green/README.md#failed-operations-and-return).
 
 Only the publisher gets `packages: write`. If `ghcr.io/getsituate/situate-backend` already exists, grant this repository write access under **Manage Actions access**. Verify the intended package visibility. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
 

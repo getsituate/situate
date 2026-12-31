@@ -1,6 +1,6 @@
 # Blue-green hosting
 
-Use this path only after a separately approved migration. It replaces the [legacy VM handoff](../immutable/README.md) and backend container replacement, not the single publication writer, database backups or restore procedures. See [traffic switching](../../../docs/architecture/09-architecture-decisions/ADR-0043-route-traffic-between-application-hosts.adoc) and [backend compatibility](../../../docs/architecture/09-architecture-decisions/ADR-0044-overlap-compatible-backends.adoc).
+Use this workflow only after an approved migration. The load balancer directs traffic to application hosts. The state host keeps the database, [backups](../../backend/backups.md) and [publication data](../immutable/README.md) in place. See [traffic switching](../../../docs/architecture/09-architecture-decisions/ADR-0043-route-traffic-between-application-hosts.adoc) and [backend compatibility](../../../docs/architecture/09-architecture-decisions/ADR-0044-overlap-compatible-backends.adoc).
 
 ## Before switching production
 
@@ -10,16 +10,16 @@ Rehearse on isolated infrastructure with synthetic data, private certificates an
 2. Install the root-owned runtime files under `/opt/situate-rollout` with repository-relative paths. Retain the publisher and backup helpers described in the state guide. On the inactive slot install the qualified application files for the intended revision, including the tunnel unit. Review route, firewall, trusted peer and TLS changes separately before installing new host files. The controller checks hashes, not just filenames. A backend image change requires no new host files.
 3. Rehearse the transition from the exclusive service on a restored copy. Record the PostgreSQL system ID, database OID, namespace and publication hashes. Stop the exclusive process and start a verified bridge image that already supports `SITUATE_SYNC_OVERLAP=v1`. Never initialize the retained database. Verify the pair can overlap and that the previous binary can still read new writes. A schema change outside that contract needs a separate migration.
 4. Configure both load balancer services as described in the [application guide](app/README.md). Check source addresses, forwarded header handling and readiness from the real balancer. Under continuous load, withdraw a target while a download, upload, authentication request and authenticated event stream are active. Compare response bytes and committed operation counts. A dropped stream must recover through the records API. Reject a configuration that resets ordinary transfers, serves stale feeds or exposes private routes. Repeat in reverse and interrupt the controller between each membership change.
-5. For the approved migration, freeze publishers and deployments. Verify current backups and restoration, stop legacy recovery and fence the old writer before assigning storage. Use a maintenance window for the initial move. Verify the state host and start one app stack. Confirm that only this application is a healthy private target. Keep the second slot empty or cleanly drained. Change public DNS once to the load balancer, not to an application VM. Retain a safe path for cached legacy addresses until they expire. Do not allow the old host to publish or serve stale bytes.
+5. For the approved migration, freeze publishers and deployments. Verify current backups and restoration, disable automatic recovery on the source VM and fence its writers before assigning storage. Use a maintenance window for the initial move. Verify the state host and start one app stack. Confirm that only this application is a healthy private target. Keep the second slot empty or cleanly drained. Change public DNS once to the load balancer, not to an application VM. Retain a safe path for cached legacy addresses until they expire. Do not allow the old host to publish or serve stale bytes.
 6. Verify public TLS, the website, both desktop feeds, sign-in, synchronization and backup ownership. Keep staff access disabled unless separately authorized. Point `state.getsituate.com` and the publication SSH identities at the state VM. Update the pinned website and release SSH keys and set `WEBSITE_DEPLOY_HOST` to the state publisher. The public website and release URLs do not change.
 
 ## Workflow inputs
 
-Set the repository variable `HOSTING_TOPOLOGY` to `blue-green` only after migration. Keep it unset for legacy installations. Do not shadow it in individual environments. Keep `HOSTING_PRODUCTION_ENABLED` and `BACKEND_DEPLOY_ENABLED` set to `true`. Restrict the `hosting-production` environment to the protected `main` branch. Keep the backend image publication environment and package permissions from the [backend guide](../../backend/README.md).
+Set the repository variable `HOSTING_TOPOLOGY` to `blue-green` only after migration. An unset value still selects single-host deployment. Do not override it in individual environments. Keep `HOSTING_PRODUCTION_ENABLED` and `BACKEND_DEPLOY_ENABLED` set to `true`. Restrict the `hosting-production` environment to the protected `main` branch. Keep the backend image publication environment and package permissions from the [backend guide](../../backend/README.md).
 
 The [Deploy backend workflow](../../../.github/workflows/deploy-backend.yml) now owns both application and origin changes in this mode. Configure the following in `hosting-production`:
 
-- `BLUE_GREEN_MIGRATION_REVISION` (variable): exact approved 40-character main revision for the first operation. Remove it after success. No legacy record can authorize publication in this mode.
+- `BLUE_GREEN_MIGRATION_REVISION` (variable): exact approved 40-character main revision for the first operation. Remove it after success.
 - `BACKEND_VOLUME_ID` (variable): independently verified backend volume ID.
 - `HCLOUD_TOKEN` and `HOSTING_OPERATOR_KEY` (secrets): provider access for the intended project and the private key for `situate-ops` on these three hosts. Do not reuse the tunnel or publisher keys.
 - `BLUE_GREEN_TARGET` (secret): private JSON inventory. Use positive integers for `balancer`, `network`, `publication_volume` and `backend_volume`. Set `ipv4` and `ipv6` to the balancer addresses, `pg_system_id` and `database_oid` to decimal strings, and `namespace` to the 64 lowercase hex characters from the verified store. Set `state` to one server object and `apps` to an array of two. Each object has an integer `id`, a public IPv4 string `ip` and the exact Ed25519 host public key `key` without a comment. Array order does not select the active host.
@@ -39,14 +39,15 @@ An unresolved GitHub operation blocks publication and further changes. Pause oth
 - **After withdrawal:** if the candidate loses health or a transfer fails before drain, the controller can add the privately verified predecessor even when the candidate is unhealthy. It verifies the predecessor behind the balancer before removing the candidate. After drain, use the [restart procedure](app/README.md) only with the recorded compatible image and unchanged settings. Confirm both roles before reversing the switch. Never revert the database or release pointers.
 - **After an origin failure:** follow [origin recovery](state/README.md#reload-the-origin). A successful return to the previous rules does not mean the requested change was delivered.
 
-After independently verifying a single healthy target, current publication bytes, data ownership and a settled journal, reconcile the specific GitHub operation under [ADR-0020](../../../docs/architecture/09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc). An inactive record requires a new explicit adoption revision. Do not mark an unverified revision successful.
+Under [ADR-0020](../../../docs/architecture/09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc), keep the operation unresolved while making repairs. Verify a single healthy target, current publication bytes, data ownership and settled journals. Match the exact `hosting-production-operation` deployment ID and revision to the failed run. Only after all writers and jobs have stopped may an authorized operator mark that record inactive:
+
+```sh
+gh api --method POST repos/getsituate/situate/deployments/DEPLOYMENT_ID/statuses \
+  -f state=inactive -F auto_inactive=false
+```
+
+This does not certify the revision. An inactive record requires a new approved `BLUE_GREEN_MIGRATION_REVISION` and a successful rollout before publication.
 
 ## Local verification
 
-With the pinned PostgreSQL, Nginx and Caddy images cached, run `node tools/run-coordinated.mjs -- node tools/hosting-checks.mjs`. For two compatible local Linux backend images, use the [hosted smoke prerequisites](../../../services/backend/README.md#test-the-hosted-portal) and run:
-
-```sh
-VERIFY_OVERLAP=true node tools/run-coordinated.mjs -- python3 -B infrastructure/backend/hosted_smoke.py "$CANDIDATE_ID" --previous "$PREVIOUS_ID"
-```
-
-This checks authenticated requests against a disposable store during admission, withdrawal and return. It starts sign-in on one version, verifies the code on the other and checks that a session revoked by the candidate stays revoked after rollback. It does not qualify the provider's handling of open connections, real host credentials or the initial migration.
+With the pinned PostgreSQL, Nginx and Caddy images cached, run `node tools/run-coordinated.mjs -- node tools/hosting-checks.mjs`. Use the [two-image ingress test](../../backend/README.md#ingress-verification) to exercise authenticated requests, overlap and rollback on a disposable store.

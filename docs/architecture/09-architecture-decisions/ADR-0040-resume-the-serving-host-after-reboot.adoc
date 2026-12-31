@@ -29,4 +29,4 @@ Routine restarts need no cloud credentials on the VM.
 Recovery relies on exclusive provider attachment and the integrity of the original volumes and local journals.
 It cannot recover lost storage or detect an out-of-band rewind of an entire volume.
 A failed recovery or an interrupted transfer still requires an operator to reconcile ownership and publication evidence.
-See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md#restart-the-serving-vm[restart procedure].
+See <<adr-0043>> for restart authority with separate application and state hosts.

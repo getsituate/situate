@@ -5,9 +5,6 @@
 ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
-ifndef::architecture-diagrams-root[]
-:architecture-diagrams-root: ../diagrams
-endif::[]
 
 Status:: accepted; automated recovery revised by link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc[ADR-0020]. Volume and traffic handoff replaced by <<adr-0043>> after migration.
 Date:: 2026-11-19
@@ -36,9 +33,6 @@ App signing keys remain outside hosting.
 Use the provider inventory and single automated writer defined in <<adr-0027,ADR-0027>>.
 
 [[immutable-production-cutover]]
-.Continuous replacement of immutable hosts (target)
-image::{architecture-diagrams-root}/immutable-production-host-cutover.svg["A merge affecting production infrastructure starts GitHub Actions. Build and qualify the image, then stage the replacement before pausing publishers or moving the volume. Verify the replacement before switching DNS. After public checks pass, resume publication and retire the previous VM.",width=600]
-
 Changes to production infrastructure inputs on protected `main` trigger GitHub Actions automatically. Pull requests validate changes without production credentials; only trusted runs on `main` receive them through the production environment.
 Once continuous deployment is qualified and enabled, normal deployments need no second manual approval after merge. Build from the merged revision and deploy only the qualified image and checked plans for that revision. A no-change plan does not replace a host.
 Serialize production deployments without cancelling an active handoff. Coordinate with website and app publishers, and keep a durable operation record so interruption blocks new changes until the outcome is reconciled.
@@ -75,5 +69,4 @@ Before production cutover, rehearse recovery and traffic switch with isolated st
 Compare both public release metadata documents and versioned artifact hashes before and after the handoff; check website HTTPS and the `www` and `reboot` redirects.
 Test that unrelated changes do not deploy, failed capacity allocation leaves production untouched, overlapping runs cannot interrupt a handoff, and a failed acceptance check prevents retirement.
 Reject plans outside the permitted phase, including changes to mail or deletion of persistent state.
-Keep the current production runbook authoritative for the live host until cutover is separately approved.
-See the link:{architecture-repository-root}/docs/architecture/index.adoc#immutable-production-host[target deployment view] for the state and traffic boundaries.
+See <<blue-green-deployment>> for the state and traffic boundaries selected in <<adr-0043>>.
