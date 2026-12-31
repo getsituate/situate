@@ -1774,6 +1774,34 @@ test("renewal updates access without replacing the subscription to a running rep
   expect(chat.state.running).toBe(false);
 });
 
+test.each([false, true])(
+  "catalog recovery reads access once with notification: %s",
+  async (notified) => {
+    const chat = await ready();
+    chat.state.status = {
+      ...status,
+      catalog: { source: "unknown", models: [] },
+    };
+    mock.invoke
+      .mockClear()
+      .mockImplementation((command, args) =>
+        command === "ai_status"
+          ? Promise.resolve({
+              ...status,
+              catalog: { source: "account", models: ["chosen"] },
+            })
+          : native(command, args),
+      );
+    const event = notified && refreshWorkspaceChats("scope");
+    await chat.reconcileCatalog();
+    await event;
+    expect(chat.state.status?.catalog?.models).toEqual(["chosen"]);
+    expect(
+      mock.invoke.mock.calls.filter(([name]) => name === "ai_status"),
+    ).toHaveLength(1);
+  },
+);
+
 test("renewal notifications during model selection reconcile the status once after the response", async () => {
   const chat = await ready();
   const response = deferred<unknown>();

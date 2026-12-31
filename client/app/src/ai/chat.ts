@@ -1764,6 +1764,10 @@ export function workspaceChat(
       }
     },
     refreshAccess: refresh,
+    async reconcileCatalog() {
+      await current.statusCompletion;
+      if (current.state.status?.catalog?.source === "unknown") await refresh();
+    },
     refresh: async () => {
       if (!current.state.ephemeral && current.client.snapshot)
         await current.client.refresh();

@@ -45,7 +45,11 @@ const props = withDefaults(
   }>(),
   { allowInheritance: true },
 );
-const emit = defineEmits<{ retry: []; "focus-draft": [] }>();
+const emit = defineEmits<{
+  retry: [];
+  "focus-draft": [];
+  "catalog-refreshed": [];
+}>();
 const service = computed(() =>
   props.workspaceScope && props.status?.config
     ? workspaceAiSettings(
@@ -416,6 +420,12 @@ async function retry(): Promise<void> {
         props.workspaceScope,
         props.status?.config?.connectionId,
       );
+      if (
+        alive &&
+        request === revision &&
+        props.status?.catalog?.source === "unknown"
+      )
+        emit("catalog-refreshed");
     } catch (reason) {
       if (alive && request === revision) discoveryError.value = reason;
     } finally {

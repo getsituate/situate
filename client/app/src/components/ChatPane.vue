@@ -1868,6 +1868,7 @@ defineExpose({
                       :selection-error="chat.state.selectionError"
                       :selection-uncertain="chat.state.selectionUncertain"
                       @focus-draft="composer?.focus()"
+                      @catalog-refreshed="chat.reconcileCatalog"
                       @retry="chat.refresh"
                     />
                   </template>

@@ -966,6 +966,63 @@ test("partial reload failures never leave a stale connection marked as ready", a
   expect(listConnections).toHaveBeenCalledTimes(4);
 });
 
+test("returning to settings reloads both views when the renewal listener failed", async () => {
+  const { first, second } = twoConnections();
+  listen.mockRejectedValueOnce(new Error("listener unavailable"));
+  const pane = ref(true);
+  const wrapper = mount(AiSettings, {
+    global: { provide: { [paneVisibility]: pane } },
+    props: { workspaceScope: "missed-renewal" },
+  });
+  await flushPromises();
+  const row = () => wrapper.get(".connections li").text();
+  expect(row()).toContain("⟦ai.connections.ready⟧");
+  pane.value = false;
+  await flushPromises();
+  const rejected = {
+    ...first,
+    available: false,
+    reason: "native.ai.access.rejected",
+  };
+  vi.mocked(getStatus).mockResolvedValue(rejected);
+  vi.mocked(listConnections).mockResolvedValue([rejected, second]);
+  pane.value = true;
+  await flushPromises();
+  expect(row()).toContain("⟦native.ai.access.rejected⟧");
+  expect(row()).not.toContain("⟦ai.connections.ready⟧");
+  expect(
+    wrapper.get("[id^='settings-chat-model-']").attributes("disabled"),
+  ).toBeDefined();
+  expect(getStatus).toHaveBeenCalledTimes(2);
+  expect(listConnections).toHaveBeenCalledTimes(2);
+});
+
+test("a retryable renewal warns on the affected connection and allows another attempt", async () => {
+  const { first, second } = twoConnections();
+  const scope = "transient-renewal";
+  const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
+  await flushPromises();
+  const warning = { ...first, reason: "native.ai.request.refreshFailed" };
+  vi.mocked(getStatus).mockResolvedValueOnce(warning);
+  vi.mocked(listConnections).mockResolvedValueOnce([warning, second]);
+  modelsChanged(scope);
+  await flushPromises();
+  const rows = () =>
+    wrapper.findAll(".connections li").map((row) => row.text());
+  expect(rows()[0]).toContain("⟦native.ai.request.refreshFailed⟧");
+  expect(rows()[0]).not.toContain("⟦ai.connections.ready⟧");
+  expect(rows()[1]).toContain("⟦ai.connections.ready⟧");
+  expect(
+    wrapper.get("[id^='settings-chat-model-']").attributes("disabled"),
+  ).toBeUndefined();
+  vi.mocked(refreshModels).mockResolvedValueOnce(first);
+  await wrapper.get(".model-discovery button").trigger("click");
+  await flushPromises();
+  expect(refreshModels).toHaveBeenCalledWith(scope, "personal");
+  expect(rows()[0]).toContain("⟦ai.connections.ready⟧");
+  expect(rows()[1]).toContain("⟦ai.connections.ready⟧");
+});
+
 test("an open connection list reflects failed renewal and recovery only in its workspace", async () => {
   const { first: personal, second: work } = twoConnections();
   const wrapper = mount(AiSettings, { props: { workspaceScope: "garden" } });

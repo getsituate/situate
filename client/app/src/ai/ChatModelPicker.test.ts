@@ -523,7 +523,7 @@ test("changing same-provider connection replaces names and choices without selec
   expect(menu().find('[data-choice="gpt-4o-mini"]').exists()).toBe(false);
   expect(selectModel).not.toHaveBeenCalled();
 });
-test("a successful catalog retry leaves status refresh to the native event", async () => {
+test("a successful catalog retry signals the unresolved picker without retrying the conversation", async () => {
   vi.mocked(refreshModels).mockResolvedValueOnce(status);
   const wrapper = mount(ChatModelPicker, {
     props: {
@@ -536,6 +536,7 @@ test("a successful catalog retry leaves status refresh to the native event", asy
   await wrapper.get(".model-error button").trigger("click");
   await flushPromises();
   expect(refreshModels).toHaveBeenCalledWith("refresh", "personal");
+  expect(wrapper.emitted("catalog-refreshed")).toHaveLength(1);
   expect(wrapper.emitted("retry")).toBeUndefined();
 });
 
@@ -563,6 +564,7 @@ test("a late model refresh cannot update another connection", async () => {
   expect(refreshModels).toHaveBeenCalledWith("late-catalog", "personal");
   finish(status);
   await flushPromises();
+  expect(wrapper.emitted("catalog-refreshed")).toBeUndefined();
   expect(wrapper.emitted("retry")).toBeUndefined();
 });
 

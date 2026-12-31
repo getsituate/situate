@@ -85,11 +85,9 @@ const service = computed(() =>
 );
 const status = ref<Status | null>(null);
 const paneVisible = inject(paneVisibility, undefined);
+const visible = computed(() => props.visible && paneVisible?.value !== false);
 useCatalogRefresh(
-  () =>
-    props.visible && paneVisible?.value !== false
-      ? props.workspaceScope
-      : undefined,
+  () => (visible.value ? props.workspaceScope : undefined),
   () => status.value?.config?.connectionId,
 );
 const editingConnection = ref(false);
@@ -129,6 +127,10 @@ let alive = true;
 const listenerReady = ref(false);
 let stopCatalogListener: (() => void) | undefined;
 let refreshPending = false;
+watch(visible, (shown) => {
+  if (shown && !stopCatalogListener && props.workspaceScope)
+    invalidate(props.workspaceScope);
+});
 watch(refreshBusy, (busy) => {
   if (!busy && refreshPending) void refresh();
 });
