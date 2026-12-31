@@ -4,7 +4,11 @@ import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deploymentGate } from "../hosting-deployment.mjs";
-import { blueGreenDigest, revisionPattern } from "../hosting-inputs.mjs";
+import {
+  blueGreenDigest,
+  hostingCommit,
+  revisionPattern,
+} from "../hosting-inputs.mjs";
 
 const repo = "getsituate/situate";
 
@@ -76,7 +80,6 @@ export async function promoteLocked(child, begin) {
 
 function run(action, env, begin) {
   const common = [
-    "PATH",
     "HOME",
     "HOSTING_TOPOLOGY",
     "BACKEND_ACTION",
@@ -104,18 +107,24 @@ function run(action, env, begin) {
     action,
   ];
   const options = {
-    env: Object.fromEntries(
-      [...common, ...(action === "promote" ? promote : [])].map((k) => [
-        k,
-        env[k],
-      ]),
-    ),
+    env: {
+      PATH: "/usr/bin:/bin",
+      ...Object.fromEntries(
+        [...common, ...(action === "promote" ? promote : [])].map((k) => [
+          k,
+          env[k],
+        ]),
+      ),
+    },
     stdio: ["pipe", "pipe", "inherit"],
     timeout: action === "plan" ? 600_000 : 3000_000,
   };
   if (action === "promote")
-    return promoteLocked(spawn("python3", args, options), begin);
-  return execFileSync("python3", args, { ...options, encoding: "utf8" });
+    return promoteLocked(spawn("/usr/bin/python3", args, options), begin);
+  return execFileSync("/usr/bin/python3", args, {
+    ...options,
+    encoding: "utf8",
+  });
 }
 
 export async function deliver(
@@ -174,8 +183,9 @@ export async function deliver(
     git([
       "diff",
       "--name-only",
-      plan.base,
-      env.GITHUB_SHA,
+      "--end-of-options",
+      hostingCommit(plan.base),
+      hostingCommit(env.GITHUB_SHA),
       "--",
       "infrastructure/production/docker/nginx.conf",
     ]) !== "";

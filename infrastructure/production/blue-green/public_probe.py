@@ -1,20 +1,40 @@
 """Compare both public address families with the private publication origin."""
 
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from hashlib import sha256
+from http.client import HTTPConnection, HTTPSConnection
 from ipaddress import ip_address
 import json
 import re
 import socket
-import subprocess
+import ssl
 import sys
 
 
-def get(url, *args):
-    response = subprocess.check_output(
-        ['curl', '-q', '--silent', '--show-error', '--noproxy', '*', '--max-time', '8',
-         '--max-filesize', '16777216', '-w', '%{http_code}', *args, url], timeout=10)
-    return int(response[-3:]), response[:-3]
+class PinnedHTTPS(HTTPSConnection):
+    """Connect to the selected balancer IP, but authenticate the public hostname."""
+
+    def __init__(self, host, address):
+        self.address = str(ip_address(address))
+        self.tls = ssl.create_default_context()
+        super().__init__(host, timeout=8, context=self.tls)
+
+    def connect(self):
+        with socket.create_connection((self.address, self.port), self.timeout) as tcp:
+            self.sock = self.tls.wrap_socket(tcp, server_hostname=self.host)
+
+
+def get(path, host=None, address=None):
+    connection = HTTPConnection('127.0.0.1', 18080, timeout=8) if host is None else PinnedHTTPS(host, address)
+    limit = 16 * 1024 * 1024
+    with closing(connection):
+        connection.request('GET', path)
+        with connection.getresponse() as response:
+            length = response.length
+            body = response.read(limit + 1)
+            if len(body) > limit or (length is not None and len(body) != length):
+                raise RuntimeError('Unexpected publication response length.')
+            return response.status, body
 
 
 def check(ipv4, ipv6, download_digest, update_digest, request=get, lookup=socket.getaddrinfo):
@@ -27,7 +47,7 @@ def check(ipv4, ipv6, download_digest, update_digest, request=get, lookup=socket
 
     paths = ['/', '/healthz', '/releases/current/download.json', '/releases/current/update.json',
              '/releases/windows/current/download.json', '/releases/windows/current/update.json']
-    origin = {path: request('http://127.0.0.1:18080' + path) for path in paths}
+    origin = {path: request(path) for path in paths}
     if not all(status == 200 and body for status, body in origin.values()):
         raise RuntimeError('The publication origin is not ready.')
     for path, digest in zip(paths[2:4], (download_digest, update_digest)):
@@ -37,47 +57,49 @@ def check(ipv4, ipv6, download_digest, update_digest, request=get, lookup=socket
         version = json.loads(origin[download][1])['version']
         if not version or version != json.loads(origin[update][1])['version']:
             raise RuntimeError('Inconsistent release metadata.')
-    for address in [ipv4, f'[{ipv6}]']:
+    for address in (ipv4, ipv6):
         for path, expected in origin.items():
-            if request('https://' + apex + path, '--resolve', f'{apex}:443:{address}') != expected:
+            if request(path, apex, address) != expected:
                 raise RuntimeError('Public response differs from the publication origin.')
         for path, expected in [('/readyz', 404), ('/v1/sync/events', 401)]:
-            if request('https://' + sync + path, '--resolve', f'{sync}:443:{address}')[0] != expected:
+            if request(path, sync, address)[0] != expected:
                 raise RuntimeError('Unexpected sync admission.')
 
 
 def download_pair(ipv4, ipv6, digest):
-    status, body = get('http://127.0.0.1:18080/releases/current/download.json')
+    status, body = get('/releases/current/download.json')
     if status != 200 or sha256(body).hexdigest() != digest:
         raise RuntimeError('Unexpected release feed.')
     artifact = json.loads(body)
-    url = artifact['url']
-    if not re.fullmatch(r'https://getsituate\.com/releases/[0-9][0-9a-zA-Z.+-]*/[A-Za-z0-9][A-Za-z0-9._+-]*\.dmg', url):
-        raise RuntimeError('Unexpected release URL.')
+    url = re.fullmatch(r'https://getsituate\.com(/releases/[0-9][0-9a-zA-Z.+-]*/[A-Za-z0-9][A-Za-z0-9._+-]*\.dmg)',
+                       artifact['url'])
+    size = artifact['size']
+    if not url or not isinstance(size, int) or size < 2:
+        raise RuntimeError('Unexpected release URL or size.')
     with ExitStack() as stack:
         transfers = []
-        for address in [ipv4, f'[{ipv6}]']:
-            process = stack.enter_context(subprocess.Popen(
-                ['curl', '-qfsS', '--noproxy', '*', '--resolve', f'getsituate.com:443:{address}',
-                 '--connect-timeout', '8', '--max-time', '600', '--max-filesize', str(artifact['size']), url],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE))
-            stack.callback(process.kill)
-            first = process.stdout.read(1)
-            if not first or process.poll() is not None:
+        for address in (ipv4, ipv6):
+            connection = stack.enter_context(closing(PinnedHTTPS('getsituate.com', address)))
+            connection.request('GET', url[1])
+            response = stack.enter_context(connection.getresponse())
+            first = response.read(1)
+            if response.status != 200 or not first:
                 raise RuntimeError('Expected an active download on the predecessor.')
-            transfers.append((process, first))
+            transfers.append((response, first))
 
-        # Backpressure on the two pipes keeps these transfers on the predecessor.
+        # Keep each response open until its cutover phase, without retrying a broken transfer.
         print('ok', flush=True)
-        for phase, (process, first) in zip(('withdrawn', 'draining'), transfers):
+        for phase, (response, first) in zip(('withdrawn', 'draining'), transfers):
             if sys.stdin.readline() != phase + '\n':
                 raise RuntimeError('Download check cancelled.')
             checksum = sha256(first)
-            size = len(first)
-            while chunk := process.stdout.read(128 * 1024):
+            received = len(first)
+            while chunk := response.read(128 * 1024):
+                received += len(chunk)
+                if received > size:
+                    raise RuntimeError('Download exceeds the published size.')
                 checksum.update(chunk)
-                size += len(chunk)
-            if process.wait() or size != artifact['size'] or checksum.hexdigest() != artifact['sha256']:
+            if received != size or checksum.hexdigest() != artifact['sha256']:
                 raise RuntimeError('Download interrupted or changed at cutover.')
             print('ok', flush=True)
 

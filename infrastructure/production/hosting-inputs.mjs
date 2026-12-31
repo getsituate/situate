@@ -67,20 +67,18 @@ export function hostingDigest(revision, git = execFileSync) {
   return digest(revision, git, inputs, "/immutable/bake.sh");
 }
 
-function digest(revision, git, paths, required) {
-  if (!revisionPattern.test(revision ?? ""))
+export function hostingCommit(revision) {
+  if (typeof revision !== "string" || !revisionPattern.test(revision))
     throw new Error("Expected a full hosting source commit.");
+  return Buffer.from(revision, "hex").toString("hex") + "^{commit}";
+}
+
+function digest(revision, git, paths, required) {
+  const commit = hostingCommit(revision);
   try {
     const tree = git(
       "/usr/bin/git",
-      [
-        "ls-tree",
-        "-r",
-        "--end-of-options",
-        Buffer.from(revision, "hex").toString("hex") + "^{commit}",
-        "--",
-        ...paths,
-      ],
+      ["ls-tree", "-r", "--end-of-options", commit, "--", ...paths],
       {
         cwd: repository,
         encoding: "utf8",

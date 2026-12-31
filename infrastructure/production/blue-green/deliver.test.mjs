@@ -85,6 +85,36 @@ test("protected replacement is fenced and does not reload unchanged origin rules
   assert.deepEqual(failed.calls, ["begin"]);
 });
 
+test("the origin diff accepts only full commit IDs after Git options", async () => {
+  const run = runner();
+  const commands = [];
+  run.git = (args) => {
+    commands.push(args);
+    return args[0] === "diff"
+      ? "infrastructure/production/docker/nginx.conf"
+      : sha;
+  };
+  await deliver("promote", env, run);
+  assert.deepEqual(commands.at(-1), [
+    "diff",
+    "--name-only",
+    "--end-of-options",
+    previous + "^{commit}",
+    sha + "^{commit}",
+    "--",
+    "infrastructure/production/docker/nginx.conf",
+  ]);
+  assert.deepEqual(run.calls, ["begin", ["promote", "true"], "success"]);
+
+  const invalid = "--output=other";
+  run.gate.check = async () => ({ ready: false, previous: invalid });
+  await assert.rejects(
+    deliver("promote", { ...env, SELECTED_BASE: invalid }, run),
+    /full hosting source commit/,
+  );
+  assert.equal(commands.filter(([cmd]) => cmd === "diff").length, 1);
+});
+
 test("busy publishers never open an operation; only a confirmed operation can promote", async () => {
   const child = (script) =>
     spawn(process.execPath, ["-e", script], { env: {}, timeout: 5000 });

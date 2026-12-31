@@ -5,11 +5,10 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from hosts import Hosts, Refused
 import lease
@@ -89,21 +88,47 @@ class Transfer(unittest.TestCase):
         feed = json.dumps(dict(size=len(payload), sha256=hashlib.sha256(payload).hexdigest(),
                                url='https://getsituate.com/releases/1.2.3/Situate.dmg')).encode()
         digest = hashlib.sha256(feed).hexdigest()
-        launch = subprocess.Popen
         addresses = []
 
-        def send(command, **kwargs):
-            address = command[command.index('--resolve') + 1]
-            addresses.append(address)
-            n = len(payload) - int(truncated and '[' in address)
-            return launch([sys.executable, '-IB', '-c', f"import sys; sys.stdout.buffer.write(b'q' * {n})"],
-                          **kwargs)
+        def connect(endpoint, timeout):
+            addresses.append(endpoint)
+            return MagicMock()
 
-        for truncated in (False, True):
-            with self.subTest(truncated=truncated), patch.object(public_probe, 'get', return_value=(200, feed)), \
-                 patch.object(public_probe.subprocess, 'Popen', side_effect=send), \
+        def wrap(tcp, server_hostname):
+            self.assertEqual(server_hostname, 'getsituate.com')
+            data = second if len(addresses) == 2 else payload
+            tls = MagicMock()
+            headers = f'HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n'.encode()
+            tls.makefile.return_value = io.BytesIO(headers + data)
+            return tls
+
+        for second in (payload, payload[:-1], payload[:-1] + b'x'):
+            addresses.clear()
+            with self.subTest(valid=second == payload), patch.object(public_probe, 'get', return_value=(200, feed)), \
+                 patch.object(public_probe.socket, 'create_connection', side_effect=connect), \
+                 patch.object(public_probe.ssl, 'create_default_context') as context, \
                  patch.object(sys, 'stdin', io.StringIO('withdrawn\ndraining\n')), patch.object(sys, 'stdout', io.StringIO()) as out:
-                with self.assertRaisesRegex(RuntimeError, 'interrupted') if truncated else nullcontext():
+                context.return_value.wrap_socket.side_effect = wrap
+                with nullcontext() if second == payload else self.assertRaisesRegex(RuntimeError, 'interrupted'):
                     public_probe.download_pair('192.0.2.7', '2001:db8::7', digest)
-                self.assertEqual(addresses[-2:], ['getsituate.com:443:192.0.2.7', 'getsituate.com:443:[2001:db8::7]'])
-                self.assertEqual(out.getvalue(), 'ok\nok\n' if truncated else 'ok\nok\nok\n')
+                self.assertEqual(addresses, [('192.0.2.7', 443), ('2001:db8::7', 443)])
+                self.assertEqual(out.getvalue(), 'ok\nok\nok\n' if second == payload else 'ok\nok\n')
+
+    def test_pinned_request_checks_the_response_length_and_sends_the_public_host(self):
+        with patch.object(public_probe.socket, 'create_connection') as connect, \
+             patch.object(public_probe.ssl, 'create_default_context') as context:
+            tls = context.return_value.wrap_socket.return_value
+            tls.makefile.return_value = io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n')
+            self.assertEqual(public_probe.get('/healthz', 'getsituate.com', '192.0.2.7'), (200, b'ok\n'))
+            connect.assert_called_once_with(('192.0.2.7', 443), 8)
+            self.assertIn(b'Host: getsituate.com\r\n', tls.sendall.call_args.args[0])
+            tls.makefile.return_value = io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nok\n')
+            with self.assertRaisesRegex(RuntimeError, 'length'):
+                public_probe.get('/healthz', 'getsituate.com', '192.0.2.7')
+
+    def test_only_numeric_addresses_can_select_a_probe_target(self):
+        with patch.object(public_probe.socket, 'create_connection') as connect:
+            for address in ('other.example', '--config', '192.0.2.7:8080', '192.0.2.7\n'):
+                with self.assertRaises(ValueError):
+                    public_probe.get('/', 'getsituate.com', address)
+            connect.assert_not_called()
