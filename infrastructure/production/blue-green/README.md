@@ -26,13 +26,17 @@ The [Deploy backend workflow](../../../.github/workflows/deploy-backend.yml) now
 
 Dispatch **Deploy backend → rollout** on the approved revision. Keep publication paused until a successful blue-green operation exists. The first run verifies the installed bridge image against the candidate. Subsequent runs compare inputs against the last successful deployment. Nginx-only changes use a validated reload. Application changes use the verified image receipt, registry digest and disposable overlap test. Candidate startup does not switch traffic.
 
+The controller takes the website and release locks before opening a GitHub deployment and holds them through verification and recording the revision. If a publisher holds either lock, wait for it to finish before starting a new run. A lost lock or an unresolved journal requires inspection.
+
+Allow for two full downloads of the current DMG per application switch. Both start before admission. The controller resumes the IPv4 download after target removal and the IPv6 download after the old edge receives its shutdown signal. Both must match the published size and SHA-256. A failure during drain blocks completion. Do not readmit a partially stopped stack. Exercise authenticated requests and uploads in the isolated rehearsal; the production controller does not use a customer session.
+
 ## Failed operations and return
 
 An unresolved GitHub operation blocks publication and further changes. Pause other operators. Check the deployment ID, source revision, target membership and health on both ports, both application journals, running image IDs, origin generation and volume attachments. Check the current database identity, not a pre-deployment dump. Do not clear the gate to retry a timed-out request.
 
 - **Before admission:** keep the healthy predecessor. Inspect and retire the failed candidate only after confirming it receives no traffic. A partially staged stack requires manual inspection.
-- **During overlap:** keep at least one privately verified, healthy target. If the candidate fails a probe, the controller attempts to withdraw it while the predecessor is still healthy. An uncertain provider response stops the operation instead of repeating it.
-- **After withdrawal:** if public checks fail before drain, the controller tries to readmit the still-running predecessor, verifies health and then removes the candidate. After drain, use the [restart procedure](app/README.md) only with the recorded compatible image and unchanged settings. Confirm both roles before reversing the switch. Never revert the database or release pointers.
+- **During overlap:** keep at least one privately verified, healthy target. If admission times out or the candidate fails a probe, the controller verifies the predecessor, withdraws the candidate and drains it after confirming removal. An uncertain provider response stops the operation instead of repeating it.
+- **After withdrawal:** if the candidate loses health or a transfer fails before drain, the controller can add the privately verified predecessor even when the candidate is unhealthy. It verifies the predecessor behind the balancer before removing the candidate. After drain, use the [restart procedure](app/README.md) only with the recorded compatible image and unchanged settings. Confirm both roles before reversing the switch. Never revert the database or release pointers.
 - **After an origin failure:** follow [origin recovery](state/README.md#reload-the-origin). A successful return to the previous rules does not mean the requested change was delivered.
 
 After independently verifying a single healthy target, current publication bytes, data ownership and a settled journal, reconcile the specific GitHub operation under [ADR-0020](../../../docs/architecture/09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc). An inactive record requires a new explicit adoption revision. Do not mark an unverified revision successful.

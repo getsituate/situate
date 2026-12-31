@@ -61,8 +61,17 @@ def main(action, env):
     branch = deploy.api('branches/main')
     require(branch['protected'] is True and branch['commit']['sha'] == env['GITHUB_SHA']
             and pf.matches(env['GITHUB_SHA'], pf.SOURCE_SHA), 'Expected the latest protected main.')
-    promote(hosts, balancer, env['SELECTED_BINDING'], review, env['RELOAD_ORIGIN'] == 'true')
-    require(hosts.publication() == hosts.evidence, 'Publication changed during promotion.')
+    with hosts.fence():
+        print('locked', flush=True)
+        require(sys.stdin.readline() == 'promote\n', 'Missing deployment confirmation.')
+        hosts.assert_fenced()
+        promote(hosts, balancer, env['SELECTED_BINDING'], review, env['RELOAD_ORIGIN'] == 'true')
+        require(hosts.publication() == hosts.evidence, 'Publication changed during promotion.')
+        record(hosts, env['GITHUB_SHA'])
+    print('complete', flush=True)
+
+
+def record(hosts, revision):
     # Release publishers check this only in conjunction with the successful operation.
     script = """from pathlib import Path
 import sys
@@ -72,7 +81,8 @@ with pending.open('x') as out:
     out.write('source_revision=' + sys.argv[1] + '\\n')
 pending.chmod(0o644)
 pending.replace(path)"""
-    hosts.remote(hosts.state, *PYTHON, '-c', script, env['GITHUB_SHA'])
+    hosts.assert_fenced()
+    hosts.remote(hosts.state, *PYTHON, '-c', script, revision)
 
 
 if __name__ == '__main__':

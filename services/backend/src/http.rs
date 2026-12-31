@@ -220,9 +220,14 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
             });
         }
         let drain = state.drain.clone();
+        #[cfg(unix)]
+        let mut disconnected = state.disconnected.subscribe();
         let shutdown = async move {
             #[cfg(unix)]
-            term.recv().await;
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = disconnected.wait_for(|lost| *lost) => {}
+            }
             #[cfg(not(unix))]
             std::future::pending::<()>().await;
             drain.send_replace(true);
@@ -272,7 +277,11 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
                 .with_graceful_shutdown(shutdown)
                 .await
             }
+        }?;
+        if *state.disconnected.borrow() {
+            return Err(io::Error::other("PostgreSQL session closed"));
         }
+        Ok(())
     })
 }
 
@@ -285,6 +294,7 @@ struct LocalAccount<M> {
 struct ServiceState<M> {
     overlap: bool,
     drain: tokio::sync::watch::Sender<bool>,
+    disconnected: tokio::sync::watch::Sender<bool>,
     account: Arc<Mutex<LocalAccount<M>>>,
     readers: [Arc<Mutex<Store>>; 2],
 }
@@ -302,6 +312,7 @@ impl<M> ServiceState<M> {
         Ok(Arc::new(Self {
             overlap: account.store.overlaps(),
             drain: tokio::sync::watch::Sender::new(false),
+            disconnected: tokio::sync::watch::Sender::new(false),
             readers: [reader()?, reader()?],
             account: Arc::new(Mutex::new(account)),
         }))
@@ -404,15 +415,31 @@ async fn submit_report<M: Send + 'static>(
 async fn ready<M: Send + 'static>(
     State((state, portal)): State<(AccountState<M>, Option<admin::Reader>)>,
 ) -> HttpResult<StatusCode> {
-    fn check(store: &mut Store) -> HttpResult<()> {
+    let check = |store: &mut Store, state: &ServiceState<M>| {
         store.check_connection().map_err(|error| {
+            // A new tunnel cannot restore the old session locks. Rejoin through
+            // normal startup, never by reconnecting a writer in place.
+            if state.overlap
+                && !*state.drain.borrow()
+                && matches!(&error, Error::Database(db) if db.is_closed())
+            {
+                state.disconnected.send_replace(true);
+            }
             request_log::reason(error.diagnostic_code());
             HttpError(StatusCode::SERVICE_UNAVAILABLE)
         })
-    }
-    blocking(state.clone(), |account| check(&mut account.store)).await?;
+    };
+    let writer = state.clone();
+    blocking(state.clone(), move |account| {
+        check(&mut account.store, &writer)
+    })
+    .await?;
     for reader in state.readers.iter().chain(portal.iter()) {
-        worker(reader.clone().lock_owned().await, check).await?;
+        let owner = state.clone();
+        worker(reader.clone().lock_owned().await, move |store| {
+            check(store, &owner)
+        })
+        .await?;
     }
     Ok(StatusCode::OK)
 }

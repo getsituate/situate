@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deliver, selection } from "./deliver.mjs";
+import { spawn } from "node:child_process";
+import { deliver, promoteLocked, selection } from "./deliver.mjs";
 import { deploymentGate, hostingReadiness } from "../hosting-deployment.mjs";
 import { blueGreenDigest } from "../hosting-inputs.mjs";
 
@@ -41,7 +42,9 @@ function runner(options = {}) {
     },
     digest: (revision) => revision,
     output: (value) => outputs.push(value),
-    execute: (action, input) => {
+    execute: (action, input, begin) => {
+      if (begin)
+        return begin().then(() => calls.push([action, input.RELOAD_ORIGIN]));
       calls.push([action, input.RELOAD_ORIGIN]);
       return JSON.stringify({ image, binding });
     },
@@ -73,12 +76,45 @@ test("protected replacement is fenced and does not reload unchanged origin rules
   await deliver("promote", env, replace);
   assert.deepEqual(replace.calls, ["begin", ["promote", "false"], "success"]);
   const failed = runner({
-    execute: () => {
+    execute: async (_action, _input, begin) => {
+      await begin();
       throw new Error("interrupted");
     },
   });
   await assert.rejects(deliver("promote", env, failed), /interrupted/);
   assert.deepEqual(failed.calls, ["begin"]);
+});
+
+test("busy publishers never open an operation; only a confirmed operation can promote", async () => {
+  const child = (script) =>
+    spawn(process.execPath, ["-e", script], { env: {}, timeout: 5000 });
+  let operations = 0;
+  const begin = async () => ++operations;
+  await assert.rejects(
+    promoteLocked(child("process.exit(1)"), begin),
+    /publication locks/,
+  );
+  assert.equal(operations, 0);
+  const promote = `
+    console.log("locked");
+    const command = require("node:fs").readFileSync(0, "utf8");
+    if (command === "promote\\n") console.log("complete");
+    else process.exit(1);
+  `;
+  const denied = child(promote);
+  await assert.rejects(
+    promoteLocked(denied, async () => {
+      throw new Error("journal failed");
+    }),
+    /journal failed/,
+  );
+  assert.equal(denied.exitCode, 1);
+  await promoteLocked(child(promote), begin);
+  await assert.rejects(
+    promoteLocked(child(promote + "process.exit(1)"), begin),
+    /unconfirmed/,
+  );
+  assert.equal(operations, 2);
 });
 
 test("rejects implicit adoption, mismatched selection, setup and unprotected runs before writing", async () => {

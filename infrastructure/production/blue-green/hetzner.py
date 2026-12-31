@@ -201,13 +201,21 @@ class Balancer:
         self._server(server_id)
         self._change('add_target', server_id, current_id, {current_id}, {current_id, server_id})
 
+    def restore(self, server_id, failed_id):
+        # Restoring a privately verified predecessor only adds capacity. The sole
+        # remaining target may already be down, but membership must still be exact.
+        _require(_id(server_id) != _id(failed_id), 'Expected two distinct servers.')
+        self._server(server_id)
+        self._change('add_target', server_id, None, {failed_id}, {failed_id, server_id})
+
     def remove(self, server_id, remaining_id):
         _require(_id(server_id) != _id(remaining_id), 'Expected two distinct servers.')
         self._change('remove_target', server_id, remaining_id, {remaining_id, server_id}, {remaining_id})
 
     def _change(self, command, server, serving, before, after):
         _require(not self._pending, 'Reconcile the previous target change before continuing.')
-        _require(self.check(before, {serving}), 'Serving target is not healthy on both ports.')
+        required = {serving} if serving is not None else set()
+        _require(self.check(before, required), 'Serving target is not healthy on both ports.')
         payload = {'type': 'server', 'server': {'id': server}}
         if command == 'add_target':
             payload['use_private_ip'] = True
@@ -218,7 +226,10 @@ class Balancer:
         while True:
             targets = self._snapshot(deadline)
             _require(targets.keys() in (before, after), 'Unexpected targets during convergence.')
-            _require(targets[serving], 'Serving target lost health during the change.')
+            # After a removal we need a definitive membership result even if the remaining
+            # target has failed: only then may the caller restore the predecessor.
+            if command == 'add_target' and serving is not None:
+                _require(targets[serving], 'Serving target lost health during the change.')
             if targets.keys() == after:
                 self._pending = False
                 return

@@ -24,6 +24,7 @@ class Proxies(unittest.TestCase):
         services = json.loads(run('docker', 'compose', '--env-file', '/dev/null', '-f', app.HERE / 'compose.yaml',
                                   'config', '--format', 'json', env=config))['services']
         self.assertEqual(services['backend']['environment']['SITUATE_SYNC_OVERLAP'], 'v1')
+        self.assertEqual(services['backend']['restart'], 'on-failure')
         self.assertTrue(services['backend']['image'].endswith('@' + config['BACKEND_DIGEST']))
         image = services['edge']['image']
         self.assertEqual(services['gateway']['image'], image)

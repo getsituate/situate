@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+import io
 import socket
 import unittest
 from unittest.mock import Mock, patch
@@ -17,6 +19,9 @@ class Balancer:
         self.targets.add(candidate)
         self.history.append(self.targets.copy())
 
+    def restore(self, previous, failed):
+        self.add(previous, failed)
+
     def remove(self, active, candidate):
         assert self.targets == {active, candidate}
         self.targets.remove(active)
@@ -30,8 +35,14 @@ class Balancer:
 class Cutover(unittest.TestCase):
     def setUp(self):
         self.lb = Balancer()
-        self.hosts = Mock(slots={1, 2})
-        self.hosts.drain.side_effect = lambda server: self.assertNotIn(server, self.lb.targets)
+        self.hosts = Mock(spec=delivery.Hosts, slots={1, 2})
+        self.finish = Mock()
+        self.hosts.downloads.return_value = nullcontext(self.finish)
+        def drain(server, finish=None):
+            self.assertNotIn(server, self.lb.targets)
+            if finish:
+                finish('draining', timeout=300)
+        self.hosts.drain.side_effect = drain
 
     def cutover(self):
         switch(self.lb, self.hosts, 1, 2, 'old', 'new')
@@ -41,8 +52,34 @@ class Cutover(unittest.TestCase):
         self.hosts.public.side_effect = lambda: order.append(self.lb.targets.copy())
         self.cutover()
         self.assertEqual(order, [{1}, {1, 2}, {2}, {2}])
-        self.hosts.drain.assert_called_once_with(1)
+        self.assertEqual([call.args[0] for call in self.finish.call_args_list], ['withdrawn', 'draining'])
+        self.hosts.drain.assert_called_once_with(1, self.finish)
         self.assertEqual(self.lb.history, [{1, 2}, {2}])
+
+    def test_download_interrupted_by_withdrawal_restores_the_predecessor(self):
+        def finish(*_, **kwargs):
+            self.assertEqual(self.lb.targets, {2})
+            self.hosts.drain.assert_not_called()
+            raise Refused("truncated")
+        self.finish.side_effect = finish
+        with self.assertRaisesRegex(Refused, 'restored'):
+            self.cutover()
+        self.assertEqual(self.lb.targets, {1})
+        self.hosts.drain.assert_called_once_with(2)
+
+    def test_transfer_failure_during_drain_does_not_readmit_stopping_stack(self):
+        self.finish.side_effect = [None, Refused('truncated during drain')]
+        with self.assertRaisesRegex(Refused, 'during drain'):
+            self.cutover()
+        self.assertEqual(self.lb.history, [{1, 2}, {2}])
+        self.hosts.drain.assert_called_once_with(1, self.finish)
+
+    def test_lost_publication_lock_stops_before_removal(self):
+        self.hosts.assert_fenced.side_effect = [None, RuntimeError('lock lost')]
+        with self.assertRaisesRegex(RuntimeError, 'lock lost'):
+            self.cutover()
+        self.assertEqual(self.lb.targets, {1, 2})
+        self.hosts.drain.assert_not_called()
 
     def test_candidate_probe_failure_cannot_displace_active(self):
         self.hosts.probe.side_effect = [None, Refused('candidate')]
@@ -76,14 +113,33 @@ class Cutover(unittest.TestCase):
         self.assertEqual(self.lb.targets, {2})
         self.hosts.drain.assert_not_called()
 
-    def test_unhealthy_new_target_is_removed_only_when_old_is_healthy(self):
-        for old_healthy in (True, False):
-            lb = Balancer()
-            lb.targets.add(2)
-            lb.check = lambda _, healthy: old_healthy and healthy == {1}
-            with self.assertRaises(Refused):
-                wait_healthy(lb, 1, 2, timeout=0)
-            self.assertEqual(lb.targets, {1} if old_healthy else {1, 2})
+    def test_failed_sole_target_can_be_replaced_without_waiting_for_its_health(self):
+        def check(expected, healthy):
+            self.assertEqual(expected, self.lb.targets)
+            return len(self.lb.history) < 2 or healthy == {1}
+        self.lb.check = check
+        with self.assertRaisesRegex(Refused, 'restored'):
+            self.cutover()
+        self.assertEqual(self.lb.history, [{1, 2}, {2}, {1, 2}, {1}])
+        self.hosts.drain.assert_called_once_with(2)
+
+    @patch('rollout.time.monotonic', side_effect=[0, 121])
+    def test_health_timeout_withdraws_and_drains_rejected_candidate(self, _):
+        self.lb.check = lambda expected, healthy: expected == self.lb.targets and healthy == {1}
+        with self.assertRaisesRegex(Refused, 'health checks'):
+            self.cutover()
+        self.assertEqual(self.lb.history, [{1, 2}, {1}])
+        self.hosts.drain.assert_called_once_with(2)
+
+    def test_no_drain_if_neither_target_is_healthy(self):
+        self.lb.check = lambda *_: False
+        with self.assertRaisesRegex(RuntimeError, 'lost health'):
+            self.cutover()
+        self.assertEqual(self.lb.targets, {1, 2})
+        self.hosts.drain.assert_not_called()
+        with self.assertRaises(Refused):
+            wait_healthy(self.lb, 2, 1, restoring=True, timeout=0)
+        self.assertEqual(self.lb.targets, {1, 2})
 
     @patch('delivery.observe')
     def test_qualified_pair_and_store_are_rechecked_before_switch(self, observe):
@@ -98,7 +154,7 @@ class Cutover(unittest.TestCase):
         self.hosts.database.return_value = store
         delivery.promote(self.hosts, self.lb, 'bound', candidate, False)
         self.assertEqual(self.lb.history, [{1, 2}, {2}])
-        self.hosts.drain.assert_called_once_with(1)
+        self.hosts.drain.assert_called_once_with(1, self.finish)
 
     @patch('delivery.observe', return_value=(1, 'old', {}, 'bound'))
     def test_origin_only_change_does_not_touch_slots(self, _):
@@ -129,17 +185,26 @@ class Publication(unittest.TestCase):
                    BLUE_GREEN_TARGET='inventory', REPLACE_APP='false', RELOAD_ORIGIN='true',
                    SELECTED_BINDING='bound')
         with patch.object(delivery, 'target', return_value=dict(backend_volume=11, balancer=1, network=2)), \
-             patch.object(delivery, 'Hosts') as hosts, patch.object(delivery, 'promote') as promote, \
-             patch.object(delivery.deploy, 'main_only'), patch.object(delivery.deploy, 'api') as branch:
+             patch.object(delivery, 'Hosts', autospec=True) as hosts, patch.object(delivery, 'promote') as promote, \
+             patch.object(delivery.deploy, 'main_only'), patch.object(delivery.deploy, 'api') as branch, \
+             patch.object(delivery.sys, 'stdin', io.StringIO('no\npromote\npromote\n')), \
+             patch.object(delivery.sys, 'stdout', io.StringIO()) as output:
             branch.return_value = {'protected': True, 'commit': {'sha': env['GITHUB_SHA']}}
             state = hosts.return_value
+            state.state = 3
             state.evidence = {'siteSha256': 'initial'}
+            with self.assertRaisesRegex(Refused, 'Missing deployment'):
+                delivery.main('promote', env)
+            self.assertEqual(output.getvalue(), 'locked\n')
+            promote.assert_not_called()
+            state.remote.assert_not_called()
             state.publication.return_value = {'siteSha256': 'different'}
             with self.assertRaisesRegex(Refused, 'Publication changed'):
                 delivery.main('promote', env)
             state.remote.assert_not_called()
             state.publication.return_value = state.evidence
             delivery.main('promote', env)
+            self.assertEqual(output.getvalue(), 'locked\nlocked\nlocked\ncomplete\n')
             self.assertEqual(promote.call_args.args[2:], ('bound', None, True))
             self.assertEqual(state.remote.call_args.args[-1], env['GITHUB_SHA'])
             self.assertIn('blue-green-revision', state.remote.call_args.args[-2])

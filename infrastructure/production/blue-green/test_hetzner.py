@@ -197,6 +197,22 @@ class BalancerTests(unittest.TestCase):
         self.assertEqual(self.request.call_args_list[-1], call('synthetic', 'GET', 'load_balancers/7', None, 15))
         self.assertEqual(self.request.call_count, 10)
 
+    def test_confirmed_withdrawal_can_be_reversed_when_remaining_target_fails(self):
+        failed = snapshot(1)
+        failed['load_balancer']['targets'][0]['health_status'] = []
+        both = snapshot(1, 2)
+        both['load_balancer']['targets'][0]['health_status'] = []
+        self.request.side_effect = [snapshot(1, 2), action('remove_target'), failed,
+                                    candidate(), failed, action(), both, both]
+        self.lb.remove(2, 1)
+        self.lb.restore(2, 1)
+        self.assertTrue(self.lb.check({1, 2}, {2}))
+        self.assertEqual(len(self.writes()), 2)
+        self.request.side_effect = [candidate(), snapshot(3)]
+        with self.assertRaises(RuntimeError):
+            self.lb.restore(2, 1)
+        self.assertEqual(len(self.writes()), 2)
+
     def test_uncertain_write_blocks_further_changes(self):
         unhealthy = snapshot(1, 2)
         unhealthy['load_balancer']['targets'][0]['health_status'] = []

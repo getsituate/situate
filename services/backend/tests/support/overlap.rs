@@ -115,7 +115,29 @@ fn hosted_pair_shares_admission_and_drains_a_blocked_write_but_not_an_idle_strea
     assert_eq!(status(sign_out), 204);
     assert!(first.wait_exit().success(), "{}", first.stderr());
     assert_eq!(status(hosted(green, "POST", sessions, bearer)), 401);
-    let (_replacement, rollback) = start("rollback");
+    let (mut replacement, rollback) = start("rollback");
     assert_eq!(status(hosted(rollback, "POST", sessions, bearer)), 401);
     assert_eq!(status(hosted(rollback, "POST", reports, bearer)), 429);
+
+    drop(_second);
+    drop(holder);
+    // Simulate losing the tunnel for this isolated database. A new process must
+    // reacquire the service locks rather than keep using a dead writer.
+    monitor.query(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'",
+        &[],
+    ).unwrap();
+    for _ in 0..3 {
+        assert_eq!(status(hosted(rollback, "GET", "/readyz", bearer)), 503);
+        thread::sleep(Duration::from_millis(100));
+        if replacement.0.try_wait().unwrap().is_some() {
+            break;
+        }
+    }
+    assert!(!replacement.wait_exit().success());
+    assert!(replacement.stderr().contains("PostgreSQL session closed"));
+    let (_rejoined, address) = start("rejoined");
+    assert_eq!(status(hosted(address, "GET", "/readyz", bearer)), 200);
+    assert_eq!(status(hosted(address, "POST", sessions, bearer)), 401);
 }

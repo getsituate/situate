@@ -1,4 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deploymentGate } from "../hosting-deployment.mjs";
@@ -48,7 +50,31 @@ export function selection(env, record, digest = blueGreenDigest) {
   return { needed: true, replace, base: record.previous ?? "migration" };
 }
 
-function run(action, env) {
+export async function promoteLocked(child, begin) {
+  const closed = once(child, "close").catch(() => [null]);
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  child.stdin.on("error", () => child.kill());
+  try {
+    if ((await lines.next()).value !== "locked")
+      throw new Error(
+        "Cannot acquire publication locks or verify promotion inputs.",
+      );
+    await begin();
+    child.stdin.end("promote\n");
+    const result = await lines.next();
+    if (result.value !== "complete" || (await closed)[0] !== 0)
+      throw new Error(
+        "Promotion unconfirmed. Reconcile the hosts and load balancer before retrying.",
+      );
+  } finally {
+    child.stdin.end();
+    await closed;
+  }
+}
+
+function run(action, env, begin) {
   const common = [
     "PATH",
     "HOME",
@@ -72,21 +98,24 @@ function run(action, env) {
     "REPLACE_APP",
     "RELOAD_ORIGIN",
   ];
-  return execFileSync(
-    "python3",
-    ["-B", fileURLToPath(new URL("delivery.py", import.meta.url)), action],
-    {
-      env: Object.fromEntries(
-        [...common, ...(action === "promote" ? promote : [])].map((k) => [
-          k,
-          env[k],
-        ]),
-      ),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
-      timeout: action === "plan" ? 600_000 : 3000_000,
-    },
-  );
+  const args = [
+    "-B",
+    fileURLToPath(new URL("delivery.py", import.meta.url)),
+    action,
+  ];
+  const options = {
+    env: Object.fromEntries(
+      [...common, ...(action === "promote" ? promote : [])].map((k) => [
+        k,
+        env[k],
+      ]),
+    ),
+    stdio: ["pipe", "pipe", "inherit"],
+    timeout: action === "plan" ? 600_000 : 3000_000,
+  };
+  if (action === "promote")
+    return promoteLocked(spawn("python3", args, options), begin);
+  return execFileSync("python3", args, { ...options, encoding: "utf8" });
 }
 
 export async function deliver(
@@ -150,8 +179,9 @@ export async function deliver(
       "--",
       "infrastructure/production/docker/nginx.conf",
     ]) !== "";
-  await gate.begin();
-  execute("promote", { ...env, RELOAD_ORIGIN: String(reload) });
+  await execute("promote", { ...env, RELOAD_ORIGIN: String(reload) }, () =>
+    gate.begin(),
+  );
   await gate.succeed();
 }
 

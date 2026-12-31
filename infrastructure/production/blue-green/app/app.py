@@ -183,6 +183,8 @@ def drain(deployment):
     run('docker', 'kill', '--signal=TERM', ids['edge'])
     # An idle stream must not hold the edge open, but uploads still need both upstreams.
     run('docker', 'kill', '--signal=USR1', ids['backend'])
+    # Allow the controller to resume the last download while the edge drains.
+    print('ok', flush=True)
     deadline = time.monotonic() + 900
     for service in ('edge', 'gateway', 'backend'):
         if service != 'edge':

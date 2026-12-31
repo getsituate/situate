@@ -1,8 +1,10 @@
 """Compare both public address families with the private publication origin."""
 
+from contextlib import ExitStack
 from hashlib import sha256
 from ipaddress import ip_address
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -44,5 +46,44 @@ def check(ipv4, ipv6, download_digest, update_digest, request=get, lookup=socket
                 raise RuntimeError('Unexpected sync admission.')
 
 
+def download_pair(ipv4, ipv6, digest):
+    status, body = get('http://127.0.0.1:18080/releases/current/download.json')
+    if status != 200 or sha256(body).hexdigest() != digest:
+        raise RuntimeError('Unexpected release feed.')
+    artifact = json.loads(body)
+    url = artifact['url']
+    if not re.fullmatch(r'https://getsituate\.com/releases/[0-9][0-9a-zA-Z.+-]*/[A-Za-z0-9][A-Za-z0-9._+-]*\.dmg', url):
+        raise RuntimeError('Unexpected release URL.')
+    with ExitStack() as stack:
+        transfers = []
+        for address in [ipv4, f'[{ipv6}]']:
+            process = stack.enter_context(subprocess.Popen(
+                ['curl', '-qfsS', '--noproxy', '*', '--resolve', f'getsituate.com:443:{address}',
+                 '--connect-timeout', '8', '--max-time', '600', '--max-filesize', str(artifact['size']), url],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE))
+            stack.callback(process.kill)
+            first = process.stdout.read(1)
+            if not first or process.poll() is not None:
+                raise RuntimeError('Expected an active download on the predecessor.')
+            transfers.append((process, first))
+
+        # Backpressure on the two pipes keeps these transfers on the predecessor.
+        print('ok', flush=True)
+        for phase, (process, first) in zip(('withdrawn', 'draining'), transfers):
+            if sys.stdin.readline() != phase + '\n':
+                raise RuntimeError('Download check cancelled.')
+            checksum = sha256(first)
+            size = len(first)
+            while chunk := process.stdout.read(128 * 1024):
+                checksum.update(chunk)
+                size += len(chunk)
+            if process.wait() or size != artifact['size'] or checksum.hexdigest() != artifact['sha256']:
+                raise RuntimeError('Download interrupted or changed at cutover.')
+            print('ok', flush=True)
+
+
 if __name__ == '__main__':
-    check(*sys.argv[1:])
+    if sys.argv[1] == 'download':
+        download_pair(*sys.argv[2:])
+    else:
+        check(*sys.argv[1:])

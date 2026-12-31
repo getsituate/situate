@@ -15,6 +15,8 @@ Keep `/etc/situate-app` root-owned, mode `0700`. Provision these files privately
 
 Allow incoming TCP 80 and 443 on `APP_IP` **only from `LB_IP`** in the host firewall, including on the private network. Configure both Hetzner services as TCP with the same destination port and PROXY protocol enabled. For both, check HTTP on port 80, host `getsituate.com`, path `/healthz`, expected status 200 and body `ok` followed by a newline. This checks backend readiness and the origin. Caddy accepts PROXY metadata only from `LB_IP/32`; plain HTTP health checks and loopback probes do not need a PROXY preamble. The listener policy does not replace the firewall.
 
+If the SSH tunnel breaks, systemd reconnects it. A backend readiness probe that detects a closed PostgreSQL session makes the overlap process exit with an error. Docker restarts that container with the same image and settings. The process must reacquire its locks and pass readiness before taking traffic. A slow probe alone does not trigger a restart. If startup keeps failing, check the tunnel, database identity and admission policy before intervening.
+
 ## Controller interface
 
 Run as root from this directory. Exit zero indicates success. A failure or lost response requires reconciliation against the actual target set, `/var/lib/situate-app/deployment.json`, container states and tunnel unit. Do not automatically retry, force-remove containers or admit a partially staged host.

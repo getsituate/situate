@@ -132,6 +132,12 @@ def install(action, source, qualification):
         PENDING.unlink()
 
 
+def reload_origin(source):
+    run('/usr/local/lib/situate/state.sh', 'writable')
+    run('/usr/bin/systemctl', 'is-active', '--quiet', 'situate-serving.service')
+    install('reload', source, Path('/usr/local/lib/situate/qualification-nginx.conf'))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['prepare', 'reload'])
@@ -140,8 +146,7 @@ if __name__ == '__main__':
     with open('/run/situate-state/lock', 'a') as lease:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == 'reload':
-            run('/usr/local/lib/situate/state.sh', 'writable')
-            run('/usr/bin/systemctl', 'is-active', '--quiet', 'situate-serving.service')
+            reload_origin(args.source)
         else:
             run('/usr/local/lib/situate/state.sh', 'check')
-        install(args.action, args.source, Path('/usr/local/lib/situate/qualification-nginx.conf'))
+            install(args.action, args.source, Path('/usr/local/lib/situate/qualification-nginx.conf'))

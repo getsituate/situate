@@ -24,6 +24,8 @@ class Lifecycle(unittest.TestCase):
         self.events = []
         self.enterContext(patch.multiple(app, RUN=folder, DATA=folder, RECORD=folder / 'deployment.json'))
         self.enterContext(patch.object(app.os, 'umask'))
+        self.enterContext(patch.object(app, 'print', create=True,
+                                       side_effect=lambda *args, **kw: self.events.append(('ack', args, kw))))
         self.enterContext(patch.object(app, 'settings', return_value=CONFIG))
         self.enterContext(patch.object(app, 'run', side_effect=self.command))
         self.probe = self.enterContext(patch.object(app, 'probe'))
@@ -76,7 +78,7 @@ class Lifecycle(unittest.TestCase):
         self.invoke('stage', DIGEST)
         with patch.object(app.time, 'monotonic', side_effect=[0, 901]), self.assertRaisesRegex(RuntimeError, 'edge'):
             self.invoke('drain')
-        self.assertEqual(self.events, [('kill', 'edge'), ('streams', 'backend')])
+        self.assertEqual(self.events, [('kill', 'edge'), ('streams', 'backend'), ('ack', ('ok',), {'flush': True})])
         self.assertFalse(json.loads(app.RECORD.read_bytes())['drained'])
         with self.assertRaises(RuntimeError):
             self.invoke('retire')
@@ -87,7 +89,8 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.invoke('retire')
         self.drain()
-        self.assertEqual(self.events, [('kill', 'edge'), ('streams', 'backend'), ('wait', 'edge'),
+        self.assertEqual(self.events, [('kill', 'edge'), ('streams', 'backend'), ('ack', ('ok',), {'flush': True}),
+                                       ('wait', 'edge'),
                                        ('kill', 'gateway'), ('wait', 'gateway'), ('kill', 'backend'),
                                        ('wait', 'backend')])
         self.assertTrue(json.loads(app.RECORD.read_bytes())['drained'])

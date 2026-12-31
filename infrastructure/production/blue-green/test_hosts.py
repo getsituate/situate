@@ -63,6 +63,7 @@ class HostPins(unittest.TestCase):
         def files(server, pairs):
             for source, _ in pairs:
                 self.assertTrue(source.is_file(), source)
+        self.hosts.lease = Mock()
         self.hosts.remote = remote
         self.hosts.files = files
         review = {'image_ref': hosts.pf.IMAGE + '@sha256:' + 'b' * 64,

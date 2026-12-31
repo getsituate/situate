@@ -1,6 +1,9 @@
 """Pinned SSH transport and observations for prequalified application slots."""
 
+from contextlib import contextmanager
 import hashlib
+import json
+import select
 from ipaddress import ip_address
 from pathlib import Path
 import shlex
@@ -47,6 +50,7 @@ def target(value):
 class Hosts:
     def __init__(self, config, key):
         self.config = config
+        self.lease = None
         self.key = key
         self.state = config['state']['id']
         self.nodes = {node['id']: node for node in [config['state'], *config['apps']]}
@@ -64,7 +68,8 @@ if [config[k] for k in ('APP_IP','LB_IP','STATE_IP')] != sys.argv[1:]:
         for slot in self.slots:
             self.remote(slot, *PYTHON, '-c', script, private[slot], private['balancer'], private[self.state])
 
-    def remote(self, server, *command, data=None, timeout=160):
+    @contextmanager
+    def ssh(self, server, command):
         node = self.nodes[server]
         with tempfile.TemporaryDirectory() as directory:
             identity = Path(directory) / 'identity'
@@ -76,12 +81,61 @@ if [config[k] for k in ('APP_IP','LB_IP','STATE_IP')] != sys.argv[1:]:
                     '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '-o', 'StrictHostKeyChecking=yes',
                     '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile={hosts}',
                     '-i', str(identity), 'situate-ops@' + node['ip'], shlex.join(command)]
+            yield args
+
+    def remote(self, server, *command, data=None, timeout=160):
+        with self.ssh(server, command) as args:
             try:
                 return subprocess.run(args, input=data or b'', check=True, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'},
                                       timeout=timeout).stdout.strip()
             except (OSError, subprocess.SubprocessError):
                 raise Refused('SSH operation unconfirmed. Inspect the host and target set before retrying.') from None
+
+    @contextmanager
+    def channel(self, server, *command, exit_timeout=15):
+        with self.ssh(server, command) as args:
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={'PATH': '/usr/bin:/bin'}, bufsize=0) as process:
+                def confirm(message=None, timeout=30):
+                    if message is not None:
+                        data = message.encode() + b'\n'
+                        try:
+                            require(process.stdin.write(data) == len(data), 'Incomplete SSH command.')
+                        except BrokenPipeError:
+                            raise Refused('SSH channel closed.') from None
+                    ready, _, _ = select.select([process.stdout], [], [], timeout)
+                    require(ready and process.stdout.readline(4) == b'ok\n', 'Remote host did not confirm the operation.')
+                try:
+                    confirm()
+                    yield confirm
+                    process.stdin.close()
+                    require(process.wait(timeout=exit_timeout) == 0, 'Remote operation failed.')
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+
+    @contextmanager
+    def fence(self):
+        with self.channel(self.state, *PYTHON, '-c', (HERE / 'lease.py').read_text(), STATE) as confirm:
+            self.lease = confirm
+            try:
+                yield
+                self.assert_fenced()
+            finally:
+                self.lease = None
+
+    def assert_fenced(self):
+        if self.lease is None:
+            raise RuntimeError('No publication lock.')
+        try:
+            self.lease('ping')
+        except (Refused, OSError):
+            raise RuntimeError('Publication lock lost. Reconcile before continuing.') from None
+
+    def downloads(self):
+        return self.channel(self.state, 'python3', '-IB', '-c', (HERE / 'public_probe.py').read_text(),
+                            'download', self.config['ipv4'], self.config['ipv6'], self.evidence['downloadSha256'])
 
     def files(self, server, pairs):
         for source, installed in pairs:
@@ -111,8 +165,12 @@ if [config[k] for k in ('APP_IP','LB_IP','STATE_IP')] != sys.argv[1:]:
 
     def publication(self):
         # Only the state host can inspect both publisher journals and the protected trees.
-        result = self.remote(self.state, 'sudo', '-n', 'flock', '-n', '/run/situate-state/lock',
-                             'python3', '-B', '/usr/local/lib/situate/verify-state.py', '--evidence', timeout=300)
+        lock = ('flock', '-n', '/run/situate-state/lock')
+        if self.lease is not None:
+            self.assert_fenced()
+            lock = ()
+        result = self.remote(self.state, 'sudo', '-n', *lock, 'python3', '-B',
+                             '/usr/local/lib/situate/verify-state.py', '--evidence', timeout=300)
         evidence = pf.parse_json(result)
         require(all(pf.matches(evidence[name], pf.HEX_256) for name in
                     ('siteSha256', 'downloadSha256', 'updateSha256', 'updaterSha256', 'signatureSha256')),
@@ -148,7 +206,8 @@ print(json.dumps(runtime.store(runtime.container('postgres'))))"""
         self.remote(server, *PYTHON, APP, 'probe')
 
     def reload(self):
-        self.remote(self.state, *PYTHON, STATE, 'reload', '-', data=(HERE.parent / 'docker/nginx.conf').read_bytes())
+        self.assert_fenced()
+        self.lease(json.dumps((HERE.parent / 'docker/nginx.conf').read_text()), timeout=160)
 
     def stage(self, server, review):
         require(server in self.slots, 'Not an application VM.')
@@ -166,13 +225,17 @@ print(json.dumps(runtime.store(runtime.container('postgres'))))"""
         image_id, _, platform = identity.decode().partition(' ')
         require(platform == 'linux/amd64' and image_id in (review['qualification']['image_id'], pf.image_digest(image)),
                 'Unexpected candidate image ID or platform.')
+        self.assert_fenced()
         if self.remote(server, *PYTHON, '-c', f'import os; print(os.path.lexists("{RECORD}"))') == b'True':
             self.remote(server, *PYTHON, APP, 'retire')
         self.remote(server, *PYTHON, APP, 'stage', image.split('@')[1], timeout=300)
 
-    def drain(self, server):
+    def drain(self, server, finish=None):
+        self.assert_fenced()
         require(server in self.slots, 'Not an application VM.')
-        self.remote(server, *PYTHON, APP, 'drain', timeout=1200)
+        with self.channel(server, *PYTHON, APP, 'drain', exit_timeout=1200):
+            if finish is not None:
+                finish('draining', timeout=300)
 
     def public(self):
         # The state VM has both address families even when the Actions runner does not.

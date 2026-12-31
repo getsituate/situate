@@ -19,6 +19,7 @@ services:
     <<: *service
     image: ghcr.io/getsituate/situate-backend@${BACKEND_DIGEST:?}
     command: ["--listen", "127.0.0.1:18081"]
+    restart: on-failure
     mem_limit: 1g
     environment:
       SITUATE_SYNC_OVERLAP: v1
