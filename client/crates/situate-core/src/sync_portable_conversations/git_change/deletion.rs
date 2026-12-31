@@ -121,9 +121,9 @@ pub(super) fn skipped_deletions(
     repo: &Repository,
     base: Oid,
     prior: Option<&git2::Tree<'_>>,
-    local: Option<&git2::Tree<'_>>,
+    (snapshot, local): (&ChatSnapshot, Option<&git2::Tree<'_>>),
     target: Option<&git2::Tree<'_>>,
-    publications: impl Iterator<Item = Oid>,
+    publications: impl Iterator<Item = Oid> + Clone,
 ) -> io::Result<std::collections::BTreeMap<String, Oid>> {
     let mut skipped = std::collections::BTreeMap::new();
     let Some(local) = local else {
@@ -142,7 +142,8 @@ pub(super) fn skipped_deletions(
     if candidates.is_empty() {
         return Ok(skipped);
     }
-    for root in publications {
+    let mut compared = std::collections::BTreeSet::new();
+    for (index, root) in publications.clone().enumerate() {
         if root == base {
             return Ok(skipped);
         }
@@ -161,6 +162,45 @@ pub(super) fn skipped_deletions(
                 skipped.insert(id.clone(), chat.id());
                 chat.id() != *current
             });
+            if candidates.is_empty()
+                || !tree.iter().any(|entry| {
+                    entry.name().is_ok_and(|id| {
+                        is_copy_id(id)
+                            && local.get_name(id).is_none()
+                            && target.is_none_or(|t| t.get_name(id).is_none())
+                            && compared.insert(entry.id())
+                    })
+                })
+            {
+                continue;
+            }
+            let earlier = publications.clone().skip(index + 1);
+            let sources = copy_sources(repo, prior, Some(local), &tree, earlier.clone())?;
+            for (id, (original, offset)) in sources {
+                let Some((wire, published)) = equivalent_copies(
+                    repo,
+                    &id,
+                    original,
+                    prior,
+                    (snapshot, Some(local)),
+                    &tree,
+                    earlier.clone().skip(offset),
+                )?
+                else {
+                    continue;
+                };
+                if !candidates.contains_key(&wire)
+                    || target.is_some_and(|t| t.get_name(&published).is_some())
+                {
+                    continue;
+                }
+                let version = tree.get_name(&published).ok_or_else(invalid_bundle)?.id();
+                let normalized = reidentify(repo, version, &published, &wire)?.0;
+                if candidates.get(&wire) == Some(&normalized) {
+                    candidates.remove(&wire);
+                }
+                skipped.insert(wire, normalized);
+            }
         }
     }
     Ok(Default::default())

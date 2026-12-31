@@ -586,9 +586,6 @@ impl Storage {
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let _lock = self.lock_conversation(true)?;
-        if self.conversation_dir(id, false)?.is_some() {
-            self.record_copy_deletion(id)?;
-        }
         self.delete_conversation_unlocked(id, |_, _| Ok(()))
     }
 
@@ -604,6 +601,7 @@ impl Storage {
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             return Ok(());
         }
+        self.record_copy_deletion(id)?;
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(id)?;
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
@@ -692,8 +690,15 @@ impl Storage {
         copy.legacy_draft = Some(draft);
         #[cfg(any(target_vendor = "apple", windows))]
         let id = {
+            let runtime = device::ConversationDevice::directory(&self.location, &self.dir)?;
             let mut wire = id;
             loop {
+                if let Some(dir) = &runtime
+                    && device::deleted_copy(dir, &wire)?.is_some()
+                {
+                    wire = copy_id(wire.as_bytes());
+                    continue;
+                }
                 let mut initial = ConversationMetadata::new(&wire, "");
                 initial.legacy_draft = Some(portable.clone());
                 let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;

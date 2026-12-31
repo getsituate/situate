@@ -2938,7 +2938,12 @@ fn deletions_from_different_publications_converge_on_one_preserved_chat() {
 fn deletion_of_an_equivalent_copy_survives_different_publication_baselines() {
     for earlier_publishes in [true, false] {
         for edited in [false, true] {
-            reconcile_copies(earlier_publishes, None, Some(edited), false);
+            reconcile_copies(
+                earlier_publishes,
+                None,
+                Some(CopyDeletion::Local { edited }),
+                false,
+            );
         }
     }
 }
@@ -2947,15 +2952,39 @@ fn deletion_of_an_equivalent_copy_survives_different_publication_baselines() {
 fn equivalent_copies_survive_an_intervening_deletion_publication() {
     for earlier_publishes in [true, false] {
         for deletion in [None, Some(false), Some(true)] {
-            reconcile_copies(earlier_publishes, None, deletion, true);
+            reconcile_copies(
+                earlier_publishes,
+                None,
+                deletion.map(|edited| CopyDeletion::Local { edited }),
+                true,
+            );
         }
     }
+}
+
+#[test]
+fn a_skipped_deletion_applies_to_the_equivalent_local_copy() {
+    for earlier_publishes in [true, false] {
+        for edited in [false, true] {
+            reconcile_copies(
+                earlier_publishes,
+                None,
+                Some(CopyDeletion::Published { edited }),
+                false,
+            );
+        }
+    }
+}
+
+enum CopyDeletion {
+    Local { edited: bool },
+    Published { edited: bool },
 }
 
 fn reconcile_copies(
     earlier_publishes: bool,
     archived: Option<bool>,
-    deletion: Option<bool>,
+    deletion: Option<CopyDeletion>,
     intervening: bool,
 ) {
     let a = Fixture::new();
@@ -3032,7 +3061,49 @@ fn reconcile_copies(
     } else {
         second.clone()
     };
-    if let Some(edited) = deletion {
+    if let Some(CopyDeletion::Published { edited }) = deletion {
+        let skipped = capture(sender);
+        sender.delete_conversation(&sender_id).unwrap();
+        let removed = capture(sender);
+        let repo = removed.open().unwrap();
+        for tree in [&base, &first, &second, &skipped] {
+            tree.install(&repo).unwrap();
+        }
+        if edited {
+            rename(receiver, &local, "Offline edit");
+        }
+        let change = capture(receiver)
+            .plan_batch(
+                repo.path(),
+                (
+                    second.tree,
+                    [skipped.tree, second.tree, first.tree, base.tree].into_iter(),
+                ),
+                (removed.tree, &removed.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.copy_details().is_some(), edited);
+        change.install(receiver, &ChatTrees::default()).unwrap();
+        if edited {
+            assert_eq!(
+                receiver
+                    .read_conversation_metadata(&local)
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                "Offline edit"
+            );
+            assert!(!capture(receiver).verified.contains(&local));
+        } else {
+            assert_eq!(capture(receiver).digest(), removed.digest());
+        }
+        return;
+    }
+    if let Some(CopyDeletion::Local { edited }) = deletion {
         receiver.delete_conversation(&local).unwrap();
         if edited {
             rename(sender, &sender_id, "New edit");
@@ -3076,7 +3147,7 @@ fn reconcile_copies(
         }
         assert_eq!(index, 0);
     }
-    if let Some(edited) = deletion {
+    if let Some(CopyDeletion::Local { edited }) = deletion {
         let chats = receiver.list_conversations_for_navigation().unwrap();
         assert!(!chats.iter().any(|chat| chat.title == "Garden"));
         let new = chats.iter().find(|chat| chat.title == "New edit");

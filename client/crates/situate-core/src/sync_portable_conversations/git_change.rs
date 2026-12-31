@@ -722,7 +722,7 @@ fn next_chat(
         repo,
         base,
         prior.as_ref(),
-        left.as_ref(),
+        (snapshot, left.as_ref()),
         right.as_ref(),
         publications.clone(),
     )?;

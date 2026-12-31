@@ -2135,7 +2135,22 @@ async fn a_repeated_draft_survives_an_edit_to_its_previous_copy() {
     let mut saved = drafts();
     saved.sort();
     assert_eq!(saved, ["Edited copy", "Local", "Shared"]);
-    assert_eq!(preserve(), preserve());
+    let repeated = preserve();
+    assert_eq!(preserve(), repeated);
+    assert_eq!(drafts().len(), 3);
+    host.storage.delete_conversation(&repeated).unwrap();
+    let recovered = preserve();
+    assert_ne!(recovered, repeated);
+    assert_eq!(preserve(), recovered);
+    assert!(host.storage.read_conversation(&repeated).unwrap().is_none());
+    assert_eq!(
+        host.storage
+            .read_conversation(&recovered)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Shared"
+    );
     assert_eq!(drafts().len(), 3);
 }
 
