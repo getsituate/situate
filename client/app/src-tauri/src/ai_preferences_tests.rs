@@ -278,21 +278,26 @@ fn stale_thinking_writes_and_resets_cannot_change_another_model_or_account() {
     let fixture = Fixture::new();
     let storage = fixture.storage();
     let mut connection = fixture.connect();
-    let other = fixture.connect();
+    let mut other = fixture.connect();
     storage.create_conversation("one", "").unwrap();
     let initial = target(&connection, "gpt-6.1-sol");
     let other_account = target(&other, "gpt-4o-mini");
-    assert_eq!(
-        select_conversation_model(&storage, Some(&other), "one", Some(target(&connection, "gpt-6.1-sol")))
-            .err().as_deref(),
-        Some("native.ai.model.selectionChanged")
-    );
-    assert!(preferences(&storage, "one").unwrap().model.is_none());
-    connection.catalog = Some(discovery::Catalog {
+    let restricted = discovery::Catalog {
         source: discovery::Source::Account,
         models: vec!["gpt-4o-mini".into()],
         ..Default::default()
-    });
+    };
+    for catalog in [other.catalog.take(), Some(restricted.clone())] {
+        other.catalog = catalog;
+        let stale = target(&connection, "gpt-6.1-sol");
+        assert_eq!(
+            select_conversation_model(&storage, Some(&other), "one", Some(stale))
+                .err().as_deref(),
+            Some("native.ai.model.selectionChanged")
+        );
+        assert!(preferences(&storage, "one").unwrap().model.is_none());
+    }
+    connection.catalog = Some(restricted);
     let actual = target(&connection, "gpt-4o-mini");
     select_conversation_thinking(&storage, &connection, "one", Some("off".into()), &actual).unwrap();
     let before = storage.read_conversation_preferences("one").unwrap();

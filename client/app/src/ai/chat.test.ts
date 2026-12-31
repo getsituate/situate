@@ -1823,6 +1823,39 @@ test("a deferred status read settles an uncertain selection after failed readbac
   expect(chat.state.status?.selectedModel).toBe("chosen");
 });
 
+test("a draft uses the new account's default without saving the previous account's model", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = await ready("scope", id);
+  await chat.selectModel("chosen");
+  await chat.selectThinking("high");
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_preview_conversation_status")
+      return Promise.resolve({
+        ...status,
+        config: { ...status.config, connectionId: "new" },
+        catalog: { source: "account", models: ["other"] },
+        selectedModel: "other",
+      });
+    if (command === "ai_select_conversation_model")
+      throw "native.ai.model.savedUnavailable";
+    return native(command, args);
+  });
+  await chat.refresh();
+  expect(chat.state.status?.selectedModel).toBe("other");
+  chat.state.draft = "For the new account";
+  const send = chat.send();
+  await flushPromises();
+  expect(
+    mock.invoke.mock.calls.filter(([command]) =>
+      command.startsWith("ai_select_conversation"),
+    ),
+  ).toHaveLength(0);
+  expect(actionCalls("submit")).toHaveLength(1);
+  finish("scope", id);
+  await send;
+  expect(chat.state.unsaved).toBe(false);
+});
+
 test("materializing a draft cannot silently transfer its model to another account", async () => {
   const id = (await workspaceConversations("scope").create())!;
   const chat = await ready("scope", id);

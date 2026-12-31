@@ -15,6 +15,14 @@ pub(crate) struct ModelOverride {
     pub(super) connection_id: String,
     pub(super) model: String,
 }
+impl ModelOverride {
+    fn check_connection(&self, config: &Config) -> Result<(), String> {
+        if config.connection_id.as_ref() != Some(&self.connection_id) {
+            return Err("native.ai.model.selectionChanged".into());
+        }
+        Ok(())
+    }
+}
 fn preferences(storage: &Storage, conversation: &str) -> Result<ConversationPreferences, String> {
     storage
         .read_conversation_preferences(conversation)?
@@ -122,9 +130,7 @@ fn conversation_model(
 ) -> Result<Choice, String> {
     let mut choice = match saved {
         Some(saved) => {
-            if config.connection_id.as_deref() != Some(&saved.connection_id) {
-                return Err("native.ai.model.selectionChanged".into());
-            }
+            saved.check_connection(config)?;
             Choice {
                 version: 1,
                 connection: config.association(),
@@ -301,6 +307,7 @@ pub(super) fn select_conversation_model(
     if let Some(target) = &target {
         let connection = connection.ok_or(CHOOSE)?;
         let config = &connection.config;
+        target.check_connection(config)?;
         let catalog = discovery::catalog(connection);
         if target.model != "recommended" {
             catalog.admits_selection(config, &target.model)?;
@@ -317,6 +324,7 @@ pub(super) fn select_conversation_thinking(
     thinking: Option<String>,
     expected: &ModelOverride,
 ) -> Result<(), String> {
+    expected.check_connection(&connection.config)?;
     let mut saved = preferences(storage, conversation)?;
     let choice = conversation_model(
         storage,
@@ -324,9 +332,7 @@ pub(super) fn select_conversation_thinking(
         saved.model.as_ref(),
         &discovery::catalog(connection),
     )?;
-    if connection.config.connection_id.as_ref() != Some(&expected.connection_id)
-        || choice.model != expected.model
-    {
+    if choice.model != expected.model {
         return Err("native.ai.model.selectionChanged".into());
     }
     if let Some(level) = &thinking

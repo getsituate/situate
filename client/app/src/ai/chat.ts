@@ -1119,14 +1119,26 @@ export function workspaceChat(
       ).then((status) => {
         if (!live() || version !== current.statusVersion) return;
         current.state.status = status;
+        const connectionId = status.config?.connectionId;
         if (
           current.state.ephemeral &&
-          current.draftThinking &&
-          status.config?.connectionId &&
-          status.selectedModel &&
-          !matchesModel(status, current.draftThinking.expected)
-        )
-          current.draftThinking = undefined;
+          connectionId &&
+          !current.state.submitting &&
+          !current.initialConversation
+        ) {
+          if (
+            current.draftModel &&
+            current.draftModel.connectionId !== connectionId
+          )
+            current.draftModel = undefined;
+          const thinking = current.draftThinking?.expected;
+          if (
+            thinking &&
+            (thinking.connectionId !== connectionId ||
+              (status.selectedModel && thinking.model !== status.selectedModel))
+          )
+            current.draftThinking = undefined;
+        }
         current.state.selectionUncertain = false;
         current.state.selectionError = "";
       }),
@@ -1148,12 +1160,6 @@ export function workspaceChat(
       current.state.error = "";
     }
   }
-  function matchesModel(status: Status, target: ConversationModel) {
-    return (
-      status.config?.connectionId === target.connectionId &&
-      status.selectedModel === target.model
-    );
-  }
   async function selectPreference(
     kind: "model" | "thinking",
     value: string | null,
@@ -1170,7 +1176,7 @@ export function workspaceChat(
         if (
           expected &&
           (expected.connectionId !== status.config?.connectionId ||
-            (kind === "thinking" && !matchesModel(status, expected)))
+            (kind === "thinking" && status.selectedModel !== expected.model))
         )
           throw "native.ai.model.selectionChanged";
       } else if (kind === "model") {
