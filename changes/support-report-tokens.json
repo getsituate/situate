@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "support-report-tokens",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Personal report tokens are managed in the staff portal, which ships only in the backend image."
+}

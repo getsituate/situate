@@ -67,7 +67,7 @@ fn reports_keep_precise_position_after_expiry_and_project_nested_fields() {
                        '', $1::text::jsonb FROM generate_series(1,27) n", &[&stored.to_string()]).unwrap();
     let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let received_at: i64 = db.query_one("SELECT floor(extract(epoch FROM received_at)*1000)::bigint FROM diagnostics.reports LIMIT 1", &[]).unwrap().get(0);
-    let page = store.admin_reports(None).unwrap();
+    let page = store.admin_reports(ReportAccess::Browser, None).unwrap();
     assert_eq!(page.items.len(), 25);
     for (item, n) in page.items.iter().zip((2..=26).rev()) {
         assert_eq!(
@@ -76,12 +76,17 @@ fn reports_keep_precise_position_after_expiry_and_project_nested_fields() {
         );
     }
     assert_eq!(
-        to_value(store.admin_report(&id(2)).unwrap()).unwrap(),
+        to_value(store.admin_report(ReportAccess::Browser, &id(2)).unwrap()).unwrap(),
         json!({"id":id(2),"receivedAt":received_at,"description":"","details":expected})
     );
     db.execute("UPDATE diagnostics.reports SET received_at = now() - interval '31 days' WHERE id = $1::text::uuid", &[&id(2)]).unwrap();
-    assert!(matches!(store.admin_report(&id(2)), Err(Error::NotFound)));
-    let next = store.admin_reports(Some(&page.next.unwrap())).unwrap();
+    assert!(matches!(
+        store.admin_report(ReportAccess::Browser, &id(2)),
+        Err(Error::NotFound)
+    ));
+    let next = store
+        .admin_reports(ReportAccess::Browser, Some(&page.next.unwrap()))
+        .unwrap();
     assert_eq!(
         next.items
             .iter()
@@ -95,12 +100,15 @@ fn reports_keep_precise_position_after_expiry_and_project_nested_fields() {
         &[&id(1)],
     ).unwrap();
     assert!(matches!(
-        store.admin_report(&id(1)),
+        store.admin_report(ReportAccess::Browser, &id(1)),
         Err(Error::CorruptData)
     ));
-    assert!(matches!(store.admin_report("bad"), Err(Error::Invalid(_))));
     assert!(matches!(
-        store.admin_reports(Some("bad")),
+        store.admin_report(ReportAccess::Browser, "bad"),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        store.admin_reports(ReportAccess::Browser, Some("bad")),
         Err(Error::Invalid(_))
     ));
 }
@@ -142,6 +150,148 @@ fn account_list_masks_addresses_and_continues_after_deleted_account() {
     assert!(matches!(
         store.admin_account("person25@example.test"),
         Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn report_tokens_survive_reopening_but_never_cross_staff_identities() {
+    use sha2::{Digest as _, Sha256};
+
+    let database = TestDatabase::new();
+    let mut store = Store::open(database.url(), true).unwrap();
+    let mut db = connect(database.url());
+    db.batch_execute("DROP SCHEMA support CASCADE").unwrap();
+    let before = snapshot(&mut db);
+    drop(store);
+    store = Store::open_for_service(database.url(), false).unwrap();
+    let owner = TokenOwner::for_staff(&[1; 32], "first@example.test");
+    let other = TokenOwner::for_staff(&[1; 32], "second@example.test");
+    let created = to_value(
+        store
+            .report_tokens(owner, TokenAction::CreateToken {})
+            .unwrap(),
+    )
+    .unwrap();
+    let token = &created["tokens"][0];
+    assert_eq!(
+        token["expiresAt"].as_u64().unwrap() - token["createdAt"].as_u64().unwrap(),
+        30 * 86400000
+    );
+    let id = token["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["created"]["id"], id);
+    let secret = created["created"]["secret"].as_str().unwrap();
+    let digest = Sha256::digest(secret.as_bytes()).into();
+    let access = ReportAccess::Bearer { owner, digest };
+    drop(store);
+    let mut store = Store::open_for_service(database.url(), false).unwrap();
+    store.retain_report_tokens(Some(owner)).unwrap();
+    let mut reader = store.open_record_reader(database.url()).unwrap();
+    assert!(reader.admin_reports(access, None).is_ok());
+    assert!(matches!(
+        reader.admin_reports(
+            ReportAccess::Bearer {
+                owner: other,
+                digest
+            },
+            None
+        ),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        reader.admin_reports(
+            ReportAccess::Bearer {
+                owner,
+                digest: [0; 32]
+            },
+            None
+        ),
+        Err(Error::Denied)
+    ));
+    for action in [
+        TokenAction::ListTokens {},
+        TokenAction::RevokeToken { id: id.clone() },
+    ] {
+        assert_eq!(
+            to_value(store.report_tokens(other, action).unwrap()).unwrap(),
+            json!({"tokens":[]})
+        );
+    }
+    assert_eq!(
+        to_value(
+            store
+                .report_tokens(owner, TokenAction::ListTokens {})
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"tokens":[token]})
+    );
+    store
+        .report_tokens(owner, TokenAction::RevokeToken { id })
+        .unwrap();
+    assert!(matches!(
+        reader.admin_reports(access, None),
+        Err(Error::Denied)
+    ));
+    assert_eq!(snapshot(&mut db), before);
+}
+
+#[test]
+fn expired_or_disabled_keys_cannot_be_used_or_reactivated() {
+    let database = TestDatabase::new();
+    let mut store = Store::open(database.url(), true).unwrap();
+    let owner = TokenOwner::for_staff(&[1; 32], "first@example.test");
+    let other = TokenOwner::for_staff(&[1; 32], "second@example.test");
+    for _ in 0..16 {
+        store
+            .report_tokens(owner, TokenAction::CreateToken {})
+            .unwrap();
+    }
+    assert!(matches!(
+        store.report_tokens(owner, TokenAction::CreateToken {}),
+        Err(Error::Capacity(_))
+    ));
+    let mut db = connect(database.url());
+    let row = db
+        .query(
+            "UPDATE support.report_tokens SET expires_at = now() RETURNING token_digest",
+            &[],
+        )
+        .unwrap();
+    let access = ReportAccess::Bearer {
+        owner,
+        digest: crate::read_digest(&row[0], 0).unwrap(),
+    };
+    assert!(matches!(
+        store.admin_reports(access, None),
+        Err(Error::Denied)
+    ));
+    store
+        .report_tokens(owner, TokenAction::CreateToken {})
+        .unwrap();
+    store
+        .report_tokens(other, TokenAction::CreateToken {})
+        .unwrap();
+    store.retain_report_tokens(Some(other)).unwrap();
+    assert_eq!(
+        to_value(
+            store
+                .report_tokens(owner, TokenAction::ListTokens {})
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"tokens":[]})
+    );
+    store.retain_report_tokens(None).unwrap();
+    assert!(
+        db.query("SELECT id FROM support.report_tokens", &[])
+            .unwrap()
+            .is_empty()
+    );
+    db.batch_execute("ALTER TABLE support.report_tokens DROP COLUMN created_at")
+        .unwrap();
+    assert!(matches!(
+        Store::open_for_service(database.url(), false),
+        Err(Error::IncompatibleStore)
     ));
 }
 

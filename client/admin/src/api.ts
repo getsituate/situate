@@ -2,6 +2,22 @@ export interface Session {
   expiresIn: number;
 }
 
+export interface ReportToken {
+  id: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CreatedToken {
+  id: string;
+  secret: string;
+}
+
+export type TokenAction =
+  | { action: "listTokens" }
+  | { action: "createToken" }
+  | { action: "revokeToken"; id: string };
+
 export interface Page<T> {
   items: T[];
   next: string | null;
@@ -85,6 +101,7 @@ async function request(
   action: string,
   body: object,
   onHeaders?: (headers: Headers) => void,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const response = await fetch(`/api/${action}`, {
     method: "POST",
@@ -97,6 +114,7 @@ async function request(
       "X-Situate-CSRF": "1",
     },
     body: JSON.stringify(body),
+    signal,
   });
   onHeaders?.(response.headers);
   if (!response.ok) {
@@ -124,6 +142,17 @@ export const api = {
     if (!Number.isFinite(session?.expiresIn) || session.expiresIn <= 0)
       throw new TypeError("Invalid session lifetime");
     return session;
+  },
+  async tokens(
+    action: TokenAction,
+  ): Promise<{ tokens: ReportToken[]; created?: CreatedToken }> {
+    const response = await request(
+      "session",
+      action,
+      undefined,
+      AbortSignal.timeout(15000),
+    );
+    return response.json();
   },
   async logout() {
     await request("logout", {});

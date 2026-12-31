@@ -1,7 +1,7 @@
 use std::{fs, io, path::Path, sync::Arc};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{State, rejection::JsonRejection},
     http::header,
@@ -9,10 +9,17 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use situate_backend::Store;
+use situate_backend::{Store, admin::ReportAccess};
 use tokio::sync::Mutex;
 
-use crate::http::{HttpResult, json_body, worker};
+use crate::http::{HttpError, HttpResult, json_body, worker};
+
+fn report_error(error: situate_backend::Error) -> HttpError {
+    match error {
+        situate_backend::Error::Denied => HttpError(axum::http::StatusCode::UNAUTHORIZED),
+        other => other.into(),
+    }
+}
 
 pub(in crate::http) type Reader = Arc<Mutex<Store>>;
 
@@ -78,21 +85,34 @@ struct Account {
     query: String,
 }
 
-async fn reports(State(reader): State<Reader>, body: Input<Page>) -> HttpResult<impl IntoResponse> {
+async fn reports(
+    State(reader): State<Reader>,
+    Extension(access): Extension<ReportAccess>,
+    body: Input<Page>,
+) -> HttpResult<impl IntoResponse> {
     let page = json_body(body)?;
     worker(reader.lock_owned().await, move |store| {
-        Ok(Json(store.admin_reports(page.after.as_deref())?))
+        Ok(Json(
+            store
+                .admin_reports(access, page.after.as_deref())
+                .map_err(report_error)?,
+        ))
     })
     .await
 }
 
 async fn report(
     State(reader): State<Reader>,
+    Extension(access): Extension<ReportAccess>,
     body: Input<Report>,
 ) -> HttpResult<impl IntoResponse> {
     let report = json_body(body)?;
     worker(reader.lock_owned().await, move |store| {
-        Ok(Json(store.admin_report(&report.id)?))
+        Ok(Json(
+            store
+                .admin_report(access, &report.id)
+                .map_err(report_error)?,
+        ))
     })
     .await
 }
