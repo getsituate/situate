@@ -470,15 +470,15 @@ impl ChatSnapshot {
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
-    pub fn received_identity(&self, digest: &[u8; 32]) -> Option<bool> {
+    pub fn received_identity(&self, digest: &[u8; 32]) -> bool {
         let matches = |id: &String| {
             ring::digest::digest(&ring::digest::SHA256, id.as_bytes()).as_ref() == digest
         };
-        if self.verified.chats.keys().any(matches) {
-            Some(true)
-        } else {
-            self.identities.assigned().any(matches).then_some(false)
-        }
+        self.verified
+            .chats
+            .keys()
+            .chain(self.identities.assigned())
+            .any(matches)
     }
 
     pub fn stream_digest(&self) -> io::Result<[u8; 32]> {

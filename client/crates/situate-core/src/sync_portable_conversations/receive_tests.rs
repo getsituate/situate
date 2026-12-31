@@ -37,6 +37,30 @@ fn rename(store: &Storage, id: &str, title: &str) {
 }
 
 #[test]
+fn an_identical_rename_can_be_acknowledged_after_a_local_continuation() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        rename(store, DEVELOPMENT, "Same title");
+    }
+    append_messages(&local, ["local".into()]);
+    let here = capture(&local);
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let confirm = step(&here, &base, &published).unwrap();
+    assert!(confirm.complete && confirm.copy_details().is_none());
+    assert_eq!(confirm.after, here.digest());
+    confirm.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(capture(&local).digest(), here.digest());
+}
+
+#[test]
 fn a_rename_and_an_independent_continuation_merge_in_both_directions() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -68,7 +92,10 @@ fn a_rename_and_an_independent_continuation_merge_in_both_directions() {
         assert_eq!(chat.title, "My garden");
         assert_eq!(chat.selected_entry_id.as_deref(), Some("two"));
         assert!(chat.revision > 2);
-        assert!(step(&capture(store), &base, there).is_none());
+        let installed = capture(store);
+        let receipt = step(&installed, &base, there).unwrap();
+        assert!(receipt.complete && receipt.copy_details().is_none());
+        assert_eq!(receipt.after, installed.digest());
     }
     assert_eq!(snapshot(&local), snapshot(&remote));
 }
@@ -318,9 +345,9 @@ fn preserving_an_aliased_chat_again_reports_its_physical_identity() {
         change.added_chat().unwrap().as_bytes(),
     );
     let digest = added.as_ref().try_into().unwrap();
-    assert_eq!(capture(&local).received_identity(digest), None);
+    assert!(!capture(&local).received_identity(digest));
     change.install(&local, &ChatTrees::default()).unwrap();
-    assert_eq!(capture(&local).received_identity(digest), Some(true));
+    assert!(capture(&local).received_identity(digest));
     assert_eq!(
         a.storage()
             .read_conversation_metadata("notes")

@@ -192,12 +192,15 @@ fn conversation_result(
     if kind == ResolutionKind::ConversationAddition {
         return Ok(super::Exchange::ConversationIntegrated);
     }
-    let copy = storage
+    let Some(copy) = storage
         .list_conversations_for_navigation()
         .map_err(std::io::Error::other)?
         .into_iter()
         .find(|chat| ResolutionKind::conversation(Some(&chat.id)) == kind)
-        .ok_or(ExchangeError::ApplyInterrupted)?;
+    else {
+        // The installed alias survives deletion of the physical chat named by the notice.
+        return Ok(super::Exchange::ConversationIntegrated);
+    };
     Ok(super::Exchange::ConversationForked {
         id: copy.id,
         title: copy.title,

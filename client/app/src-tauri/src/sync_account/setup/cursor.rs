@@ -142,6 +142,30 @@ impl Cursor {
         }
     }
 
+    pub(super) fn retry_chat(&mut self, intent: LocalResolution) -> bool {
+        if !matches!(
+            intent.kind,
+            ResolutionKind::ConversationAddition | ResolutionKind::ConversationFork(_)
+        ) || intent.partial_base.is_none()
+        {
+            return false;
+        }
+        let Some(integrated) = self.integrated else {
+            return false;
+        };
+        // Recompare the single atomic chat change against its signed target.
+        // An unrelated offline edit can invalidate both whole-owner digests.
+        let base = self
+            .receiving
+            .map_or(integrated.domains, |progress| progress.base);
+        self.receiving = Some(Receiving {
+            target: intent.predecessor,
+            base,
+        });
+        self.resolution = None;
+        true
+    }
+
     pub(super) fn finish_receive(&mut self, intent: LocalResolution) {
         self.offered = None;
         self.resolution = None;

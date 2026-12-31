@@ -599,31 +599,33 @@ async fn exchange_bound(
     }
     let receive_target_known =
         |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
-    let mut added_chat_present = None;
+    let mut received_chat = false;
     if let Some(intent) = state.resolution
         && let Some(digest) = intent.added_chat
         && !intent.received_postimage_matches(local)
         && receive_target_known(intent.predecessor)
     {
-        added_chat_present = capture
+        received_chat = capture
             .snapshot
             .records
             .conversations
             .snapshot()
-            .and_then(|chats| chats.received_identity(&digest));
-        if added_chat_present.is_none()
-            && situate_core::ai_storage::Storage::open(
+            .is_some_and(|chats| chats.received_identity(&digest))
+            || situate_core::ai_storage::Storage::open(
                 &source,
                 session.authorization.workspace_id(),
             )
             .map_err(io::Error::other)?
             .received_copy_was_deleted(&digest)
-            .map_err(io::Error::other)?
-        {
-            added_chat_present = Some(false);
-        }
+            .map_err(io::Error::other)?;
     }
-    if added_chat_present.is_none() && state.discard_unapplied_resolution(local) {
+    if !received_chat
+        && let Some(intent) = state.resolution
+        && (state.discard_unapplied_resolution(local)
+            || (receive_target_known(intent.predecessor)
+                && !intent.received_postimage_matches(local)
+                && state.retry_chat(intent)))
+    {
         cursor.save(state.clone())?;
     }
     if !remote_pending
@@ -639,11 +641,8 @@ async fn exchange_bound(
     };
     if let Some(mut intent) = state.resolution.filter(|intent| {
         receive_target_known(intent.predecessor)
-            && (added_chat_present.is_some() || intent.received_postimage_matches(local))
+            && (received_chat || intent.received_postimage_matches(local))
     }) {
-        if added_chat_present == Some(false) {
-            intent.kind = ResolutionKind::ConversationAddition;
-        }
         if intent.predecessor != incoming {
             // Confirm the installed owner without acknowledging a superseded revision.
             intent.partial_base = Some(intent.partial_base.unwrap_or(intent.predecessor.domains));

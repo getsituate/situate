@@ -1293,7 +1293,21 @@ async fn editing_a_copy_offline_after_an_interrupted_install_keeps_the_edit() {
     partial_receive(Interruption::RenameBeforeCommit).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_deleted_title_fork_does_not_block_recovery() {
+    partial_receive(Interruption::DeleteTitleFork).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn an_interrupted_removal_survives_an_unrelated_offline_edit() {
+    partial_receive(Interruption::RemoveChat).await;
+}
+
 enum Interruption {
+    DeleteTitleFork,
+    RemoveChat,
     RenameBeforeCommit,
     BeforeCommit,
     DeleteCopy,
@@ -1303,6 +1317,8 @@ enum Interruption {
 }
 
 async fn partial_receive(interruption: Interruption) {
+    let title_fork = matches!(interruption, Interruption::DeleteTitleFork);
+    let removal = matches!(interruption, Interruption::RemoveChat);
     let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
     let before_commit = rename_copy || matches!(interruption, Interruption::BeforeCommit);
     let delete_copy = before_commit || matches!(interruption, Interruption::DeleteCopy);
@@ -1378,8 +1394,15 @@ async fn partial_receive(interruption: Interruption) {
             .append_conversation_entries("planning", chat.revision, &[entry], Some(id))
             .unwrap();
     };
-    append(&peer_root, "first", None);
-    if delete_copy {
+    if removal {
+        Storage::open(&peer_root, "writer")
+            .unwrap()
+            .delete_conversation("retired")
+            .unwrap();
+    } else if !title_fork {
+        append(&peer_root, "first", None);
+    }
+    if delete_copy || title_fork {
         let storage = Storage::open(&peer_root, "writer").unwrap();
         let mut chat = storage
             .read_conversation_metadata("retired")
@@ -1404,11 +1427,13 @@ async fn partial_receive(interruption: Interruption) {
     let mut chain = GitChain::new(&s);
     let (first, original) = chain.capture(&s, &source, 10);
     let (middle, middle_units) = chain.capture(&s, &peer, 20);
-    append(
-        &later.root.path().canonicalize().unwrap(),
-        "second",
-        Some("first"),
-    );
+    if !removal && !title_fork {
+        append(
+            &later.root.path().canonicalize().unwrap(),
+            "second",
+            Some("first"),
+        );
+    }
     let writer = Storage::open(&later.root.path().canonicalize().unwrap(), "writer").unwrap();
     writer.delete_conversation("retired").unwrap();
     if interrupt_chats {
@@ -1454,6 +1479,60 @@ async fn partial_receive(interruption: Interruption) {
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
+    if removal || title_fork {
+        use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+        let local = Storage::open(&root, "reader").unwrap();
+        let _runtime = situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
+        if title_fork {
+            let mut chat = local
+                .read_conversation_metadata("retired")
+                .unwrap()
+                .unwrap();
+            chat.title = "Local title".into();
+            local
+                .update_conversation_metadata(&chat, chat.revision)
+                .unwrap();
+        }
+        let (result, ()) = tokio::join!(INTERRUPT_CHAT_COMMIT.scope((), run()), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        if title_fork {
+            let copy = local
+                .list_conversations_for_navigation()
+                .unwrap()
+                .into_iter()
+                .find(|chat| chat.title == "Renamed")
+                .unwrap();
+            local.delete_conversation(&copy.id).unwrap();
+        } else {
+            assert!(local.read_conversation("retired").unwrap().is_none());
+        }
+        append(&root, "offline", None);
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        assert_eq!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("offline")
+        );
+        assert_eq!(
+            local.read_conversation("retired").unwrap().is_some(),
+            title_fork
+        );
+        tls.stop().await;
+        return;
+    }
     if delete_copy {
         let local = Storage::open(&root, "reader").unwrap();
         local.delete_conversation("planning").unwrap();

@@ -685,7 +685,7 @@ fn next_chat(
             (_, _, incoming) => incoming,
         };
         if current == incoming {
-            confirm |= incoming.is_none();
+            confirm = true;
             continue;
         }
         let diverged = !one_sided
