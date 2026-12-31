@@ -241,7 +241,7 @@ it("waits for the dictation result even when the native owner has just finished"
   );
 });
 
-it("keeps input typed just before a remote deletion in a new draft in the same pane", async () => {
+it("keeps recovered input in the same pane and blocks close when saving fails", async () => {
   const target = { kind: "conversation", conversationId: "garden" } as const;
   const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>
     crypto.randomUUID(),
@@ -289,7 +289,20 @@ it("keeps input typed just before a remote deletion in a new draft in the same p
     draftAttachments: files,
     draftReferences: references,
   });
-  await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+  await expect(saveChatDrafts("workspace")).rejects.toThrow(
+    "ai.saveTheConversationBeforeClosing",
+  );
+  expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+    "ai_create_conversation",
+    expect.objectContaining({
+      id: next.conversationId,
+      initial: expect.objectContaining({
+        draft: "Keep this",
+        attachments: files,
+        references,
+      }),
+    }),
+  );
   expect(
     vi
       .mocked(invoke)

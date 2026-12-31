@@ -569,12 +569,14 @@ export function workspaceConversations(scope: string) {
       let replacement: string | undefined;
       if (draft || draftAttachments.length || draftReferences.length) {
         replacement = crypto.randomUUID();
-        const recovered = workspaceChat(scope, replacement).state;
+        const replacementChat = workspaceChat(scope, replacement);
+        const recovered = replacementChat.state;
         recovered.ephemeral = true;
         recovered.draft = draft;
         recovered.draftAttachments = [...draftAttachments];
         recovered.draftReferences = [...draftReferences];
         recovered.draftSelection = draftSelection;
+        replacementChat.persistRecoveredDraft();
       }
       session.disposed = true;
       clearTimeout(session.draftTimer);
@@ -1304,6 +1306,7 @@ export function workspaceChat(
   async function startConversation(
     input?: ConversationInput,
     canStart = live,
+    initialTitle?: string,
   ): Promise<void> {
     if (!current.state.ephemeral && !current.initialConversation) return;
     try {
@@ -1319,6 +1322,7 @@ export function workspaceChat(
       current.initialConversation ??= {
         title:
           current.draftTitle ??
+          initialTitle ??
           provisionalTitle(input?.text ?? current.state.draft),
         draft: input?.text ?? current.state.draft,
         ...(development ? { development } : {}),
@@ -1783,6 +1787,21 @@ export function workspaceChat(
     },
     async resumeResponse(runId: string): Promise<void> {
       await action({ version: 1, type: "resumeResponse", runId });
+    },
+    persistRecoveredDraft(): void {
+      // Keep navigation and close from discarding the only remaining input.
+      // An unsent draft must not supply a conversation title.
+      current.state.unsaved = true;
+      current.draftWrites = startConversation(input(), live, "").then(
+        () => {
+          current.draftBase = recordInput(current.record);
+          current.state.unsaved = false;
+          if (!sameInput(input(), current.draftBase)) scheduleDraftSave();
+        },
+        () => {
+          /* startConversation retains the input for retry. */
+        },
+      );
     },
     async persistPreparedAssignment(canStart: () => boolean): Promise<void> {
       if (!live() || !canStart())

@@ -42,7 +42,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
   },
 }));
-vi.mock("../dictation/runtime", () => ({ ownsDictation: mock.dictation }));
+vi.mock("../dictation/runtime", () => ({
+  ownsDictation: mock.dictation,
+  pendingDictation: vi.fn(),
+}));
 const snapshots = new Map<string, ConversationSnapshot>();
 const subscriptions = new Map<
   string,
@@ -1789,6 +1792,26 @@ test("a temporary assignment first sent in chat retains its plugin without enter
   expect(chat.state.development).toBeUndefined();
   finish("scope", id);
   await send;
+});
+
+test("input recovered after a remote deletion survives closing and reopening without sending", async () => {
+  const chat = await ready();
+  chat.state.draft = "Notes before deletion";
+  snapshots.delete(key("scope", "chat"));
+  const id = await workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  expect(id).toBeTruthy();
+  await saveChatDrafts("scope");
+  closeChats([]);
+  expect(snapshots.get(key("scope", id!))?.record.draft).toBe(
+    "Notes before deletion",
+  );
+  const reopened = await ready("scope", id);
+  expect(reopened.state.draft).toBe("Notes before deletion");
+  expect(reopened.state.title).not.toContain("Notes before deletion");
+  expect(actionCalls("submit")).toHaveLength(0);
 });
 
 test("an older fork can pause existing development but cannot start a new assignment", async () => {

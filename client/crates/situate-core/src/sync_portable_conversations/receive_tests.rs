@@ -740,6 +740,58 @@ fn deletion_between_alias_and_follow_up_keeps_the_chat_deleted() {
 }
 
 #[test]
+fn a_title_fork_keeps_its_dependent_on_all_three_devices() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let first = a.storage();
+    let second = b.storage();
+    let third = c.storage();
+    for store in [&first, &second, &third] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&first, STREAM_LIMIT).unwrap();
+    rename(&first, "retained", "First");
+    rename(&second, "retained", "Second");
+    rename(&third, "retained", "Second");
+    let incoming = peer.git_snapshot(&first, STREAM_LIMIT).unwrap();
+    let fork = step(&capture(&second), &base, &incoming).expect("preserve the local title");
+    fork.install(&second, &ChatTrees::default()).unwrap();
+    let published = capture(&second);
+    for (receiver, before) in [(&first, &incoming), (&third, &base)] {
+        before.install(&published.open().unwrap()).unwrap();
+        for _ in 0..4 {
+            let local = capture(receiver);
+            if local.digest() == published.digest() {
+                break;
+            }
+            let change = step(&local, before, &published).expect("follow the published title fork");
+            change.install(receiver, &ChatTrees::default()).unwrap();
+        }
+        assert_eq!(capture(receiver).digest(), published.digest());
+    }
+    for store in [&first, &second, &third] {
+        let chats = store.list_conversations_for_navigation().unwrap();
+        assert_eq!(chats.len(), 3);
+        let child = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        let parent = child.development.unwrap().origin_conversation_id.unwrap();
+        assert_eq!(
+            store
+                .read_conversation_metadata(&parent)
+                .unwrap()
+                .unwrap()
+                .title,
+            "Second"
+        );
+        assert!(chats.iter().any(|chat| chat.title == "First"));
+    }
+}
+
+#[test]
 fn a_third_editor_recognizes_the_published_title_fork() {
     receive_title_fork(TitleChange::None);
     receive_title_fork(TitleChange::Archive);

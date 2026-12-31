@@ -95,7 +95,9 @@ pub(crate) fn stage_fork(
     let Some((id, fork_id, mut next, title)) = changed else {
         return Ok(None);
     };
-    if dependents.contains(id) || dependents.contains(&fork_id) {
+    // With a shared base the local alias also translates dependent origins
+    // on export. Without one we cannot assign them to either branch.
+    if (dependents.contains(id) && title_copy.is_none()) || dependents.contains(&fork_id) {
         return Ok(None);
     }
     let mut attachments = Attachments::new();

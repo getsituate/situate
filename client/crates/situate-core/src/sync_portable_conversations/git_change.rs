@@ -865,6 +865,7 @@ fn next_chat(
         .min_by_key(|chat| {
             (
                 title_forks.contains(&chat.id),
+                !title_forks.is_empty() && chat.relink,
                 chat.diverged,
                 chat.next.is_none(),
                 chat.relink,
