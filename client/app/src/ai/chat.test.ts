@@ -188,6 +188,7 @@ async function native(
       references?: ConversationInput["references"];
       development?: ConversationRecord["development"];
       developmentPaused?: boolean;
+      recoveredDraft?: boolean;
     };
     if (
       Object.keys(initial).some(
@@ -198,6 +199,7 @@ async function native(
             "references",
             "development",
             "developmentPaused",
+            "recoveredDraft",
           ].includes(key),
       )
     )

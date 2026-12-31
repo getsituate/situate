@@ -1970,6 +1970,49 @@ async fn repeated_draft_preservation_on_two_devices_produces_one_identity() {
 }
 
 #[tokio::test]
+async fn a_renamed_draft_copy_does_not_block_the_next_save_or_lose_its_title() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let incoming = json!({"text":"Shared","attachments":[],"references":[]});
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    owner.checkpoint_retained_draft().await.unwrap();
+    let id = host
+        .storage
+        .preserve_conversation_draft("chat", incoming.clone())
+        .unwrap();
+    let mut copy = host
+        .storage
+        .read_conversation_metadata(&id)
+        .unwrap()
+        .unwrap();
+    copy.title = "Keep this title".into();
+    let edited = host
+        .storage
+        .update_conversation_metadata(&copy, copy.revision)
+        .unwrap();
+    owner.apply("write".into(),json!({"version":1,"type":"draft","expected":incoming,"input":{"text":"New local edit"},"preserveExpected":true})).await.unwrap();
+    assert_eq!(host.durable().draft, "New local edit");
+    assert_eq!(
+        host.storage
+            .read_conversation_metadata(&id)
+            .unwrap()
+            .unwrap(),
+        edited
+    );
+    assert_eq!(
+        host.storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn an_incoming_draft_survives_shortening_an_oversized_local_edit() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

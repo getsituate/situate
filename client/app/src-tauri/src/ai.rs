@@ -1759,6 +1759,8 @@ pub async fn ai_conversation_read(
 pub struct InitialConversation {
     draft: String,
     #[serde(default)]
+    recovered_draft: bool,
+    #[serde(default)]
     attachments: Vec<situate_core::attachment::AttachmentRef>,
     #[serde(default)]
     references: Vec<situate_core::conversation_runtime::ContentReference>,
@@ -1782,6 +1784,8 @@ pub async fn ai_create_conversation(
         conversations::retain_stored_conversation(&app, &window, &scope, &authorization, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _admission = admission;
+        #[cfg(any(target_vendor = "apple", windows))]
+        let recovered = initial.as_ref().is_some_and(|input| input.recovered_draft);
         let result = crate::workspaces::with_retained_session(
             &app,
             window.label(),
@@ -1808,6 +1812,14 @@ pub async fn ai_create_conversation(
         #[cfg(any(target_vendor = "apple", windows))]
         if result.is_ok() {
             authorization.note_sync_change();
+            if recovered {
+                crate::sync_account::setup::exchange::runtime::preserved_draft(
+                    &app,
+                    &scope,
+                    &authorization,
+                    id,
+                );
+            }
         }
         result
     })
@@ -2299,6 +2311,10 @@ pub(crate) mod tests {
             "draft": "Question", "attachments": [], "references": []
         }))
         .unwrap();
+        assert!(!initial.recovered_draft);
+        let recovered: InitialConversation =
+            serde_json::from_value(json!({"draft":"Notes","recoveredDraft":true})).unwrap();
+        assert!(recovered.recovered_draft);
         assert_eq!(initial.draft, "Question");
         assert!(initial.attachments.is_empty());
         assert!(initial.references.is_empty());

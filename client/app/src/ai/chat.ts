@@ -124,6 +124,7 @@ interface Session {
   draftBase: ConversationInput;
   writingDraft?: ConversationInput;
   retainInitialDraft?: boolean;
+  recoveredDraft?: boolean;
   draftVersion: number;
   restoringDraft: boolean;
   draftTimer?: ReturnType<typeof setTimeout>;
@@ -1435,6 +1436,7 @@ export function workspaceChat(
                 title: initial.title,
                 initial: {
                   draft: initial.draft,
+                  ...(current.recoveredDraft ? { recoveredDraft: true } : {}),
                   attachments: initial.runtime?.draftAttachments ?? [],
                   references: initial.runtime?.draftReferences ?? [],
                   ...(initial.development
@@ -1876,6 +1878,7 @@ export function workspaceChat(
       // Keep navigation and close from discarding the only remaining input.
       // An unsent draft must not supply a conversation title.
       current.state.unsaved = true;
+      current.recoveredDraft = true;
       current.draftWrites = startConversation(input(), live, "").then(
         () => {
           current.draftBase = recordInput(current.record);

@@ -683,18 +683,28 @@ impl Storage {
             uuid::Builder::from_custom_bytes(digest.as_ref()[..16].try_into().expect("SHA-256"))
                 .into_uuid()
                 .to_string();
-        // Record the exact creation state before publishing the editable copy.
+        let mut copy = ConversationMetadata::new(&id, "");
+        copy.legacy_draft = Some(draft);
         #[cfg(any(target_vendor = "apple", windows))]
-        self.record_copy_base(&id, || {
+        let id = {
             let mut initial = ConversationMetadata::new(&id, "");
             initial.legacy_draft = Some(portable);
             let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
-            portable::stream::initial_copy_digest(&id, &metadata).map_err(|_| INVALID.into())
-        })?;
-        #[cfg(any(target_vendor = "apple", windows))]
-        let id = ids.physical(&id).to_owned();
-        let mut copy = ConversationMetadata::new(&id, "");
-        copy.legacy_draft = Some(draft);
+            let digest =
+                portable::stream::initial_copy_digest(&id, &metadata).map_err(|_| INVALID)?;
+            copy.id = ids.physical(&id).to_owned();
+            // An existing copy may have been renamed or continued. Only a
+            // pre-existing receipt can establish its original content.
+            if let Some(existing) = self.read_conversation_metadata(&copy.id)? {
+                if existing != copy && !self.has_copy_base(&id, digest)? {
+                    return Err(CONFLICT.into());
+                }
+                self.confirm_conversation_creation(&copy.id)?;
+                return Ok(copy.id);
+            }
+            self.record_copy_base(&id, || Ok(digest))?;
+            copy.id.clone()
+        };
         if let Err(error) = self.create_conversation_metadata(&copy) {
             if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {
                 return Err(error);

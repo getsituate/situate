@@ -276,6 +276,13 @@ it("recovers input after the originating tab has closed", async () => {
   expect(inventory.conversations).toHaveLength(1);
   const next = inventory.conversations[0]!.id;
   expect(next).not.toBe("garden");
+  expect(invoke).toHaveBeenCalledWith(
+    "ai_create_conversation",
+    expect.objectContaining({
+      id: next,
+      initial: expect.objectContaining({ recoveredDraft: true }),
+    }),
+  );
   expect(workspaceChat("workspace", next).state.draft).toBe(
     "Notes from a closed tab",
   );
