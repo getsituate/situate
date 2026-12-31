@@ -756,14 +756,10 @@ impl Host for NativeHost {
                         let storage = storage(&context.app, location)?;
                         let _credentials = storage.lock_credentials()?;
                         let connection = load_conversation(&storage, &context.app, &conversation)?;
-                        connection.check_renewal()?;
-                        if context
+                        context
                             .app
                             .state::<Ai>()
-                            .is_rejected(&context.scope, &connection)?
-                        {
-                            return Err(REJECTED.into());
-                        }
+                            .admit_connection(&context.scope, &connection)?;
                         let main = model::admit_conversation(&storage, &connection, &conversation)?;
                         let small = model::small_choice_observed(
                             &storage,
@@ -3521,14 +3517,10 @@ fn model_check_choice(
     storage: &Storage,
 ) -> Result<(model::Choice, String), String> {
     let connection = load(storage, &context.app)?;
-    connection.check_renewal()?;
-    if context
+    context
         .app
         .state::<Ai>()
-        .is_rejected(&context.scope, &connection)?
-    {
-        return Err(REJECTED.into());
-    }
+        .admit_connection(&context.scope, &connection)?;
     let choice = model::admit_workspace(storage, &connection)?;
     let mut proof = Sha256::new();
     proof.update(fingerprint(context, &choice)?);
@@ -3710,9 +3702,7 @@ async fn execute_transient(
                         &captured.app,
                         selection.connection_id.as_deref(),
                     )?;
-                    if state.is_rejected(&captured.scope, &connection)? {
-                        return Err(REJECTED.into());
-                    }
+                    state.admit_connection(&captured.scope, &connection)?;
                     (
                         model::admit_prompt_model(&storage, &connection, selection.model)?,
                         None,

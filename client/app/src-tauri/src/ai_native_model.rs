@@ -390,13 +390,9 @@ impl Ai {
         let state = states.entry(key).or_default();
         drop(renewal);
         state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
-        state.issue = match &result {
-            Ok(_) => None,
-            // Rejection belongs to the saved grant, not to a later replacement with the same ID.
-            Err(error) if error == REJECTED => None,
-            Err(error) if error == "native.ai.response.stopped" => state.issue,
-            Err(_) => Some(AccessIssue::RefreshFailed),
-        };
+        if result.is_ok() {
+            state.issue = None;
+        }
         match result {
             Err(error) if error == crate::openai_oauth::ERROR => Err(REFRESH_FAILED.into()),
             other => other,
@@ -533,12 +529,22 @@ where
         if token.is_cancelled() {
             return Err("native.ai.response.stopped".into());
         }
-        let (storage, connection, keys, expected) = context
+        let credential = connection.credential_fingerprint();
+        let prepared = context
             .with_storage(move || {
                 let expected = begin_rotation(&storage, &keys, &mut connection)?;
                 Ok((storage, connection, keys, expected))
             })
-            .await?;
+            .await;
+        // Only preparation can fail before a durable renewal state exists.
+        if prepared.is_err() {
+            let mut states = state.access.lock().map_err(|_| NETWORK_ERROR)?;
+            let access = states.entry((scope.into(), id.clone())).or_default();
+            access
+                .issue
+                .get_or_insert(AccessIssue::PreparationFailed(credential));
+        }
+        let (storage, connection, keys, expected) = prepared?;
         // Rotating credentials must be retained even when Stop arrives after dispatch.
         let result = if token.is_cancelled() {
             Err("native.ai.response.stopped".into())

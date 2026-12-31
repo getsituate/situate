@@ -356,7 +356,7 @@ fn observed_ids_resolve_symbolic_defaults_without_rewriting_preferences() {
         }),
     };
     assert_eq!(
-        status(&storage, &connection, false)
+        status(&storage, &connection, ConnectionAccess::default())
             .selected_model
             .as_deref(),
         Some("gpt-4o-mini")
@@ -511,7 +511,8 @@ fn store_observation(
     observed: Catalog,
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
-    persist_refresh(storage, keys, &expected, connection, observed).map(|(status, _)| status)
+    persist_refresh(storage, keys, &expected, connection, observed)?;
+    Ok(status(storage, connection, ConnectionAccess::default()))
 }
 fn browser() -> Connection {
     Connection {
@@ -767,7 +768,7 @@ fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced()
     let reopened = workspace.storage();
     let _lease = reopened.lock_credentials().unwrap();
     let mut connection = workspace.load(id);
-    let unavailable = status(&reopened, &connection, false);
+    let unavailable = status(&reopened, &connection, ConnectionAccess::default());
     assert!(!unavailable.available);
     assert_eq!(unavailable.reason.as_deref(), Some(REJECTED));
     assert_eq!(
@@ -782,7 +783,7 @@ fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced()
     connection.oauth = browser().oauth;
     connection.oauth.as_mut().unwrap().refresh = "replacement".into();
     workspace.save(&connection, true);
-    assert!(status(&reopened, &workspace.load(id), false).available);
+    assert!(status(&reopened, &workspace.load(id), ConnectionAccess::default()).available);
 }
 
 #[tokio::test]
@@ -827,19 +828,24 @@ async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
         })
         .await;
     assert_eq!(queued.err().as_deref(), Some(REJECTED));
-    assert!(!state.is_rejected("other", &loaded).unwrap());
-    assert!(!state.is_rejected("garden", &browser()).unwrap());
+    assert!(
+        state
+            .access_state("other", Some(&id))
+            .unwrap()
+            .issue
+            .is_none()
+    );
+    state.admit_connection("garden", &browser()).unwrap();
     loaded.oauth = browser().oauth;
     loaded.oauth.as_mut().unwrap().refresh = "recovered".into();
     workspace.save(&loaded, true);
     let restored = workspace.load(&id);
-    let mut current = status(&storage, &restored, false);
-    state
-        .apply_access_issue("garden", &restored, &mut current)
+    let current = state
+        .connection_status(&storage, "garden", &restored)
         .unwrap();
     assert!(current.available);
     assert!(current.reason.is_none());
-    assert!(!state.is_rejected("garden", &restored).unwrap());
+    state.admit_connection("garden", &restored).unwrap();
     assert!(
         state
             .renew_access("garden", &id, async { Ok(restored) })
@@ -862,25 +868,33 @@ fn http_rejection_only_blocks_the_credentials_that_the_provider_rejected() {
             .reject_request("garden", &id, 0, connection.credential_fingerprint())
             .unwrap()
     );
-    assert!(state.is_rejected("garden", &workspace.load(&id)).unwrap());
+    assert_eq!(
+        state
+            .admit_connection("garden", &workspace.load(&id))
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
 
     // Journal recovery can publish a replacement without returning success to the login caller.
     connection.oauth.as_mut().unwrap().refresh = "recovered".into();
     workspace.save(&connection, true);
     let restored = workspace.load(&id);
-    let mut current = status(&storage, &restored, false);
-    state
-        .apply_access_issue("garden", &restored, &mut current)
+    let current = state
+        .connection_status(&storage, "garden", &restored)
         .unwrap();
     assert!(current.available);
     assert!(current.reason.is_none());
-    assert!(!state.is_rejected("garden", &restored).unwrap());
+    state.admit_connection("garden", &restored).unwrap();
     assert!(
         state
             .reject_request("garden", &id, 0, restored.credential_fingerprint())
             .unwrap()
     );
-    assert!(state.is_rejected("garden", &restored).unwrap());
+    assert_eq!(
+        state.admit_connection("garden", &restored).err().as_deref(),
+        Some(REJECTED)
+    );
 }
 
 #[test]
@@ -911,7 +925,13 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
         )
         .is_err()
     );
-    assert!(state.is_rejected("garden", &workspace.load(&id)).unwrap());
+    assert_eq!(
+        state
+            .admit_connection("garden", &workspace.load(&id))
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
     fail.store(false, std::sync::atomic::Ordering::SeqCst);
     connections::save(
         &storage,
@@ -934,7 +954,7 @@ fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
     );
     std::fs::remove_dir(workspace.cache_path(&id)).unwrap();
     assert_eq!(workspace.load(&id).oauth.unwrap().refresh, "replacement");
-    assert!(!state.is_rejected("garden", &connection).unwrap());
+    state.admit_connection("garden", &connection).unwrap();
     assert!(
         state
             .access_state("garden", Some(&id))
@@ -987,7 +1007,7 @@ fn interrupted_rotation_and_failed_replacement_never_replay_the_old_grant() {
         retained.oauth.as_ref().unwrap().refresh,
         "synthetic-refresh"
     );
-    let unavailable = status(&reopened, &retained, false);
+    let unavailable = status(&reopened, &retained, ConnectionAccess::default());
     assert!(!unavailable.available);
     assert_eq!(unavailable.reason.as_deref(), Some(REFRESH_UNCONFIRMED));
     assert_eq!(
@@ -1009,11 +1029,7 @@ async fn settings_distinguish_ongoing_renewal_from_an_interrupted_rotation() {
     workspace.save(&connection, false);
     let read = |state: &Ai| {
         let saved = workspace.load(&id);
-        let mut current = status(&storage, &saved, false);
-        state
-            .apply_access_issue("garden", &saved, &mut current)
-            .unwrap();
-        current
+        state.connection_status(&storage, "garden", &saved).unwrap()
     };
     state
         .renew_access("garden", &id, async {
@@ -1073,9 +1089,8 @@ async fn recovered_renewal_clears_the_warning_and_accepts_new_authentication_res
         .await;
     assert_eq!(result.err().as_deref(), Some(KEY_ERROR));
     let recovered = workspace.load(&id);
-    let mut current = status(&storage, &recovered, false);
-    state
-        .apply_access_issue("garden", &recovered, &mut current)
+    let current = state
+        .connection_status(&storage, "garden", &recovered)
         .unwrap();
     assert!(current.available);
     assert!(current.reason.is_none());
@@ -1098,26 +1113,27 @@ async fn failed_preparation_never_reports_a_successful_renewal() {
     let storage = workspace.storage();
     let _lease = storage.lock_credentials().unwrap();
     let state = Ai::default();
-    let mut connection = browser();
+    let connection = browser();
     let id = connection.config.connection_id.clone().unwrap();
     workspace.save(&connection, false);
     workspace
         .keys
         .fail_write
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let result = state
-        .renew_access("garden", &id, async {
-            native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
-            panic!("dispatched without a durable marker")
-        })
-        .await;
+    let result = native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&state, "garden"),
+        workspace.storage(),
+        connection,
+        CancellationToken::new(),
+        workspace.keys.clone(),
+        |_, _| async { panic!("dispatched without a durable marker") },
+    )
+    .await;
     assert!(result.is_err());
     let saved = workspace.load(&id);
     saved.check_renewal().unwrap();
-    let mut current = status(&storage, &saved, false);
-    state
-        .apply_access_issue("garden", &saved, &mut current)
-        .unwrap();
+    let current = state.connection_status(&storage, "garden", &saved).unwrap();
     assert!(current.available);
     assert_eq!(current.reason.as_deref(), Some(REFRESH_FAILED));
     assert_eq!(saved.oauth.unwrap().refresh, "synthetic-refresh");
@@ -1145,7 +1161,9 @@ fn cleanup_failure_before_dispatch_allows_retry_after_reopen() {
     let mut retry = workspace.load(&id);
     assert_eq!(retry.oauth.as_ref().unwrap().refresh, "synthetic-refresh");
     assert_eq!(
-        status(&reopened, &retry, false).reason.as_deref(),
+        status(&reopened, &retry, ConnectionAccess::default())
+            .reason
+            .as_deref(),
         Some(REFRESH_FAILED)
     );
     native_model::begin_rotation(&reopened, &workspace.keys, &mut retry).unwrap();
@@ -1265,7 +1283,7 @@ fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
         (oversized, models, false),
     ] {
         let record = capture_record(&storage, &connection).unwrap();
-        let (_, changed) = persist_refresh(
+        let changed = persist_refresh(
             &storage,
             &workspace.keys,
             &record,
@@ -1337,7 +1355,9 @@ fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
     let mut retry = workspace.load(&id);
     assert!(retry.catalog == catalog);
     assert_eq!(
-        status(&storage, &retry, false).reason.as_deref(),
+        status(&storage, &retry, ConnectionAccess::default())
+            .reason
+            .as_deref(),
         Some(REFRESH_FAILED)
     );
     let mut larger = retry.oauth.clone().unwrap();
@@ -1385,7 +1405,7 @@ fn retryable_failure_releases_the_grant_and_success_replaces_it() {
     let storage = workspace.storage();
     let _lease = storage.lock_credentials().unwrap();
     let mut retry = workspace.load(&id);
-    let reopened = status(&storage, &retry, false);
+    let reopened = status(&storage, &retry, ConnectionAccess::default());
     assert!(reopened.available);
     assert_eq!(reopened.reason.as_deref(), Some(REFRESH_FAILED));
     assert_eq!(retry.catalog, Some(cache));
@@ -1394,7 +1414,11 @@ fn retryable_failure_releases_the_grant_and_success_replaces_it() {
         .unwrap();
     let saved = workspace.load(&id);
     saved.check_renewal().unwrap();
-    assert!(status(&storage, &saved, false).reason.is_none());
+    assert!(
+        status(&storage, &saved, ConnectionAccess::default())
+            .reason
+            .is_none()
+    );
     assert_eq!(saved.oauth.unwrap().refresh, "rotated");
 }
 
@@ -1478,7 +1502,9 @@ async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_t
     .unwrap();
     assert!(model::admit_workspace(&storage, &reopened).is_err());
     assert_eq!(
-        status(&storage, &reopened, false).selected_model.as_deref(),
+        status(&storage, &reopened, ConnectionAccess::default())
+            .selected_model
+            .as_deref(),
         Some(id)
     );
     assert_eq!(choice.target().unwrap().1, url);
@@ -1927,7 +1953,7 @@ fn settings_initialization_reads_the_latest_encrypted_catalog_even_when_config_i
             .unwrap();
     assert_eq!(current["chat"]["model"], "recommended");
     assert_eq!(current["comment"]["model"], "recommended");
-    let status = status(&storage, &connection, false);
+    let status = status(&storage, &connection, ConnectionAccess::default());
     assert!(status.selected_model.is_none());
     assert!(status.model_error.is_some());
     assert!(storage.read_connection_settings(id).unwrap().is_some());

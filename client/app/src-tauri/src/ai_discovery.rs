@@ -232,22 +232,13 @@ pub(super) fn attach(connection: &mut Connection, mut observed: Catalog) -> Resu
     }
     Ok(())
 }
-pub(super) fn status(storage: &Storage, connection: &Connection, rejected: bool) -> Status {
-    let mut status = model::status(storage, &connection.config, rejected);
-    if let Err(reason) = connection.check_renewal() {
-        status.available = false;
-        status.reason = Some(reason);
-    } else if status.available
-        && matches!(
-            connection
-                .oauth
-                .as_ref()
-                .and_then(|grant| grant.refresh_block),
-            Some(crate::openai_oauth::RefreshBlock::Retryable)
-        )
-    {
-        status.reason = Some(REFRESH_FAILED.into());
-    }
+pub(super) fn status(
+    storage: &Storage,
+    connection: &Connection,
+    access: ConnectionAccess,
+) -> Status {
+    let mut status = model::status(storage, &connection.config);
+    access.decision(connection).apply(&mut status);
     status.catalog = catalog(connection);
     model::resolve_status(storage, &connection.config, status)
 }
@@ -290,7 +281,7 @@ pub(super) fn finish_setup(
         connection,
         observed,
     )
-    .map(|(status, _)| status)
+    .map(|_| status(storage, connection, ConnectionAccess::default()))
 }
 #[tauri::command]
 pub async fn ai_check_model_catalog(
@@ -333,7 +324,7 @@ fn persist_refresh(
     record: &Record,
     connection: &mut Connection,
     observed: Catalog,
-) -> Result<(Status, bool), String> {
+) -> Result<bool, String> {
     ensure_unchanged(storage, record)?;
     let snapshot = if connection.catalog_key.is_none() {
         Some(credential_snapshot(storage, connection, keys)?)
@@ -352,12 +343,11 @@ fn persist_refresh(
         connections::write_catalog(storage, connection)?;
     }
     model::initialize(storage, &connection.config, &catalog(connection))?;
-    let status = status(storage, connection, false);
     let saved = self::observed(connection);
     let changed = saved.source != previous.source
         || saved.models != previous.models
         || saved.selectable != previous.selectable;
-    Ok((status, changed))
+    Ok(changed)
 }
 
 fn refresh_catalog(
@@ -388,7 +378,7 @@ fn refresh_catalog(
         model::validate_config(&connection.config)?;
         if !manual
             && (expired
-                || state.is_rejected(scope, &connection)?
+                || state.admit_connection(scope, &connection).is_err()
                 || !due(&observed(&connection), unix_seconds()))
         {
             return Ok(None);
@@ -443,9 +433,8 @@ fn refresh_catalog(
                 let storage = storage(app, location)?;
                 let _lock = storage.lock_credentials()?;
                 let _preferences = storage.lock_preferences()?;
-                let (mut status, changed) =
-                    persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
-                state.apply_access_issue(scope, &connection, &mut status)?;
+                let changed = persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
+                let status = state.connection_status(&storage, scope, &connection)?;
                 Ok(Some((status, changed)))
             })
         },

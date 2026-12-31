@@ -94,7 +94,7 @@ fn preview_inherits_workspace_preferences_without_creating_a_conversation_or_pre
     let status = preview_conversation_status(
         &storage,
         &connection.config,
-        discovery::status(&storage, &connection, false),
+        discovery::status(&storage, &connection, ConnectionAccess::default()),
         None,
         None,
     );
@@ -117,7 +117,7 @@ fn preview_inherits_workspace_preferences_without_creating_a_conversation_or_pre
     let status = preview_conversation_status(
         &storage,
         &connection.config,
-        discovery::status(&storage, &connection, false),
+        discovery::status(&storage, &connection, ConnectionAccess::default()),
         None,
         None,
     );
@@ -142,7 +142,7 @@ fn preview_overrides_use_the_conversation_policy_without_writing_files() {
         preview_conversation_status(
             &storage,
             &connection.config,
-            discovery::status(&storage, &connection, false),
+            discovery::status(&storage, &connection, ConnectionAccess::default()),
             model.map(str::to_owned),
             thinking.map(str::to_owned),
         )
@@ -199,7 +199,7 @@ fn account_bound_overrides_survive_default_changes_and_orphans_can_restore_inher
     assert_ne!(a.config.label, b.config.label);
     assert_eq!(storage.selected_connection().unwrap().unwrap().id, a_id);
     assert_eq!(
-        discovery::status(&storage, &b, false)
+        discovery::status(&storage, &b, ConnectionAccess::default())
             .config
             .unwrap()
             .connection_id
@@ -224,7 +224,7 @@ fn account_bound_overrides_survive_default_changes_and_orphans_can_restore_inher
     let status = conversation_status(
         &reopened,
         &a.config,
-        discovery::status(&reopened, &a, false),
+        discovery::status(&reopened, &a, ConnectionAccess::default()),
         &conversation,
     );
     assert!(!status.model_inherited);
@@ -290,7 +290,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
     let status = conversation_status(
         &storage,
         config,
-        discovery::status(&storage, &connection, false),
+        discovery::status(&storage, &connection, ConnectionAccess::default()),
         &record,
     );
     assert!(!status.thinking_inherited);
@@ -372,7 +372,7 @@ fn an_unavailable_saved_thinking_level_can_restore_inheritance() {
     let status = conversation_status(
         &storage,
         &connection.config,
-        discovery::status(&storage, &connection, false),
+        discovery::status(&storage, &connection, ConnectionAccess::default()),
         &record,
     );
     assert!(!status.thinking_inherited);
@@ -486,27 +486,19 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     state
         .reject_request("scope", a_id, 0, a.credential_fingerprint())
         .unwrap();
-    assert!(!state.is_rejected("scope", &b).unwrap());
-    assert!(!state.is_rejected("other", &a).unwrap());
-    assert!(
-        discovery::status(
-            &storage,
-            &b,
-            state.is_rejected("scope", &b).unwrap()
-        )
-        .available
-    );
+    state.admit_connection("scope", &b).unwrap();
+    state.admit_connection("other", &a).unwrap();
+    assert!(state.connection_status(&storage, "scope", &b).unwrap().available);
     let effective = effective_record(&storage, Some("one")).unwrap().unwrap();
     assert_eq!(effective.id, a_id);
-    assert!(state.is_rejected("scope", &a).unwrap());
-    let mut status = discovery::status(&storage, &a, false);
-    state.apply_access_issue("scope", &a, &mut status).unwrap();
+    assert_eq!(state.admit_connection("scope", &a).err().as_deref(), Some(REJECTED));
+    let status = state.connection_status(&storage, "scope", &a).unwrap();
     assert!(!status.available);
     assert_eq!(status.reason.as_deref(), Some(REJECTED));
     state.clear_rejected("scope", Some(b_id)).unwrap();
-    assert!(state.is_rejected("scope", &a).unwrap());
+    assert_eq!(state.admit_connection("scope", &a).err().as_deref(), Some(REJECTED));
     state.model_changed("scope", Some(a_id)).unwrap();
-    assert!(!state.is_rejected("scope", &a).unwrap());
+    state.admit_connection("scope", &a).unwrap();
 }
 #[test]
 fn recommendations_follow_observation_but_explicit_choices_never_fall_back() {

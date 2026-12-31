@@ -155,12 +155,7 @@ impl Connection {
         hash.finalize().into()
     }
     fn check_renewal(&self) -> Result<(), String> {
-        use crate::openai_oauth::RefreshBlock;
-        match self.oauth.as_ref().and_then(|grant| grant.refresh_block) {
-            Some(RefreshBlock::Unconfirmed) => Err(REFRESH_UNCONFIRMED.into()),
-            Some(RefreshBlock::Rejected) => Err(REJECTED.into()),
-            Some(RefreshBlock::Retryable) | None => Ok(()),
-        }
+        ConnectionAccess::default().decision(self).admit()
     }
 }
 #[derive(Clone, Serialize)]
@@ -311,7 +306,7 @@ impl TurnActivity {
 #[derive(Clone, Copy, PartialEq)]
 enum AccessIssue {
     RequestRejected([u8; 32]),
-    RefreshFailed,
+    PreparationFailed([u8; 32]),
 }
 
 #[derive(Clone, Default)]
@@ -323,10 +318,54 @@ struct ConnectionAccess {
     continuation_epoch: u64,
 }
 
+enum AccessDecision {
+    Ready,
+    Retryable,
+    Blocked(&'static str),
+}
+
+impl AccessDecision {
+    fn admit(&self) -> Result<(), String> {
+        match self {
+            Self::Blocked(reason) => Err((*reason).into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply(&self, status: &mut Status) {
+        status.available = !matches!(self, Self::Blocked(_));
+        status.reason = match self {
+            Self::Ready => None,
+            Self::Retryable => Some(REFRESH_FAILED.into()),
+            Self::Blocked(reason) => Some((*reason).into()),
+        };
+    }
+}
+
 impl ConnectionAccess {
-    fn rejects(&self, connection: &Connection) -> bool {
-        matches!(self.issue, Some(AccessIssue::RequestRejected(credential))
-            if credential == connection.credential_fingerprint())
+    fn decision(&self, connection: &Connection) -> AccessDecision {
+        use crate::openai_oauth::RefreshBlock;
+        use AccessDecision::*;
+        let grant = connection.oauth.as_ref();
+        match grant.and_then(|grant| grant.refresh_block) {
+            Some(RefreshBlock::Rejected) => Blocked(REJECTED),
+            Some(RefreshBlock::Unconfirmed) if self.renewal.upgrade().is_some() => {
+                Blocked("native.ai.request.refreshing")
+            }
+            Some(RefreshBlock::Unconfirmed) => Blocked(REFRESH_UNCONFIRMED),
+            _ if matches!(self.issue, Some(AccessIssue::RequestRejected(id))
+                if id == connection.credential_fingerprint()) =>
+            {
+                Blocked(REJECTED)
+            }
+            Some(RefreshBlock::Retryable) => Retryable,
+            None if matches!(self.issue, Some(AccessIssue::PreparationFailed(id))
+                if grant.is_some_and(|grant| grant.expired()) && id == connection.credential_fingerprint()) =>
+            {
+                Retryable
+            }
+            None => Ready,
+        }
     }
 }
 
@@ -906,9 +945,18 @@ impl Ai {
             .cloned()
             .unwrap_or_default())
     }
-    fn is_rejected(&self, scope: &str, connection: &Connection) -> Result<bool, String> {
+    fn admit_connection(&self, scope: &str, connection: &Connection) -> Result<(), String> {
         let access = self.access_state(scope, connection.config.connection_id.as_deref())?;
-        Ok(access.rejects(connection))
+        access.decision(connection).admit()
+    }
+    fn connection_status(
+        &self,
+        storage: &Storage,
+        scope: &str,
+        connection: &Connection,
+    ) -> Result<Status, String> {
+        let access = self.access_state(scope, connection.config.connection_id.as_deref())?;
+        Ok(discovery::status(storage, connection, access))
     }
     fn reject_request(
         &self,
@@ -925,44 +973,6 @@ impl Ai {
         }
         state.issue = Some(rejection);
         Ok(true)
-    }
-    fn apply_access_issue(
-        &self,
-        scope: &str,
-        connection: &Connection,
-        status: &mut Status,
-    ) -> Result<(), String> {
-        let Some(id) = connection.config.connection_id.as_ref() else {
-            return Ok(());
-        };
-        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
-        let Some(access) = states.get_mut(&(scope.into(), id.clone())) else {
-            return Ok(());
-        };
-        if status.reason.as_deref() == Some(REFRESH_UNCONFIRMED)
-            && access.renewal.upgrade().is_some()
-        {
-            status.reason = Some("native.ai.request.refreshing".into());
-        }
-        if !status.available {
-            return Ok(());
-        }
-        if access.rejects(connection) {
-            status.available = false;
-            status.reason = Some(REJECTED.into());
-        } else if access.issue == Some(AccessIssue::RefreshFailed) {
-            if connection
-                .oauth
-                .as_ref()
-                .is_some_and(|grant| grant.expired())
-            {
-                status.reason = Some(REFRESH_FAILED.into());
-            } else {
-                // Journal recovery can publish a rotated grant after the original write failed.
-                access.issue = None;
-            }
-        }
-        Ok(())
     }
     fn release_operations(
         &self,
@@ -1622,7 +1632,8 @@ pub async fn ai_save(
                 &connection.config,
                 &discovery::catalog(&connection),
             )?;
-            Ok(discovery::status(storage, &connection, false))
+            app.state::<Ai>()
+                .connection_status(storage, &scope, &connection)
         })
     })
     .await
@@ -1647,12 +1658,9 @@ pub async fn ai_select_model(
                 model,
                 &discovery::catalog(&connection),
             )?;
-            let mut status = discovery::status(storage, &connection, false);
             let state = app.state::<Ai>();
-            let id = connection.config.connection_id.as_deref();
-            state.model_changed(&scope, id)?;
-            state.apply_access_issue(&scope, &connection, &mut status)?;
-            Ok(status)
+            state.model_changed(&scope, connection.config.connection_id.as_deref())?;
+            state.connection_status(storage, &scope, &connection)
         })
     })
     .await
@@ -2599,45 +2607,68 @@ pub(crate) mod tests {
                 .reject_request("garden", "work", original.generation, credential)
                 .unwrap()
         );
-        assert!(!state.is_rejected("garden", &connection).unwrap());
+        state.admit_connection("garden", &connection).unwrap();
         assert_eq!(access().continuation_epoch, original.continuation_epoch);
         assert!(
             state
                 .reject_request("garden", "work", access().generation, credential)
                 .unwrap()
         );
-        assert!(state.is_rejected("garden", &connection).unwrap());
+        assert_eq!(
+            state
+                .admit_connection("garden", &connection)
+                .err()
+                .as_deref(),
+            Some(REJECTED)
+        );
     }
 
     #[tokio::test]
     async fn failed_refresh_is_visible_and_retryable_until_the_next_success() {
         let state = Ai::default();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".situate")).unwrap();
-        let storage = Storage::open(&dir.path().canonicalize().unwrap(), "garden").unwrap();
-        let mut connection = browser_connection(0);
-        connection.config.connection_id = Some("work".into());
-        let status = || {
-            let mut status = discovery::status(&storage, &connection, false);
-            state
-                .apply_access_issue("garden", &connection, &mut status)
-                .unwrap();
-            status
-        };
-        let result = state
-            .renew_access("garden", "work", async {
-                Err(crate::openai_oauth::ERROR.into())
-            })
-            .await;
+        let (open, id, keys) = renewal_fixture();
+        let storage = open();
+        let _lock = storage.lock_credentials().unwrap();
+        let load = || connections::read(&storage, &keys, Some(&id)).unwrap();
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load(),
+            CancellationToken::new(),
+            keys.clone(),
+            |_, _| async { Err(crate::openai_oauth::ERROR.into()) },
+        )
+        .await;
         assert_eq!(result.err().as_deref(), Some(REFRESH_FAILED));
-        assert!(status().available);
-        assert_eq!(status().reason.as_deref(), Some(REFRESH_FAILED));
-        state
-            .renew_access("garden", "work", async { Ok(browser_connection(u64::MAX)) })
-            .await
-            .unwrap();
-        assert!(status().available);
-        assert!(status().reason.is_none());
+        assert!(
+            state
+                .access_state("one", Some(&id))
+                .unwrap()
+                .issue
+                .is_none()
+        );
+        let status = state.connection_status(&storage, "one", &load()).unwrap();
+        assert!(status.available);
+        assert_eq!(status.reason.as_deref(), Some(REFRESH_FAILED));
+        native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load(),
+            CancellationToken::new(),
+            keys.clone(),
+            |mut grant, _| async move {
+                grant.expires = u64::MAX;
+                grant.refresh_block = None;
+                Ok(grant)
+            },
+        )
+        .await
+        .unwrap();
+        let status = state.connection_status(&storage, "one", &load()).unwrap();
+        assert!(status.available);
+        assert!(status.reason.is_none());
     }
 
     #[test]

@@ -28,7 +28,7 @@ fn record_status(
 ) -> Result<Status, String> {
     let config: Config =
         serde_json::from_value(record.config.clone()).map_err(|_| "native.ai.storage.invalid")?;
-    let mut status = model::status(storage, &config, false);
+    let mut status = model::status(storage, &config);
     if storage
         .conflicting_connection_publication()?
         .is_some_and(|pending| pending.id == record.id)
@@ -41,9 +41,9 @@ fn record_status(
         .and_then(|()| read(storage, &OsKeys(app.clone()), Some(&record.id)));
     match available {
         Ok(connection) => {
-            status = discovery::status(storage, &connection, false);
-            app.state::<Ai>()
-                .apply_access_issue(scope, &connection, &mut status)?;
+            status = app
+                .state::<Ai>()
+                .connection_status(storage, scope, &connection)?;
         }
         Err(reason) => {
             status.available = false;
