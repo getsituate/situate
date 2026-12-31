@@ -410,6 +410,7 @@ async fn run(
     })?;
     oauth::checkpoint(diagnostic, "persist_connection");
     let save_app = app.clone();
+    let save_scope = scope.to_owned();
     let status = observe_login_join(
         tauri::async_runtime::spawn_blocking(move || {
             let _lock = lock;
@@ -419,7 +420,14 @@ async fn run(
                 key: String::new(),
                 oauth: Some(credential),
             };
-            connections::save(&storage, &save_app, &connection, replacing)?;
+            connections::save(
+                &storage,
+                &OsKeys(save_app.clone()),
+                &save_app.state::<Ai>(),
+                &save_scope,
+                &connection,
+                replacing,
+            )?;
             discovery::finish_setup(&storage, &save_app, &mut connection)
         })
         .await,
@@ -427,13 +435,6 @@ async fn run(
     )
     .map_err(|_| KEY_ERROR)??;
     oauth::checkpoint(diagnostic, "connection_ready");
-    app.state::<Ai>().clear_rejected(
-        scope,
-        status
-            .config
-            .as_ref()
-            .and_then(|config| config.connection_id.as_deref()),
-    )?;
     if let Some(response) = browser_response {
         response
             .complete(

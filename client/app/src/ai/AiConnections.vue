@@ -47,6 +47,7 @@ const selected = ref<string>();
 const loading = ref(false);
 const busy = ref(false);
 const error = ref<unknown>("");
+const loadError = ref<unknown>("");
 const editing = ref(false);
 const reconnect = ref<Config>();
 const confirmation = ref<{
@@ -85,7 +86,7 @@ function authentication(config: Config): string {
 async function refresh(): Promise<void> {
   const request = ++revision;
   loading.value = true;
-  error.value = "";
+  loadError.value = "";
   const [items, status] = await Promise.allSettled([
     listConnections(props.scope),
     getStatus(props.scope),
@@ -98,20 +99,21 @@ async function refresh(): Promise<void> {
       : undefined;
   if (items.status === "fulfilled") {
     connections.value = items.value;
-    if (status.status === "rejected") error.value = status.reason;
+    if (status.status === "rejected") loadError.value = status.reason;
   } else {
     connections.value = connections.value.map((item) => ({
       ...item,
       available: false,
       reason: "ai.connections.unverified",
     }));
-    error.value = items.reason;
+    loadError.value = items.reason;
   }
 }
 watch(
   () => props.scope,
   () => {
     connections.value = [];
+    error.value = "";
     selected.value = undefined;
     editing.value = false;
     confirmation.value = undefined;
@@ -178,6 +180,7 @@ async function confirm(
   if (action === "rename") dialog.value?.querySelector("input")?.focus();
 }
 function cancel(): void {
+  error.value = "";
   dialog.value?.close();
   confirmation.value = undefined;
   if (returnFocus?.isConnected) returnFocus.focus();
@@ -283,7 +286,7 @@ const confirmationTitle = computed(() => {
         pending
         :label="t('localization.loading')"
       />
-      <p v-else-if="!loading && !connections.length && !error">
+      <p v-else-if="!loading && !connections.length && !error && !loadError">
         {{ t("ai.connections.empty") }}
       </p>
       <ul :aria-busy="loading || busy">
@@ -357,15 +360,18 @@ const confirmationTitle = computed(() => {
           </template>
         </li>
       </ul>
-      <div v-if="error && !confirmation" role="alert">
-        <p>{{ localizeError(error) }}</p>
+      <div v-if="(error || loadError) && !confirmation" role="alert">
+        <p>{{ localizeError(error || loadError) }}</p>
         <SituateButton
           class="connection-retry"
           variant="ghost"
           size="small"
           type="button"
           :disabled="blocked"
-          @click="refresh"
+          @click="
+            error = '';
+            refresh();
+          "
         >
           {{ t("localization.retry") }}
         </SituateButton>

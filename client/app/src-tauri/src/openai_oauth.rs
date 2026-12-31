@@ -72,6 +72,7 @@ pub(super) fn diagnostic_error(
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RefreshBlock {
+    Retryable,
     Unconfirmed,
     Rejected,
 }

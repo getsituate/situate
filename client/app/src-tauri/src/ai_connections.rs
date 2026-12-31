@@ -375,19 +375,23 @@ pub async fn ai_select_conversation_thinking(
 }
 pub(super) fn save(
     storage: &Storage,
-    app: &tauri::AppHandle,
+    keys: &impl KeyStore,
+    state: &Ai,
+    scope: &str,
     connection: &Connection,
     replacing: bool,
 ) -> Result<(), String> {
+    let id = connection
+        .config
+        .connection_id
+        .as_deref()
+        .ok_or(KEY_ERROR)?;
     storage.save_connection(
-        &OsKeys(app.clone()),
-        connection
-            .config
-            .connection_id
-            .as_deref()
-            .ok_or(KEY_ERROR)?,
+        keys,
+        id,
         serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)?,
         &serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?,
         replacing,
-    )
+    )?;
+    state.clear_rejected(scope, Some(id))
 }

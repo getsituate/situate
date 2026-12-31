@@ -201,6 +201,35 @@ test("rename rejects empty and duplicate names, submits the stable identity and 
   await wrapper.get("dialog").trigger("cancel");
   expect(document.activeElement).toBe(trigger.element);
 });
+test("background status updates do not erase or replace a failed rename", async () => {
+  const wrapper = mount(AiConnections, {
+    props: { scope: "garden", statusRevision: 0 },
+  });
+  await flushPromises();
+  await button(wrapper.findAll("li")[1], "ai.connections.rename").trigger(
+    "click",
+  );
+  await wrapper.get("dialog input").setValue("Studio");
+  vi.mocked(renameConnection).mockRejectedValueOnce(
+    "native.ai.connection.labelInvalid",
+  );
+  await wrapper.get("dialog form").trigger("submit");
+  await flushPromises();
+  const error = () => wrapper.get("dialog [role=alert]").text();
+  expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
+  await wrapper.setProps({ statusRevision: 1 });
+  await flushPromises();
+  expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
+  vi.mocked(listConnections).mockRejectedValueOnce("native.ai.storage.busy");
+  await wrapper.setProps({ statusRevision: 2 });
+  await flushPromises();
+  expect(error()).toContain("⟦native.ai.connection.labelInvalid⟧");
+  await wrapper.get("dialog").trigger("cancel");
+  expect(wrapper.get("[role=alert]").text()).toContain(
+    "⟦native.ai.storage.busy⟧",
+  );
+});
+
 test("a fresh device offers ordinary setup without move, copy or association actions", async () => {
   vi.mocked(listConnections).mockResolvedValue([]);
   vi.mocked(getStatus).mockResolvedValue({

@@ -134,7 +134,7 @@ impl Connection {
         match self.oauth.as_ref().and_then(|grant| grant.refresh_block) {
             Some(RefreshBlock::Unconfirmed) => Err(REFRESH_UNCONFIRMED.into()),
             Some(RefreshBlock::Rejected) => Err(REJECTED.into()),
-            None => Ok(()),
+            Some(RefreshBlock::Retryable) | None => Ok(()),
         }
     }
 }
@@ -1586,14 +1586,19 @@ pub async fn ai_save(
                 discovery::ensure_unchanged(storage, expected)?;
             }
             discovery::attach(&mut connection, catalog)?;
-            connections::save(storage, &app, &connection, replacing)?;
+            connections::save(
+                storage,
+                &OsKeys(app.clone()),
+                &app.state::<Ai>(),
+                &scope,
+                &connection,
+                replacing,
+            )?;
             model::initialize(
                 storage,
                 &connection.config,
                 &discovery::catalog(&connection),
             )?;
-            app.state::<Ai>()
-                .clear_rejected(&scope, connection.config.connection_id.as_deref())?;
             Ok(discovery::status(storage, &connection, false))
         })
     })

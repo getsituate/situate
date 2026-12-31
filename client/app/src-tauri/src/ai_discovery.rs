@@ -242,6 +242,16 @@ pub(super) fn status(storage: &Storage, connection: &Connection, rejected: bool)
     if let Err(reason) = connection.check_renewal() {
         status.available = false;
         status.reason = Some(reason);
+    } else if status.available
+        && matches!(
+            connection
+                .oauth
+                .as_ref()
+                .and_then(|grant| grant.refresh_block),
+            Some(crate::openai_oauth::RefreshBlock::Retryable)
+        )
+    {
+        status.reason = Some(REFRESH_FAILED.into());
     }
     status.catalog = catalog(connection);
     model::resolve_status(storage, &connection.config, status)

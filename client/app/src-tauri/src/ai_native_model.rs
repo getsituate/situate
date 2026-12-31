@@ -434,10 +434,15 @@ pub(super) fn begin_rotation(
     connection.check_renewal()?;
     let snapshot = credential_snapshot(storage, connection, keys)?;
     // A provider can consume the old grant even if the app stops before saving its replacement.
-    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
-        Some(crate::openai_oauth::RefreshBlock::Unconfirmed);
-    let bytes = rotation_bytes(connection)?;
-    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes)?;
+    let previous = connection
+        .oauth
+        .as_mut()
+        .ok_or(KEY_ERROR)?
+        .refresh_block
+        .replace(crate::openai_oauth::RefreshBlock::Unconfirmed);
+    let bytes = rotation_bytes(connection);
+    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = previous;
+    save_rotated_credentials(storage, keys, snapshot.as_ref(), &bytes?)?;
     Ok(snapshot)
 }
 
@@ -455,8 +460,13 @@ pub(super) fn finish_rotation(
         }
         Err(error) if error == REFRESH_UNCONFIRMED => return Err(error),
         Err(error) => {
-            connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
-                (error == REJECTED).then_some(crate::openai_oauth::RefreshBlock::Rejected);
+            use crate::openai_oauth::RefreshBlock;
+            let grant = connection.oauth.as_mut().ok_or(KEY_ERROR)?;
+            grant.refresh_block = match error.as_str() {
+                REJECTED => Some(RefreshBlock::Rejected),
+                "native.ai.response.stopped" => grant.refresh_block,
+                _ => Some(RefreshBlock::Retryable),
+            };
             Err(error)
         }
     };
