@@ -483,11 +483,25 @@ fn merge_archive(
     let here = repo.find_tree(local)?;
     let there = repo.find_tree(incoming)?;
     let archive = |tree: &git2::Tree<'_>| tree.get_name("archive.json").map(|e| e.id());
-    let Some(selected) =
-        crate::sync_reconciliation::choose(archive(&old), archive(&here), archive(&there))
-    else {
-        return Ok(None);
-    };
+    let selected =
+        match crate::sync_reconciliation::choose(archive(&old), archive(&here), archive(&there)) {
+            Some(flag) => flag,
+            None => {
+                // All three representations differ. Missing and explicit false
+                // both mean restored; keep the explicit value of the change.
+                let restored = Oid::hash_object(git2::ObjectType::Blob, b"false")?;
+                let archived = Oid::hash_object(git2::ObjectType::Blob, b"true")?;
+                let flag = if archive(&old) == Some(archived) {
+                    restored
+                } else {
+                    archived
+                };
+                if ![archive(&here), archive(&there)].contains(&Some(flag)) {
+                    return Ok(None);
+                }
+                Some(flag)
+            }
+        };
     let only_archive = repo
         .diff_tree_to_tree(Some(&old), Some(&there), None)?
         .deltas()
@@ -623,7 +637,7 @@ fn next_chat(
             .or_else(|| copy_bases.get(id).copied());
         let previous = snapshot.identities.physical(id);
         if old.is_none()
-            && previous != id
+            && let Some(previous) = snapshot.identities.predecessor(id)
             && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
             && current != Some(there)
         {

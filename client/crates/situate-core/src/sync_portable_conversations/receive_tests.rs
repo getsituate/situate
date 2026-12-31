@@ -322,6 +322,69 @@ fn simultaneous_delete_edit_copies_converge_regardless_of_origin_order() {
 }
 
 #[test]
+fn deletion_after_two_preservations_uses_the_immediate_predecessor() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = c.storage();
+    for store in [&local, &remote, &publisher] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    publisher.delete_conversation("notes").unwrap();
+    let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        rename(store, "notes", "Preserved");
+        step(&capture(store), &base, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    let first = capture(&local);
+    first.install(&deleted.open().unwrap()).unwrap();
+    for store in [&local, &remote] {
+        store.set_conversation_archived("notes", true).unwrap();
+        step(&capture(store), &first, &deleted)
+            .unwrap()
+            .install(store, &ChatTrees::default())
+            .unwrap();
+    }
+    assert_eq!(capture(&local).digest(), capture(&remote).digest());
+    local.delete_conversation("notes").unwrap();
+    let published = capture(&remote);
+    deleted.install(&published.open().unwrap()).unwrap();
+    let before = capture(&local);
+    let change = step(&before, &deleted, &published).unwrap();
+    assert!(change.complete && change.copy_details().is_none());
+    assert_eq!(change.after, before.digest());
+}
+
+#[test]
+fn archive_and_restore_is_unchanged_against_an_absent_archive_flag() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    assert!(!b.chat.with_file_name("notes").join("archive.json").exists());
+    local.set_conversation_archived("notes", true).unwrap();
+    local.set_conversation_archived("notes", false).unwrap();
+    remote.set_conversation_archived("notes", true).unwrap();
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let change = step(&capture(&local), &base, &published).unwrap();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert!(local.conversation_archived_unlocked("notes").unwrap());
+    assert_eq!(capture(&local).digest(), published.digest());
+}
+
+#[test]
 fn preserving_an_aliased_chat_again_reports_its_physical_identity() {
     let a = Fixture::new();
     let b = Fixture::new();

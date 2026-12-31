@@ -56,6 +56,8 @@ const MAX_ALIASES: usize = 16_384;
 #[derive(Default)]
 pub(crate) struct Identities {
     mapping: BTreeMap<String, String>,
+    #[cfg(any(target_vendor = "apple", windows))]
+    predecessors: BTreeMap<String, String>,
     count: usize,
 }
 
@@ -156,6 +158,11 @@ impl Identities {
         Ok(Self {
             mapping: current,
             count: aliases.len(),
+            #[cfg(any(target_vendor = "apple", windows))]
+            predecessors: aliases
+                .into_iter()
+                .map(|(id, alias)| (id, alias.wire))
+                .collect(),
         })
     }
 
@@ -173,6 +180,11 @@ impl Identities {
 
     pub(crate) fn wire<'a>(&'a self, physical: &'a str) -> &'a str {
         self.mapping.get(physical).map_or(physical, String::as_str)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn predecessor(&self, wire: &str) -> Option<&str> {
+        self.predecessors.get(wire).map(String::as_str)
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
