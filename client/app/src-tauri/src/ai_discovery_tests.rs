@@ -630,6 +630,29 @@ fn legacy_catalog_migration_survives_failed_publication_and_skipped_releases() {
 }
 
 #[test]
+fn automatic_and_manual_discovery_share_a_gate_only_for_the_same_connection() {
+    let state = Ai::default();
+    let manual = refresh_gate(&state, "garden", "work").unwrap();
+    let held = manual.lock().unwrap();
+    let automatic = refresh_gate(&state, "garden", "work").unwrap();
+    assert!(automatic.try_lock().is_err());
+    assert!(
+        refresh_gate(&state, "garden", "other")
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    );
+    assert!(
+        refresh_gate(&state, "other", "work")
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    );
+    drop(held);
+    assert!(automatic.try_lock().is_ok());
+}
+
+#[test]
 fn catalog_writes_leave_the_grant_untouched_and_reject_late_results() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -919,6 +942,13 @@ fn explicit_refresh_repairs_a_damaged_catalog_without_replacing_the_grant() {
         connections::read_for_discovery(&storage, &workspace.keys, Some(&id), true).unwrap();
     assert!(store_observation(&storage, &workspace.keys, &mut retry, Catalog::default()).is_err());
     assert_eq!(std::fs::read(workspace.cache_path(&id)).unwrap(), b"bad");
+    std::fs::write(
+        workspace.cache_path(&id),
+        vec![0; situate_core::ai_storage::connections::CATALOG_BYTES + 1024],
+    )
+    .unwrap();
+    let mut retry =
+        connections::read_for_discovery(&storage, &workspace.keys, Some(&id), true).unwrap();
     let list = Catalog {
         source: Source::Account,
         models: vec!["gpt-4o-mini".into()],
@@ -1266,6 +1296,14 @@ async fn failed_preparation_never_reports_a_successful_renewal() {
     let connection = browser();
     let id = connection.config.connection_id.clone().unwrap();
     workspace.save(&connection, false);
+    let mut previous = browser();
+    previous.oauth.as_mut().unwrap().refresh = "previous".into();
+    assert!(
+        state
+            .reject_request("garden", &id, 0, previous.credential_fingerprint())
+            .unwrap()
+    );
+    state.admit_connection("garden", &connection).unwrap();
     workspace
         .keys
         .fail_write

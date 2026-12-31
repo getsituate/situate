@@ -99,9 +99,12 @@ impl Storage {
         key: &CatalogKey,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         let name = self.authorized_catalog(id)?;
-        let Some(bytes) = self
-            .device()?
-            .read_named(&name, (HEADER + CATALOG_BYTES + TAG) as u64)?
+        let Some(bytes) = Self::read_bounded(
+            &self.device()?.dir,
+            &name,
+            (HEADER + CATALOG_BYTES + TAG) as u64,
+            INVALID,
+        )?
         else {
             return Ok(None);
         };

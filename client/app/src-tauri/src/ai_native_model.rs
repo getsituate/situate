@@ -109,8 +109,6 @@ pub(super) async fn execute(
     result
 }
 
-// A queued snapshot can already be waiting for iOS file coordination when
-// the runtime polls the result. Only credential rotation needs continued access.
 pub(super) fn rotation_access(
     connection: &Connection,
     lock: situate_core::ai_storage::StorageLock,
@@ -158,7 +156,7 @@ async fn execute_admitted(
                 if prepared_token.is_cancelled() {
                     return Err("native.ai.response.stopped".into());
                 }
-                let storage = storage(&prepared_context.app, location)?;
+                let storage = credential_storage(&prepared_context.app, location)?;
                 let lock = storage.lock_credentials()?;
                 let connection = load_connection_for_use(
                     &storage,
@@ -535,9 +533,9 @@ where
         if prepared.is_err() {
             let mut states = state.access.lock().map_err(|_| NETWORK_ERROR)?;
             let access = states.entry((scope.into(), id.clone())).or_default();
-            access
-                .issue
-                .get_or_insert(AccessIssue::PreparationFailed(credential));
+            if access.issue != Some(AccessIssue::RequestRejected(credential)) {
+                access.issue = Some(AccessIssue::PreparationFailed(credential));
+            }
         }
         let (storage, connection, keys, expected) = prepared?;
         // Rotating credentials must be retained even when Stop arrives after dispatch.

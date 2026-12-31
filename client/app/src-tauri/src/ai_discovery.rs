@@ -316,27 +316,25 @@ pub async fn ai_check_model_catalog(
         return;
     };
     super::models_dev::refresh(&app);
-    let key = (scope, connection_id);
-    let state = app.state::<Ai>();
-    let Ok(mut pending) = state.catalog_refreshes.lock() else {
-        return;
-    };
-    if !pending.insert(key.clone()) {
-        return;
-    }
-    drop(pending);
     tauri::async_runtime::spawn_blocking(move || {
-        let changed = matches!(
-            refresh_catalog(&app, &window, &session, &key.0, Some(&key.1), false),
-            Ok(Some((_, true)))
-        );
-        if let Ok(mut pending) = app.state::<Ai>().catalog_refreshes.lock() {
-            pending.remove(&key);
-        }
-        if changed {
-            let _ = app.emit_to(&window, "ai-models-changed", &key.0);
+        if let Ok(Some((_, true))) =
+            refresh_catalog(&app, &window, &session, &scope, Some(&connection_id), false)
+        {
+            let _ = app.emit_to(&window, "ai-models-changed", &scope);
         }
     });
+}
+
+type RefreshGate = std::sync::Mutex<()>;
+pub(super) type RefreshGates = HashMap<(String, String), std::sync::Weak<RefreshGate>>;
+
+fn refresh_gate(state: &Ai, scope: &str, id: &str) -> Result<std::sync::Arc<RefreshGate>, String> {
+    let mut pending = state.catalog_refreshes.lock().map_err(|_| ERROR)?;
+    pending.retain(|_, gate| gate.strong_count() > 0);
+    let slot = pending.entry((scope.into(), id.into())).or_default();
+    let gate = slot.upgrade().unwrap_or_default();
+    *slot = std::sync::Arc::downgrade(&gate);
+    Ok(gate)
 }
 
 fn persist_refresh(
@@ -387,6 +385,29 @@ fn refresh_catalog(
     manual: bool,
 ) -> Result<Option<(Status, bool)>, String> {
     let state = app.state::<Ai>();
+    let selected;
+    let id = match connection_id {
+        Some(id) => id,
+        None => {
+            selected = with_authorization_session(app, window, session, |location| {
+                credential_storage(app, location)?
+                    .selected_connection()?
+                    .ok_or("native.ai.access.required".into())
+            })?;
+            &selected.id
+        }
+    };
+    // Never wait for catalog I/O while holding a workspace or credential lock.
+    let catalog_gate = refresh_gate(&state, scope, id)?;
+    let _refresh = if manual {
+        catalog_gate.lock().map_err(|_| ERROR)?
+    } else {
+        let Ok(guard) = catalog_gate.try_lock() else {
+            return Ok(None);
+        };
+        guard
+    };
+    let connection_id = Some(id);
     let keys = OsKeys(app.clone());
     let token = CancellationToken::new();
     let gate = || tauri::async_runtime::block_on(state.credential_guard(scope, &token));
@@ -394,7 +415,7 @@ fn refresh_catalog(
         let permit = gate()?;
         let (storage, lock, connection) =
             with_authorization_session(app, window, session, |location| {
-                let storage = storage(app, location)?;
+                let storage = credential_storage(app, location)?;
                 let lock = storage.lock_credentials()?;
                 storage.upgrade_connection_for_use(&keys, connection_id)?;
                 let connection =
@@ -440,7 +461,6 @@ fn refresh_catalog(
             }
             result
         } else {
-            // A second iOS workspace write claim waits for the first one to end.
             drop(storage);
             Ok(connection)
         };

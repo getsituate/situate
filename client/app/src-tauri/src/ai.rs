@@ -374,7 +374,7 @@ pub struct Ai {
     active: ActiveRuns,
     closing: Mutex<HashSet<String>>,
     access: Mutex<HashMap<(String, String), ConnectionAccess>>,
-    catalog_refreshes: Mutex<HashSet<(String, String)>>,
+    catalog_refreshes: Mutex<discovery::RefreshGates>,
     storage_releases: Mutex<HashMap<String, std::sync::Arc<storage_releases::Releases>>>,
     logins: Mutex<HashMap<String, std::sync::Arc<login::Login>>>,
     credential_gates: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
@@ -846,6 +846,17 @@ fn storage(
     recover_storage(&storage, &OsKeys(app.clone()))?;
     Ok(storage)
 }
+pub(crate) fn credential_storage(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<Storage, String> {
+    // Login and renewal write only to the device store. Retaining an iOS write claim
+    // would block status reads holding the session lease needed to finish renewal.
+    let storage = attach_device_store(app, open_workspace_storage(app, location)?)?;
+    recover_storage(&storage, &OsKeys(app.clone()))?;
+    Ok(storage)
+}
+
 pub(crate) fn unrecovered_storage(
     app: &tauri::AppHandle,
     location: &situate_core::workspaces::Location,
@@ -2669,7 +2680,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_pending_token_rotation_keeps_coordinated_access_and_the_credential_lock() {
+    fn only_a_pending_token_rotation_keeps_the_credential_lock() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().canonicalize().unwrap();
         std::fs::create_dir(path.join(".situate")).unwrap();
@@ -2679,19 +2690,11 @@ pub(crate) mod tests {
             (browser_connection(u64::MAX), false),
             (browser_connection(0), true),
         ] {
-            let access = std::sync::Arc::new(());
-            let storage = Storage::open(&path, "one")
-                .unwrap()
-                .with_access_guard(access.clone());
+            let storage = Storage::open(&path, "one").unwrap();
             let lock = storage.lock_credentials().unwrap();
             let pending = native_model::rotation_access(&connection, lock, storage);
-            assert_eq!(
-                std::sync::Arc::strong_count(&access),
-                if rotating { 2 } else { 1 }
-            );
             assert_eq!(contender.lock_credentials().is_err(), rotating);
             drop(pending);
-            assert_eq!(std::sync::Arc::strong_count(&access), 1);
             assert!(contender.lock_credentials().is_ok());
         }
     }

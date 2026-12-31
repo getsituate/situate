@@ -320,17 +320,6 @@ async fn browser_closed(
     }
 }
 
-pub(crate) fn login_storage(
-    app: &tauri::AppHandle,
-    location: &situate_core::workspaces::Location,
-) -> Result<Storage, String> {
-    // Login writes only to the device store. A workspace access guard could block status
-    // reads holding the session lease that the login needs to finish.
-    let storage = attach_device_store(app, open_workspace_storage(app, location)?)?;
-    recover_storage(&storage, &OsKeys(app.clone()))?;
-    Ok(storage)
-}
-
 async fn run(
     app: &tauri::AppHandle,
     window: &str,
@@ -353,7 +342,7 @@ async fn run(
     let port = listener.local_addr().map_err(|_| oauth::ERROR)?.port();
     let preparation_app = app.clone();
     let preparation = tauri::async_runtime::spawn_blocking(move || {
-        let storage = login_storage(&preparation_app, &location)?;
+        let storage = credential_storage(&preparation_app, &location)?;
         let lock = storage.lock_credentials()?;
         let (config, replacing) = connections::prepare_config(&storage, config)?;
         let previous = if replacing {
