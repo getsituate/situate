@@ -5,14 +5,19 @@ use situate_sync_protocol::{RecoveryLogPage, RecoveryLogRequest, Scope, SignedEn
 use tokio::{io::AsyncWriteExt, time::timeout};
 
 fn vector(name: &str) -> Vec<u8> {
-    include_str!("../../../../../../../../services/backend/sync-protocol/tests/vectors/log_v1.txt")
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .find(|(key, _)| *key == name)
-        .unwrap()
-        .1
-        .as_bytes()
-        .chunks_exact(2)
+    let bytes = include_str!(
+        "../../../../../../../../services/backend/sync-protocol/tests/vectors/log_v1.txt"
+    )
+    .lines()
+    .filter_map(|line| line.split_once(' '))
+    .find(|(key, _)| *key == name)
+    .unwrap()
+    .1
+    .as_bytes();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    assert!(remainder.is_empty(), "incomplete hex byte in {name}");
+    pairs
+        .iter()
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
