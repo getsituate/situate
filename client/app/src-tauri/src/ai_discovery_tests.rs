@@ -406,7 +406,7 @@ async fn only_an_unsupported_custom_model_endpoint_enables_manual_selection() {
 struct Keys {
     values: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     fail_write: Arc<std::sync::atomic::AtomicBool>,
-    fail_next_delete: Arc<std::sync::atomic::AtomicBool>,
+    fail_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 impl KeyStore for Keys {
     fn get(&self, account: &str) -> Result<Vec<u8>, String> {
@@ -428,10 +428,7 @@ impl KeyStore for Keys {
         Ok(())
     }
     fn delete(&self, account: &str) -> Result<(), String> {
-        if self
-            .fail_next_delete
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("synthetic cleanup failure".into());
         }
         self.values.lock().unwrap().remove(account);
@@ -898,6 +895,87 @@ fn http_rejection_only_blocks_the_credentials_that_the_provider_rejected() {
 }
 
 #[test]
+fn reconnect_replaces_a_truncated_catalog_without_reading_it() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
+    assert!(connections::read(&storage, &workspace.keys, Some(&id)).is_err());
+    connection.oauth.as_mut().unwrap().refresh = "replacement".into();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        true,
+    )
+    .unwrap();
+    let record = capture_record(&storage, &connection).unwrap();
+    let observed = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    let status = complete_login(&storage, &record, &mut connection, observed).unwrap();
+    assert!(status.available);
+    let saved = workspace.load(&id);
+    assert_eq!(saved.catalog.unwrap().models, ["gpt-4o-mini"]);
+    assert_eq!(saved.oauth.unwrap().refresh, "replacement");
+}
+
+#[test]
+fn a_catalog_write_failure_does_not_undo_api_key_setup() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = Connection {
+        config: config("openai", AuthKind::ApiKey),
+        key: "synthetic".into(),
+        oauth: None,
+        catalog: Some(Catalog::default()),
+        catalog_key: None,
+    };
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&browser(), false);
+    let cache = workspace.cache_path(&id);
+    std::fs::create_dir(&cache).unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    assert!(connection.catalog.is_none());
+    std::fs::remove_dir(cache).unwrap();
+    assert_eq!(workspace.load(&id).key, "synthetic");
+    assert_eq!(
+        storage
+            .connection_manifest()
+            .unwrap()
+            .unwrap()
+            .connections
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -1149,11 +1227,16 @@ fn cleanup_failure_before_dispatch_allows_retry_after_reopen() {
     workspace.save(&connection, false);
     workspace
         .keys
-        .fail_next_delete
+        .fail_delete
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let result = native_model::begin_rotation(&storage, &workspace.keys, &mut connection);
     assert_eq!(result.err().as_deref(), Some("synthetic cleanup failure"));
     drop(lock);
+    assert!(recover_storage(&workspace.storage(), &workspace.keys).is_err());
+    workspace
+        .keys
+        .fail_delete
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 
     let reopened = workspace.storage();
     recover_storage(&reopened, &workspace.keys).unwrap();

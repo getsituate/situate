@@ -1627,13 +1627,7 @@ pub async fn ai_save(
                 &mut connection,
                 replacing,
             )?;
-            model::initialize(
-                storage,
-                &connection.config,
-                &discovery::catalog(&connection),
-            )?;
-            app.state::<Ai>()
-                .connection_status(storage, &scope, &connection)
+            Ok(discovery::setup_status(storage, &connection))
         })
     })
     .await

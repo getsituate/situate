@@ -157,6 +157,24 @@ fn reconnect_misses_the_previous_catalog_and_replaces_it_after_publication() {
 }
 
 #[test]
+fn inaccessible_catalog_cleanup_does_not_hold_the_publication_journal() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let storage = open(ws.path(), device.path());
+    let first = id();
+    let other = id();
+    save(&storage, &keys, &first, None, "first", false);
+    save(&storage, &keys, &other, None, "other", false);
+    std::fs::create_dir(catalog_path(&storage, &first)).unwrap();
+    storage.remove_connection(&keys, Some(&first)).unwrap();
+    let reopened = open(ws.path(), device.path());
+    reopened.recover_connection_publication(&keys).unwrap();
+    assert!(!reopened.has_pending_connection_publication().unwrap());
+    assert!(reopened.load_connection(&keys, &other).unwrap().is_some());
+}
+
+#[test]
 fn discarded_removal_cleans_the_catalog_after_the_manifest_was_published() {
     for remove in [false, true] {
         let ws = workspace();

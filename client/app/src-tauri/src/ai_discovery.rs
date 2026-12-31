@@ -274,14 +274,29 @@ pub(super) fn finish_setup(
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
     let observed = fetch_for_app(app, connection);
-    persist_refresh(
-        storage,
-        &OsKeys(app.clone()),
-        &expected,
-        connection,
-        observed,
-    )
-    .map(|_| status(storage, connection, ConnectionAccess::default()))
+    complete_login(storage, &expected, connection, observed)
+}
+
+fn complete_login(
+    storage: &Storage,
+    expected: &Record,
+    connection: &mut Connection,
+    observed: Catalog,
+) -> Result<Status, String> {
+    // Setup holds the credential lock. The old account's cache need not be readable.
+    ensure_unchanged(storage, expected)?;
+    attach(connection, observed)?;
+    connections::cache_after_setup(storage, connection);
+    Ok(setup_status(storage, connection))
+}
+
+pub(super) fn setup_status(storage: &Storage, connection: &Connection) -> Status {
+    let initialized = model::initialize(storage, &connection.config, &catalog(connection));
+    let mut result = status(storage, connection, ConnectionAccess::default());
+    if let Err(reason) = initialized {
+        result.model_error = Some(reason);
+    }
+    result
 }
 #[tauri::command]
 pub async fn ai_check_model_catalog(

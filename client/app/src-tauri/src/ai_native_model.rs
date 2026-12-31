@@ -410,30 +410,25 @@ pub(super) fn begin_rotation(
     if connection.catalog_key.is_none() {
         connections::migrate_catalog(storage, connection)?;
     }
-    // A provider can consume the old grant even if the app stops before saving its replacement.
+    // Journal recovery can only publish a retryable grant. Arm it once cleanup has finished.
+    use crate::openai_oauth::RefreshBlock;
     let previous = connection
         .oauth
         .as_mut()
         .ok_or(KEY_ERROR)?
         .refresh_block
-        .replace(crate::openai_oauth::RefreshBlock::Unconfirmed);
-    let bytes = connection.encoded();
+        .replace(RefreshBlock::Retryable);
+    let prepared = connection.encoded()?;
+    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = Some(RefreshBlock::Unconfirmed);
+    let marker = connection.encoded()?;
     connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = previous;
-    let marker = bytes?;
-    if let Err(error) = save_rotated_credentials(storage, keys, &snapshot, &marker) {
-        // Cleanup can fail after publishing the marker. Only undo our own write, before dispatch.
-        storage.recover_connection_publication(keys)?;
-        discovery::ensure_unchanged(storage, &snapshot.record)?;
-        let saved = storage
-            .load_connection(keys, &snapshot.record.id)?
-            .ok_or(KEY_ERROR)?;
-        if saved.as_slice() == marker {
-            connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block =
-                Some(crate::openai_oauth::RefreshBlock::Retryable);
-            save_rotated_credentials(storage, keys, &snapshot, &connection.encoded()?)?;
-        }
-        return Err(error);
-    }
+    storage.prepare_connection_refresh(
+        keys,
+        &snapshot.manifest,
+        &snapshot.record,
+        &prepared,
+        &marker,
+    )?;
     Ok(snapshot)
 }
 

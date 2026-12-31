@@ -439,5 +439,13 @@ pub(super) fn save(
         replacing,
     )?;
     state.clear_rejected(scope, Some(id))?;
-    write_catalog(storage, connection)
+    cache_after_setup(storage, connection);
+    Ok(())
+}
+
+pub(super) fn cache_after_setup(storage: &Storage, connection: &mut Connection) {
+    // The credentials are already published. Report an unknown catalog, not a failed sign-in.
+    if write_catalog(storage, connection).is_err() {
+        connection.catalog = None;
+    }
 }

@@ -471,6 +471,32 @@ test.each(["failed", "empty"])(
     ).toHaveLength(0);
   },
 );
+test("a failed post-save status check disables edits even when the list reloads", async () => {
+  const wrapper = mount(AiSettings, {
+    props: { workspaceScope: "unverified-save" },
+  });
+  await flushPromises();
+  vi.mocked(getStatus).mockRejectedValueOnce("native.ai.storage.invalid");
+  vi.mocked(listConnections).mockResolvedValueOnce([
+    {
+      config: { provider: "openai", endpoint: null, connectionId: "work" },
+      available: false,
+      reason: "native.ai.access.rejected",
+      selectedModel: null,
+      modelError: null,
+    },
+  ]);
+  await wrapper.get("[id^='settings-inline-']").setValue(true);
+  await flushPromises();
+  expect(wrapper.emitted("saved")).toHaveLength(1);
+  expect(wrapper.get(".connections li").text()).toContain(
+    "⟦native.ai.access.rejected⟧",
+  );
+  expect(
+    wrapper.get("[id^='settings-inline-']").attributes("disabled"),
+  ).toBeDefined();
+});
+
 test("a late status read after saving cannot override a newer renewal failure", async () => {
   const scope = "post-save-renewal";
   const initial: Status = {

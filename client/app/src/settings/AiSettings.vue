@@ -243,6 +243,7 @@ const settings = computed(() => service.value?.state.settings);
 const disabled = computed(
   () =>
     connectionsLoading.value ||
+    statusError.value ||
     !settings.value ||
     !status.value?.available ||
     !!(

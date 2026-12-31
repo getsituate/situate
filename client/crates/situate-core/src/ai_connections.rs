@@ -483,7 +483,8 @@ impl Storage {
                     self.forget_record(keys, before, old)?;
                 }
                 if next.is_none() {
-                    self.remove_catalog(&merged.workspace_id, &old.id)?;
+                    // Once the key is gone, an orphaned cache must not block other credentials.
+                    let _ = self.remove_catalog(&merged.workspace_id, &old.id);
                 }
             }
         }
@@ -1077,6 +1078,49 @@ impl Storage {
         let secret = self.prepare_secret(keys, captured, record, data)?;
         self.commit_connections(keys, Some(captured.clone()), captured.clone(), Some(secret))
     }
+    /// Hold the credential lock until the request result has been persisted.
+    pub fn prepare_connection_refresh(
+        &self,
+        keys: &impl KeyStore,
+        captured: &Manifest,
+        record: &Record,
+        prepared: &[u8],
+        marker: &[u8],
+    ) -> Result<(), String> {
+        if !fits_secret(marker) {
+            return Err(ERROR.into());
+        }
+        self.refresh_connection(keys, captured, record, prepared)?;
+        if self.connection_record(&record.id)? != *record {
+            return Err("native.ai.storage.publicationConflict".into());
+        }
+        let device = self.device()?;
+        let name = Self::secret_name(captured, record);
+        let bytes = device.read_named(&name, 262_144)?.ok_or(MISSING)?;
+        if Self::decrypt_bytes(keys, captured, record, &bytes)?.as_slice() != prepared {
+            return Err(INVALID.into());
+        }
+        // Only the marker changes. Reuse the verified key with a fresh nonce so there
+        // is no key retirement or journal cleanup between arming and dispatch.
+        let key_id = key_id_from(&bytes)?;
+        let key = Zeroizing::new(keys.get(&format!("connection:{key_id}"))?);
+        let nonce = local_secret::random().map_err(|_| ERROR)?;
+        let envelope = Envelope {
+            version: local_secret::VERSION,
+            key_id,
+            nonce: nonce.to_vec(),
+            ciphertext: local_secret::seal(&key, nonce, &Self::aad(captured, record)?, marker)
+                .map_err(|_| ERROR)?,
+        };
+        let armed = serde_json::to_vec(&envelope).map_err(|_| ERROR)?;
+        let verify = |data: &[u8]| Self::decrypt_bytes(keys, captured, record, data).map(|_| ());
+        if !Self::replace_verified(&device.dir, &name, &armed, verify)? {
+            Self::replace_verified(&device.dir, &name, &bytes, verify)?;
+            return Err("native.ai.access.durability".into());
+        }
+        Ok(())
+    }
+
     pub fn rename_connection(
         &self,
         keys: &impl KeyStore,
