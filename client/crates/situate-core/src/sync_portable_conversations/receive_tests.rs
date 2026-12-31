@@ -1857,6 +1857,56 @@ fn a_draft_near_the_limit_accounts_for_longer_legacy_aliases() {
 }
 
 #[test]
+fn a_large_incoming_draft_round_trips_through_a_longer_physical_alias() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = with_older_alias(&a);
+    let remote = b.storage();
+    let physical = "0123456789abcdef".repeat(4);
+    local.create_conversation(&physical, "Incoming").unwrap();
+    remote.create_conversation(&physical, "Shared").unwrap();
+    remote.create_conversation(DEVELOPMENT, "Incoming").unwrap();
+    let trees = ChatTrees::default();
+    let snapshot = |store: &Storage| ChatTrees::default().git_snapshot(store, 1 << 20).unwrap();
+    assert_eq!(snapshot(&local).digest(), snapshot(&remote).digest());
+    let mut meta = remote
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    meta.legacy_draft = Some(json!({"text":"","attachments":[],"references":[]}));
+    let input = "a".repeat(65520 - serde_json::to_vec(&meta).unwrap().len());
+    meta.legacy_draft.as_mut().unwrap()["text"] = json!(input);
+    remote
+        .update_conversation_metadata(&meta, meta.revision)
+        .unwrap();
+    let target = snapshot(&remote);
+    trees
+        .git_snapshot(&local, 1 << 20)
+        .unwrap()
+        .plan_tree_change(
+            target.open().unwrap().path(),
+            (target.tree, &target.verified),
+            target.digest(),
+            &std::env::temp_dir(),
+            1 << 20,
+        )
+        .unwrap()
+        .expect("receive a valid portable draft")
+        .install(&local, &trees)
+        .unwrap();
+    assert_eq!(
+        local.read_conversation(&physical).unwrap().unwrap().draft,
+        input
+    );
+    let reopened = snapshot(&local);
+    assert_eq!(reopened.digest(), target.digest());
+    assert_eq!(
+        reopened.stream_digest().unwrap(),
+        target.stream_digest().unwrap()
+    );
+}
+
+#[test]
 fn an_older_alias_cannot_publish_development_metadata_under_a_hexadecimal_id() {
     let a = Fixture::new();
     let local = with_older_alias(&a);

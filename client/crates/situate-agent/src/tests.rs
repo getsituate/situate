@@ -335,6 +335,9 @@ impl Host for Fixture {
         }
         Ok(saved)
     }
+    async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+        self.storage.preserve_conversation_draft(draft)
+    }
     async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
         self.storage.check_conversation_draft_size(metadata)
     }
@@ -1872,6 +1875,47 @@ async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
         owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":text},"input":{"text":"Short"}})).await.unwrap();
         assert_eq!(host.durable().draft, "Short");
     }
+}
+
+#[tokio::test]
+async fn an_incoming_draft_survives_shortening_an_oversized_local_edit() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    assert!(owner.checkpoint_retained_draft().await.unwrap());
+    let oversized = "a".repeat(70 * 1024);
+    owner.apply("edit".into(),json!({"version":1,"type":"draft","expected":{"text":"Shared"},"input":{"text":oversized}})).await.unwrap();
+    let mut incoming = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    incoming.legacy_draft.as_mut().unwrap()["text"] = json!("Remote edit");
+    host.storage
+        .update_conversation_metadata(&incoming, incoming.revision)
+        .unwrap();
+    owner.refresh_retained().await.unwrap();
+    owner.refresh_retained().await.unwrap();
+    assert!(owner.snapshot().await.unwrap().draft_too_large);
+    owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":oversized},"input":{"text":"Local edit"}})).await.unwrap();
+    drop(owner);
+    assert_eq!(host.durable().draft, "Local edit");
+    let other = host
+        .storage
+        .list_conversations_for_navigation()
+        .unwrap()
+        .into_iter()
+        .filter(|chat| chat.id != "chat")
+        .collect::<Vec<_>>();
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        host.storage
+            .read_conversation(&other[0].id)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Remote edit"
+    );
 }
 
 #[tokio::test]

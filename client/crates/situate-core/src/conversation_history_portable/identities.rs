@@ -34,7 +34,16 @@ pub(crate) fn localize(chat: &Dir, identities: &Identities) -> io::Result<()> {
         MAX_METADATA,
         &mut budget,
     )?)?;
+    let portable = metadata.clone();
     reidentify(&mut metadata, |id| identities.physical(id).to_owned())?;
+    if metadata.len() > MAX_LOCAL_METADATA {
+        return Err(invalid());
+    }
+    let mut exported = metadata.clone();
+    reidentify(&mut exported, |id| identities.wire(id).to_owned())?;
+    if exported != portable {
+        return Err(invalid());
+    }
     replace_metadata_bytes(chat, metadata.as_bytes()).map_err(io::Error::other)
 }
 

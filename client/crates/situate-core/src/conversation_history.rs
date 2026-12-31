@@ -660,6 +660,12 @@ impl Storage {
         Ok(())
     }
 
+    pub fn preserve_conversation_draft(&self, draft: Value) -> Result<(), String> {
+        let mut copy = ConversationMetadata::new(uuid::Uuid::new_v4().to_string(), "");
+        copy.legacy_draft = Some(draft);
+        self.create_conversation_metadata(&copy).map(|_| ())
+    }
+
     pub fn check_conversation_draft_size(
         &self,
         mut metadata: ConversationMetadata,

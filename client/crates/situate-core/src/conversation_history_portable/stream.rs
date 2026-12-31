@@ -302,7 +302,12 @@ impl Chat {
             .map_err(io::Error::other)?
             .ok_or_else(invalid)?;
         let archive = read_archive(&dir, remaining)?;
-        let metadata = text(read(&dir, "metadata.json", MAX_METADATA, remaining)?)?;
+        let metadata = text(read(
+            &dir,
+            "metadata.json",
+            super::MAX_LOCAL_METADATA,
+            remaining,
+        )?)?;
         let (history, length) = history_file(&dir)?;
         let bytes = u32::try_from(length).map_err(|_| too_large())? as usize;
         *remaining = remaining.checked_sub(bytes).ok_or_else(too_large)?;
@@ -495,6 +500,9 @@ fn write_chat_header(
     archive: Option<bool>,
     length: u64,
 ) -> io::Result<()> {
+    if metadata.len() > MAX_METADATA {
+        return Err(invalid());
+    }
     out.write_all(&[b'C', archive_byte(archive)])?;
     write_field(out, id.as_bytes())?;
     write_field(out, metadata.as_bytes())?;

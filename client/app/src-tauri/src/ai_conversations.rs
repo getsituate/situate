@@ -626,6 +626,12 @@ impl Host for NativeHost {
         .await
         .map_err(SaveFailure::from)
     }
+    async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+        self.with_storage(true, move |storage| {
+            storage.preserve_conversation_draft(draft)
+        })
+        .await
+    }
     async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
         self.with_storage(false, move |storage| {
             storage.check_conversation_draft_size(metadata)

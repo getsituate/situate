@@ -185,16 +185,25 @@ impl<H: Host> Owner<H> {
                     Quiescence::Active => (),
                     Quiescence::CleanupRequired | Quiescence::PersistenceFailed => return Ok(()),
                     Quiescence::Idle => {
+                        let draft = actions::draft(&state.snapshot.record);
+                        let base = persistence::stored_draft(&state.metadata)?;
+                        if state.snapshot.draft_too_large || draft != base {
+                            let incoming = actions::draft(&fresh.snapshot.record);
+                            if incoming != base
+                                && incoming != draft
+                                && incoming != Input::default()
+                                && let Some(input) = fresh.metadata.legacy_draft.clone()
+                            {
+                                // Adopting this revision would let a later local edit
+                                // replace an incoming draft the editor never saw.
+                                self.host.preserve_draft(input).await?;
+                            }
+                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
+                            actions::set_draft(&mut fresh.snapshot.record, draft);
+                        }
                         let mut accepted = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, receipt) in receipts(&fresh.snapshot.record) {
                             accepted.entry(id).or_insert(receipt);
-                        }
-                        let draft = actions::draft(&state.snapshot.record);
-                        if state.snapshot.draft_too_large
-                            || draft != persistence::stored_draft(&state.metadata)?
-                        {
-                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
-                            actions::set_draft(&mut fresh.snapshot.record, draft);
                         }
                         fresh.snapshot.position = state.snapshot.position;
                         state.snapshot = fresh.snapshot;
