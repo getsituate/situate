@@ -347,6 +347,47 @@ fn an_already_published_copy_does_not_duplicate_the_same_local_edit() {
 
 #[test]
 fn a_published_copy_can_advance_before_the_original_editor_syncs() {
+    receive_published_copy(false);
+}
+
+#[test]
+fn a_published_copy_can_be_archived_before_the_original_editor_syncs() {
+    receive_published_copy(true);
+}
+
+#[test]
+fn adding_a_missing_aliased_chat_uses_its_physical_directory() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    rename(&local, "retained", "Edited");
+    remote.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    step(&capture(&local), &base, &deleted)
+        .unwrap()
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    let published = capture(&local);
+    local.delete_conversation("retained").unwrap();
+    direct(&capture(&local), &published)
+        .unwrap()
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    assert_eq!(
+        local
+            .read_conversation_metadata("retained")
+            .unwrap()
+            .unwrap()
+            .title,
+        "Edited"
+    );
+    assert_eq!(capture(&local).digest(), published.digest());
+}
+
+fn receive_published_copy(archive: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let local = a.storage();
@@ -363,15 +404,19 @@ fn a_published_copy_can_advance_before_the_original_editor_syncs() {
     let copy = step(&deleted, &base, &edited).unwrap();
     let id = copy.copy_details().unwrap().0.to_owned();
     copy.install(&remote, &peer).unwrap();
-    let entry = crate::conversation_history::HistoryEntry::new(
-        "later",
-        None,
-        "message",
-        json!({"message":{"role":"user","timestamp":1,"content":"Later"}}),
-    );
-    remote
-        .append_conversation_entries(&id, 1, &[entry], Some("later"))
-        .unwrap();
+    if archive {
+        remote.set_conversation_archived(&id, true).unwrap();
+    } else {
+        let entry = crate::conversation_history::HistoryEntry::new(
+            "later",
+            None,
+            "message",
+            json!({"message":{"role":"user","timestamp":1,"content":"Later"}}),
+        );
+        remote
+            .append_conversation_entries(&id, 1, &[entry], Some("later"))
+            .unwrap();
+    }
     let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     for last in [false, true] {
         let plan = step(&capture(&local), &base, &published).unwrap();
@@ -386,8 +431,59 @@ fn a_published_copy_can_advance_before_the_original_editor_syncs() {
             .unwrap()
             .selected_entry_id
             .as_deref(),
-        Some("later")
+        (!archive).then_some("later")
     );
+}
+
+#[test]
+fn deleting_an_installed_alias_does_not_restore_the_copy_during_a_partial_receive() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        for id in ["first", "second"] {
+            store.create_conversation(id, "Original").unwrap();
+        }
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for id in ["first", "second"] {
+        rename(&local, id, "Shared edit");
+        remote.delete_conversation(id).unwrap();
+    }
+    let edited = capture(&local);
+    base.install(&edited.open().unwrap()).unwrap();
+    for _ in 0..2 {
+        let deleted = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        step(&deleted, &base, &edited)
+            .unwrap()
+            .install(&remote, &peer)
+            .unwrap();
+    }
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let first = step(&edited, &base, &published).unwrap();
+    let id = first.copy_details().unwrap().0.to_owned();
+    let position = first.received_chat;
+    first.install(&local, &ChatTrees::default()).unwrap();
+    local.delete_conversation(&id).unwrap();
+    let completed = position.map_or(0, |index| 1u8 << index);
+    let next = capture(&local)
+        .plan_batch(
+            published.open().unwrap().path(),
+            base.tree,
+            (published.tree, &published.verified),
+            &std::env::temp_dir(),
+            STREAM_LIMIT,
+            &[completed],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(next.complete);
+    assert_ne!(next.copy_details().unwrap().0, id);
+    next.install(&local, &ChatTrees::default()).unwrap();
+    assert!(local.read_conversation(&id).unwrap().is_none());
+    assert_eq!(local.list_conversations().unwrap().len(), 2);
 }
 
 #[test]
@@ -501,6 +597,23 @@ fn a_new_local_draft_survives_remote_deletion_and_can_be_edited_again() {
         .install(&reopened, &ChatTrees::default())
         .unwrap();
     assert!(reopened.read_conversation(&physical).unwrap().is_none());
+}
+
+#[test]
+fn deletion_accepts_regular_system_artifacts() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    local.create_conversation("old", "Old").unwrap();
+    for file in [".DS_Store", "Thumbs.db"] {
+        fs::write(a.chat.with_file_name("old").join(file), "cache").unwrap();
+    }
+    let target = capture(&b.storage());
+    direct(&capture(&local), &target)
+        .unwrap()
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    assert_eq!(capture(&local).digest(), target.digest());
 }
 
 #[test]

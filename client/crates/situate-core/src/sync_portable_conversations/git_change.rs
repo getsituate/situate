@@ -241,7 +241,7 @@ impl ChatSnapshot {
         self.plan_batch(source, base, target, parent, limit, &[])
     }
 
-    fn plan_batch(
+    pub(super) fn plan_batch(
         &self,
         source: &Path,
         base: Oid,
@@ -550,13 +550,21 @@ fn next_chat(
             confirm = true;
             continue;
         }
-        let mut combined_title = false;
+        let mut one_sided = false;
         let mut relink = false;
         let incoming = match (
             old,
             current,
             right.as_ref().and_then(|tree| entry(tree, id)),
         ) {
+            (None, Some(here), Some(there))
+                if here != there && stream::git_tree::retains_copy(repo, here, there)? =>
+            {
+                // A paired copy may already have advanced beyond the alias we
+                // just installed. Archive-only changes retain both prefixes.
+                one_sided = true;
+                Some(there)
+            }
             (None, Some(here), Some(there))
                 if here != there && stream::git_tree::retains_copy(repo, there, here)? =>
             {
@@ -580,7 +588,7 @@ fn next_chat(
                         return Ok(None);
                     };
                     if let Some(merged) = metadata::merge_title(repo, base, here, there, next)? {
-                        combined_title = true;
+                        one_sided = true;
                         Some(merged)
                     } else {
                         Some(next)
@@ -624,7 +632,7 @@ fn next_chat(
             confirm |= incoming.is_none();
             continue;
         }
-        let diverged = !combined_title
+        let diverged = !one_sided
             && match (old, current, incoming) {
                 (Some(base), Some(here), Some(_)) if here != base => {
                     let base = repo.find_tree(base).map_err(io::Error::other)?;
@@ -656,13 +664,18 @@ fn next_chat(
         }
     }
     let mut follow_up = false;
+    let mut paired_targets = std::collections::BTreeMap::new();
     for (id, edited, published) in paired {
         let (copy, expected, _) = deletion::copy_incoming(repo, &id, edited, &copies)?;
         if !stream::git_tree::retains_copy(repo, expected, published)? {
             return Ok(None);
         }
-        follow_up |= published != expected;
         pending.remove(&copy);
+        if published == expected {
+            paired_targets.insert(id, copy);
+        } else {
+            follow_up = true;
+        }
     }
     let waiting = if !copies.is_empty()
         && let Some(local) = &left
@@ -679,12 +692,13 @@ fn next_chat(
         .filter(|chat| !origins.contains(&chat.id))
         .min_by_key(|chat| (chat.diverged, chat.next.is_none(), chat.relink))
     {
-        if change.next.is_some()
-            && let Some(tree) = &right
-        {
+        let received = paired_targets
+            .get(&change.id)
+            .or_else(|| change.next.map(|_| &change.id));
+        if let (Some(id), Some(tree)) = (received, &right) {
             change.position = tree
                 .iter()
-                .position(|chat| chat.name_bytes() == change.id.as_bytes())
+                .position(|chat| chat.name_bytes() == id.as_bytes())
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| invalid_bundle())?;

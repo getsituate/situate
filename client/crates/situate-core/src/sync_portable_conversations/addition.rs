@@ -79,13 +79,23 @@ impl ConversationAddition<'_> {
         let destination_chats = destination
             .conversations_directory(false)
             .map_err(io::Error::other)?;
+        let id = self.addition.id.as_str();
+        #[cfg(any(target_vendor = "apple", windows))]
+        let mappings = if self.previous.is_none() {
+            destination_chats
+                .as_ref()
+                .map(crate::conversation_history::portable::identities::for_directory)
+                .transpose()?
+        } else {
+            None
+        };
+        #[cfg(any(target_vendor = "apple", windows))]
+        let id = mappings.as_ref().map_or(id, |aliases| aliases.physical(id));
         if let Some(chats) = &destination_chats {
-            check_unused(chats, &self.addition.id)?;
+            check_unused(chats, id)?;
         }
         #[cfg(any(target_vendor = "apple", windows))]
-        let write = destination
-            .begin_chat_write(&self.addition.id)
-            .map_err(lock_error)?;
+        let write = destination.begin_chat_write(id).map_err(lock_error)?;
         #[cfg(any(target_vendor = "apple", windows))]
         if let Some(wire) = &self.previous {
             let chats = destination_chats.as_ref().ok_or_else(invalid_bundle)?;
@@ -103,16 +113,16 @@ impl ConversationAddition<'_> {
             return verify_install(digest(destination, self.byte_limit)?, self.after);
         }
         #[cfg(any(target_vendor = "apple", windows))]
-        if let Some(chats) = &destination_chats {
+        if let Some(mappings) = mappings.as_ref() {
             use crate::conversation_history::portable::identities;
             let next = source_chats.open_dir_nofollow(&self.addition.id)?;
-            identities::localize(&next, &identities::for_directory(chats)?)?;
+            identities::localize(&next, mappings)?;
         }
         publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
         before_publish()?;
         if let Some(chats) = destination_chats {
-            destination.navigation_directory_change(&chats, &self.addition.id, || {
-                rename_noreplace(&source_chats, &self.addition.id, &chats, &self.addition.id)
+            destination.navigation_directory_change(&chats, id, || {
+                rename_noreplace(&source_chats, &self.addition.id, &chats, id)
             })?;
             sync_directory(&chats)?;
         } else {

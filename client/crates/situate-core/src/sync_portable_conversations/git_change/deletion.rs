@@ -194,7 +194,7 @@ pub(super) fn keep_local(
     Ok(ChatStep {
         after,
         complete: change.complete,
-        received_chat: None,
+        received_chat: change.position,
         copy: Some((local.identities.physical(wire).to_owned(), title)),
         action: ChatAction::Change(ChatChange {
             before: local.digest(),
@@ -212,6 +212,21 @@ fn checked_files(root: &cap_std::fs::Dir, id: &str) -> io::Result<impl Eq + use<
     let chat = root.open_dir_nofollow(id)?;
     for entry in chat.entries()? {
         let entry = entry?;
+        if crate::ignored_files::local_artifact(&entry)?
+            && entry.file_name().to_str().is_some_and(|name| {
+                [
+                    ".DS_Store",
+                    "Thumbs.db",
+                    "ehthumbs.db",
+                    "ehthumbs_vista.db",
+                    "Desktop.ini",
+                ]
+                .iter()
+                .any(|cache| name.eq_ignore_ascii_case(cache))
+            })
+        {
+            continue;
+        }
         if !entry.file_type()?.is_file()
             || !matches!(
                 entry.file_name().to_str(),
