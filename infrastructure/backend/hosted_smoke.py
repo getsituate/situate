@@ -506,13 +506,14 @@ class Stack:
                 "Invalid session identity record.")
         return reply
 
-    def overlap(self, image, namespace, session, expected):
+    def configure_overlap(self, image):
         config = json.loads(self.file.read_text())
         services = config["services"]
         services["backend"]["environment"]["SITUATE_SYNC_OVERLAP"] = "v1"
         candidate = deepcopy(services["backend"])
         candidate["image"] = image
-        candidate["networks"]["ingress"]["ipv4_address"] = "172.30.94.4"
+        candidate_ip = str(runtime.INGRESS[4])
+        candidate["networks"]["ingress"]["ipv4_address"] = candidate_ip
         services["candidate"] = candidate
         services["gateway"]["ports"].append("127.0.0.1::9444")
         with (self.directory / "Caddyfile").open("a") as out:
@@ -521,7 +522,7 @@ https://127.0.0.1:9444 {
     tls internal
     @exchange path /v1/sync/records /v1/account/email-code /v1/account/confirm-creation /v1/account/sign-out
     handle @exchange {
-        reverse_proxy 172.30.94.4:8080 {
+        reverse_proxy %s:8080 {
             header_up X-Situate-Source {remote_host}
         }
     }
@@ -529,8 +530,11 @@ https://127.0.0.1:9444 {
         respond 404
     }
 }
-""")
+""" % candidate_ip)
         self.file.write_text(json.dumps(config))
+
+    def overlap(self, image, namespace, session, expected):
+        self.configure_overlap(image)
         self.replace(self.image)
         other = copy(self)
         other.public = False

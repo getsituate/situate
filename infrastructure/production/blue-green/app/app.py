@@ -38,6 +38,15 @@ def private_json(name, owner=0):
     return json.loads(path.read_bytes())
 
 
+def require_private_ipv4(value):
+    # IPv4Address.is_private also includes loopback, link-local and documentation ranges.
+    address = ipaddress.IPv4Address(value)
+    first, second, _, _ = address.packed
+    rfc1918 = (first == 10 or (first == 172 and 16 <= second <= 31)
+               or (first == 192 and second == 168))
+    require(str(address) == value and rfc1918, 'Expected private IPv4.')
+
+
 def settings():
     config = private_json('app.json')
     names = {'DB_PASSWORD', 'CODE_KEY', 'PROBE_KEY'}
@@ -45,10 +54,8 @@ def settings():
     require(set(config) == names | addresses and all(isinstance(v, str) for v in config.values())
             and len(set(config.values())) == len(config), 'Invalid or reused settings.')
     require(all(re.fullmatch('[a-f0-9]{64}', config[k]) for k in names), 'Invalid keys.')
-    private = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
     for key in addresses:
-        ip = ipaddress.IPv4Address(config[key])
-        require(str(ip) == config[key] and any(ip in net for net in private), 'Expected private IPv4.')
+        require_private_ipv4(config[key])
     require(private_json('hosted.json', 65532)['trusted_peer'] == '127.0.0.1', 'Unexpected ingress peer.')
     return config
 
@@ -56,7 +63,10 @@ def settings():
 def gateway_config():
     # Keep both route allowlists owned by the existing ingress. Only placement changes.
     source = (HERE / '../../../backend/host/Caddyfile').read_text()
-    for old, new in [('172.30.94.3:8080', '127.0.0.1:18081'),
+    upstream = re.search(r'(?m)^\(upstream\) \{\n\treverse_proxy ([0-9.]+):8080 \{$', source)
+    require(upstream and source.count('reverse_proxy') == 1, 'Review changed gateway upstream.')
+    require_private_ipv4(upstream[1])
+    for old, new in [(f'{upstream[1]}:8080', '127.0.0.1:18081'),
                      ('https://127.0.0.1:9443 {', 'https://127.0.0.1:25443 {\n\tbind 127.0.0.1')]:
         require(source.count(old) == 1, 'Review changed gateway bindings.')
         source = source.replace(old, new)

@@ -134,11 +134,30 @@ class Lifecycle(unittest.TestCase):
 
 
 class Inputs(unittest.TestCase):
+    def test_rfc1918_boundaries(self):
+        for peer in ('10.0.0.0', '10.255.255.255', '172.16.0.0', '172.31.255.255',
+                     '192.168.0.0', '192.168.255.255'):
+            with self.subTest(peer=peer), patch.object(app, 'private_json', side_effect=[
+                dict(CONFIG, LB_IP=peer), {'trusted_peer': '127.0.0.1'}
+            ]):
+                self.assertEqual(app.settings()['LB_IP'], peer)
+
     def test_only_exact_private_addresses(self):
-        for peer in ('0.0.0.0', '127.0.0.1', '10.0.0.0/8', '10.1.1.1', '203.0.113.1', '10.1.1.2\n'):
-            with patch.object(app, 'private_json', return_value=dict(CONFIG, LB_IP=peer)):
+        for peer in ('0.0.0.0', '127.0.0.1', '10.0.0.0/8', '10.1.1.1', '203.0.113.1', '10.1.1.2\n',
+                     '9.255.255.255', '11.0.0.0', '172.15.255.255', '172.32.0.0', '192.167.255.255',
+                     '192.169.0.0', '169.254.1.2', '100.64.0.1', '::1', '::ffff:10.1.1.2'):
+            with self.subTest(peer=peer), patch.object(app, 'private_json', return_value=dict(CONFIG, LB_IP=peer)):
                 with self.assertRaises((ValueError, RuntimeError)):
                     app.settings()
+
+    def test_gateway_only_rewrites_one_private_upstream_in_the_expected_snippet(self):
+        source = (app.HERE / '../../../backend/host/Caddyfile').read_text()
+        self.assertIn('reverse_proxy 127.0.0.1:18081 {', app.gateway_config())
+        proxy, = [line for line in source.splitlines() if 'reverse_proxy' in line]
+        for changed in (source.replace('(upstream)', '(other)'), source.replace(':8080 ', ':8081 '),
+                        source.replace(proxy, '\treverse_proxy 203.0.113.1:8080 {'), source + '\n' + proxy + '\n'):
+            with patch.object(Path, 'read_text', return_value=changed), self.assertRaises(RuntimeError):
+                app.gateway_config()
 
     def test_only_pinned_tunnel(self):
         unit = (app.HERE / 'situate-tunnel@.service').read_text()

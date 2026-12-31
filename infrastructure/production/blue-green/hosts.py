@@ -16,6 +16,7 @@ from rollout import Refused, require
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parents[1] / 'backend'))
 import preflight as pf
+from host import runtime
 
 ROOT = '/opt/situate-rollout/infrastructure'
 APP = ROOT + '/production/blue-green/app/app.py'
@@ -211,6 +212,8 @@ print(json.dumps(runtime.store(runtime.container('postgres'))))"""
 
     def stage(self, server, review):
         require(server in self.slots, 'Not an application VM.')
+        require(runtime.ingress_scope() in (runtime.SYNC_SCOPE, runtime.ADMIN_SCOPE),
+                'Review changed backend ingress before staging.')
         pairs = [(HERE / 'app' / name, str(Path(APP).parent / name)) for name in ('app.py', 'compose.yaml', 'Caddyfile')]
         pairs.extend((HERE.parents[1] / 'backend/host' / name, ROOT + '/backend/host/' + name)
                      for name in ('Caddyfile', 'sync.caddy'))

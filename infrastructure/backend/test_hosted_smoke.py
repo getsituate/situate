@@ -1,3 +1,4 @@
+from ipaddress import IPv4Network
 import json
 import re
 from pathlib import Path
@@ -240,6 +241,18 @@ class HostedSmokeTest(unittest.TestCase):
         inbox = {"messages": {"messages": messages}, "message/staff": {"Text": "123456"}}
         with patch.object(self.stack, "inbox", inbox.__getitem__):
             self.assertEqual(self.stack.mail_code(smoke.ADMIN_EMAIL), "123456")
+
+    def test_overlap_proxy_uses_the_candidate_address_on_the_ingress_network(self):
+        network = IPv4Network("192.0.2.0/29")
+        backend = {"environment": {}, "networks": {"ingress": {"ipv4_address": str(network[3])}}}
+        self.stack.file.write_text(json.dumps({"services": {"backend": backend, "gateway": {"ports": []}}}))
+        with patch.object(runtime, "INGRESS", network):
+            self.stack.configure_overlap("sha256:" + "b" * 64)
+        services = json.loads(self.stack.file.read_text())["services"]
+        self.assertEqual(services["backend"]["networks"], backend["networks"])
+        address = services["candidate"]["networks"]["ingress"]["ipv4_address"]
+        self.assertEqual(address, str(network[4]))
+        self.assertIn(f"reverse_proxy {address}:8080 {{", (self.stack.directory / "Caddyfile").read_text())
 
     def test_ingress_pins_match_compose_and_caddy(self):
         compose = (smoke.HOST / "compose.yaml").read_text()

@@ -52,6 +52,12 @@ class HostPins(unittest.TestCase):
         with self.assertRaisesRegex(Refused, 'PostgreSQL identity'):
             self.hosts.database()
 
+    def test_unreviewed_ingress_stops_staging_before_remote_changes(self):
+        with patch.object(hosts.runtime, 'ingress_scope', return_value='unknown'), \
+                patch.object(self.hosts, 'remote') as remote, self.assertRaisesRegex(Refused, 'ingress'):
+            self.hosts.stage(2, {})
+        remote.assert_not_called()
+
     def test_qualified_files_exist_and_the_marked_image_is_verified_before_staging(self):
         commands = []
         identity = b'sha256:' + b'a' * 64 + b' linux/amd64'
