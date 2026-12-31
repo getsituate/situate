@@ -1,4 +1,5 @@
 use super::*;
+use crate::ai::tests::TestRotation;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1413,7 +1414,9 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
     workspace.save(&connection, false);
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
-    refresh_connection(
+    native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&Ai::default(), "discovery-test"),
         storage,
         connection,
         cancel.clone(),
@@ -1498,7 +1501,9 @@ async fn selection_change_during_renewal_keeps_rotation_and_discovery_bound_to_t
     let mut external = storage.connection_manifest().unwrap().unwrap();
     external.selected = Some(second_id.clone());
     let path = workspace.manifest_path();
-    refresh_connection(
+    native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&Ai::default(), "discovery-test"),
         storage,
         first,
         CancellationToken::new(),
@@ -1568,7 +1573,9 @@ async fn identity_change_between_credential_read_and_refresh_snapshot_stops_befo
         std::fs::write(&path, &bytes).unwrap();
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked = called.clone();
-        let result = refresh_connection(
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             storage,
             loaded,
             CancellationToken::new(),
@@ -1751,7 +1758,9 @@ async fn changed_or_removed_record_after_refresh_dispatch_retains_the_returned_g
         let dispatched_path = path.clone();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
-        let result = refresh_connection(
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             storage,
             first,
             cancel,
@@ -1784,7 +1793,9 @@ async fn changed_or_removed_record_after_refresh_dispatch_retains_the_returned_g
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked = called.clone();
         let second = workspace.load(&second_id);
-        let next = refresh_connection(
+        let next = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             reopened,
             second,
             CancellationToken::new(),
