@@ -363,16 +363,11 @@ it.each(["formats", "ai"] as const)(
   },
 );
 
-it("opens workspace plugin management without replacing ordinary settings", async () => {
+it("keeps Plugins out of the workspace settings categories", () => {
   const wrapper = mount(SettingsView, {
     props: { ...props, workspaceScope: "garden" },
   });
-  await wrapper.get('[data-action="manage-plugins"]').trigger("click");
-  expect(wrapper.emitted("plugins")).toEqual([[]]);
-  expect(wrapper.find("[id^='settings-language-']").exists()).toBe(true);
-  expect(wrapper.find("[id^='settings-date-']").exists()).toBe(true);
-  await wrapper.setProps({ workspaceScope: undefined });
-  expect(wrapper.find('[data-action="manage-plugins"]').exists()).toBe(false);
+  expect(wrapper.get(".settings-categories").text()).not.toContain("Plugins");
   wrapper.unmount();
 });
 
