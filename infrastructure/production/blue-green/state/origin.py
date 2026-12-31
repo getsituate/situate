@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ORIGIN = HERE / 'origin'
 ACTIVE = ORIGIN / 'active.conf'
 PENDING = ORIGIN / 'pending'
+CONFIG_OWNER = (0, 101)  # Host root and the read-only Nginx container's group.
 COMPOSE = ('docker', 'compose', '--env-file', '/dev/null', '-f', str(HERE / 'compose.yaml'))
 
 
@@ -53,11 +54,18 @@ def active_config():
     return (ORIGIN / match[1]).resolve(strict=True)
 
 
+def write_config(path, content):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w') as output:
+        output.write(content)
+        output.flush()
+        os.fchown(fd, *CONFIG_OWNER)
+        os.fchmod(fd, 0o640)
+
+
 def activate(candidate):
     temporary = ORIGIN / (uuid.uuid4().hex + '.tmp')
-    with temporary.open('x') as output:
-        output.write(f'include /origin/{candidate.name};\n')
-        os.fchmod(output.fileno(), 0o644)
+    write_config(temporary, f'include /origin/{candidate.name};\n')
     os.replace(temporary, ACTIVE)
 
 
@@ -108,9 +116,7 @@ def install(action, source, qualification):
             raise RuntimeError('Origin already configured; use reload.')
         candidate = ORIGIN / (uuid.uuid4().hex + '.conf')
         rules = render(source, qualification, candidate.stem)
-        with candidate.open('x') as output:
-            output.write(rules)
-            os.fchmod(output.fileno(), 0o644)
+        write_config(candidate, rules)
         test = ('nginx', '-t', '-c', '/origin/' + candidate.name)
         if action == 'prepare':
             run(*COMPOSE, 'run', '--rm', '--no-deps', '-T', '--entrypoint', test[0], 'website', *test[1:])

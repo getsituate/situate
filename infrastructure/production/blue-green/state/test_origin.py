@@ -32,6 +32,26 @@ class OriginTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
+    def use_fixture_owner(self):
+        # Unprivileged runners cannot assign host root or the production GID.
+        if os.geteuid() != 0:
+            self.enterContext(patch.object(origin, 'CONFIG_OWNER', (os.geteuid(), os.getegid())))
+
+    def assert_config_access(self):
+        for path in (origin.ACTIVE, origin.active_config()):
+            info = path.stat()
+            self.assertEqual((info.st_uid, info.st_gid), origin.CONFIG_OWNER)
+            self.assertEqual(info.st_mode & 0o7777, 0o640)
+
+    def test_ownership_failure_keeps_the_candidate_private_and_inactive(self):
+        with patch.object(origin.os, 'fchown', side_effect=PermissionError) as assign, \
+                self.assertRaises(PermissionError):
+            origin.install('prepare', RULES, PRIVATE)
+        self.assertEqual(assign.call_args.args[1:], (0, 101))
+        self.assertFalse(origin.ACTIVE.exists())
+        candidate, = origin.ORIGIN.glob('*.conf')
+        self.assertEqual(candidate.stat().st_mode & 0o7777, 0o600)
+
     def test_refuse_drift_and_interrupted_reload(self):
         changed = self.root / 'changed'
         changed.write_text(RULES.read_text().replace('http {', 'http  {'))
@@ -47,6 +67,7 @@ class OriginTests(unittest.TestCase):
             origin.serving_container()
 
     def test_failed_rollback_blocks_next_attempt(self):
+        self.use_fixture_owner()
         with patch.object(origin, 'run'), patch.object(origin, 'serving_container'), \
                 patch.object(origin, 'reload_and_check', side_effect=RuntimeError('not healthy')):
             origin.install('prepare', RULES, PRIVATE)
@@ -54,6 +75,7 @@ class OriginTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'not healthy'):
                 origin.install('reload', RULES, PRIVATE)
             self.assertEqual(origin.active_config(), old)
+            self.assert_config_access()
             self.assertTrue(origin.PENDING.exists())
 
     def test_compose_contract(self):
@@ -78,6 +100,7 @@ class OriginTests(unittest.TestCase):
         self.assertFalse(services['postgres']['networks'].keys() & services['website']['networks'].keys())
         self.assertEqual(services['postgres']['entrypoint'][0], 'postgres')
         self.assertTrue(services['website']['read_only'])
+        self.assertEqual(services['website']['user'], f'101:{origin.CONFIG_OWNER[1]}')
         immutable = config(PRODUCTION / 'immutable/compose.yaml')['services']
         self.assertEqual(services['website']['image'], immutable['website']['image'])
         self.assertEqual(services['qualification']['image'], immutable['caddy']['image'])
@@ -139,7 +162,9 @@ class OriginTests(unittest.TestCase):
         candidate = dist / '.qualification-view/releases/current'
         candidate.mkdir(parents=True)
         (candidate / 'update.json').write_text('private')
+        self.use_fixture_owner()
         stack = self.isolated_stack('compose.yaml', {
+            'user: "101:101"': f'user: "101:{origin.CONFIG_OWNER[1]}"',
             '/srv/situate-state/website': site, '/opt/situate': dist, '/srv/situate-state/tls/qualification': certs,
             './Caddyfile': HERE / 'Caddyfile', '18080:': ':', '24443:': ':'})
         # The runner owns OpenSSL's 0600 key. Caddy runs as root without
@@ -150,6 +175,7 @@ class OriginTests(unittest.TestCase):
                    '--entrypoint', 'chown', image, '0:0', '/certs/key.pem')
         with patch.object(origin, 'COMPOSE', stack):
             origin.install('prepare', RULES, PRIVATE)
+            self.assert_config_access()
             origin.run(*stack, 'up', '--wait', '--wait-timeout', '20')
             cid = origin.serving_container()
             public = int(origin.run(*stack, 'port', 'website', '8080').split(':')[-1])
@@ -187,6 +213,7 @@ class OriginTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             start = response.read(1024)
             origin.install('reload', change, PRIVATE)
+            self.assert_config_access()
             self.assertEqual(start + response.read(), payload)
             self.assertIn(b'Disallow: /test', get('/robots.txt')[1])
             self.assertTrue(old.exists())
