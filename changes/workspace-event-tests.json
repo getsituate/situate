@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-event-tests",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Only test timing changed. The app handles workspace events as before."
+}
