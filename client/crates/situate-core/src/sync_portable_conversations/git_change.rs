@@ -145,6 +145,7 @@ impl ChatChange {
 }
 
 pub struct ChatBatch<'a> {
+    pub publications: &'a [[u8; 20]],
     pub base: [u8; 32],
     pub partial: Option<([u8; 20], [u8; 32])>,
     pub completed: &'a [u8],
@@ -304,7 +305,10 @@ impl ChatSnapshot {
         };
         self.plan_batch(
             incoming.files().path(),
-            (base, incoming.published_chat_trees()),
+            (
+                base,
+                incoming.published_chat_trees(batch.publications, batch.partial.map(|p| p.0)),
+            ),
             target,
             parent,
             limit,
@@ -749,12 +753,28 @@ fn next_chat(
             }
             deleted_alias = true;
         }
+        let incoming_copy = |there| -> io::Result<String> {
+            if let Some(base) = old {
+                let first = deletion::first_edit(repo, id, base, there, publications.clone())?;
+                if first != there {
+                    let copy = deletion::copy_id(first);
+                    if snapshot.deleted_copy(&copy)?.is_none()
+                        && right
+                            .as_ref()
+                            .is_none_or(|tree| tree.get_name(&copy).is_none())
+                    {
+                        return Ok(copy);
+                    }
+                }
+            }
+            Ok(deletion::copy_id(there))
+        };
         if received.contains(id) {
             if current.is_none()
                 && old.is_some()
                 && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
             {
-                let copy = deletion::copy_id(there);
+                let copy = incoming_copy(there)?;
                 if left
                     .as_ref()
                     .is_some_and(|tree| entry(tree, &copy).is_some())
@@ -870,7 +890,7 @@ fn next_chat(
                 Some(next)
             }
             (_, None, Some(there)) if old.is_some() || deleted_alias => {
-                let copy = deletion::copy_id(there);
+                let copy = incoming_copy(there)?;
                 copies.insert(id.to_owned(), copy.clone());
                 if let Some(installed) = left.as_ref().and_then(|tree| entry(tree, &copy)) {
                     installed_copies.push((id.to_owned(), there, installed));

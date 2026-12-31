@@ -643,6 +643,7 @@ async fn exchange_bound(
             history,
             state.previous_targets(log, |s| s.conversations == base),
             situate_core::sync_portable_conversations::ChatBatch {
+                publications: log.git_targets(),
                 base,
                 partial,
                 completed: state.completed_chats.as_deref().unwrap_or_default(),

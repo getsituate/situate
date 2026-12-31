@@ -150,8 +150,17 @@ impl WorkspaceHistory {
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
-    pub(crate) fn published_chat_trees(&self) -> impl Iterator<Item = Oid> + Clone {
-        self.publications.values().map(|p| p.chats)
+    pub(crate) fn published_chat_trees<'a>(
+        &'a self,
+        targets: &'a [[u8; 20]],
+        through: Option<[u8; 20]>,
+    ) -> impl Iterator<Item = Oid> + Clone + 'a {
+        targets
+            .iter()
+            .rev()
+            .skip_while(move |id| through.is_some_and(|last| last != **id))
+            .skip(1)
+            .filter_map(|id| self.published(*id).map(|p| p.chats))
     }
 
     #[cfg(any(target_vendor = "apple", windows))]

@@ -314,6 +314,37 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
             .as_deref(),
         Some("three")
     );
+    step(&capture(&remote), &prior, &later)
+        .unwrap()
+        .install(&remote, &ChatTrees::default())
+        .unwrap();
+    let merged = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    assert_eq!(capture(&local).digest(), merged.digest());
+    append_messages(&local, ["left".into()]);
+    append_messages(&remote, ["right".into()]);
+    let incoming = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let fork = step(&capture(&local), &merged, &incoming)
+        .expect("retain both continuations after the rename");
+    let copy = fork.copy_details().unwrap().0.to_owned();
+    fork.install(&local, &ChatTrees::default()).unwrap();
+    for (chat, tip) in [(DEVELOPMENT, "left"), (&copy, "right")] {
+        assert_eq!(
+            local
+                .read_conversation_metadata(chat)
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some(tip)
+        );
+        assert_eq!(
+            local
+                .read_conversation_entry(chat, "rename-entry")
+                .unwrap()
+                .as_ref(),
+            Some(&action)
+        );
+    }
 }
 
 #[test]
@@ -2747,6 +2778,29 @@ fn a_later_publication_advances_the_preserved_continuation_in_place() {
         let installed = capture(&local);
         let replay = receive(&installed);
         assert_eq!(replay.after, installed.digest());
+
+        let c = Fixture::new();
+        let skipped = c.storage();
+        development_chat(&skipped);
+        append_messages(&skipped, ["start".into()]);
+        skipped.delete_conversation(DEVELOPMENT).unwrap();
+        let result = capture(&skipped)
+            .plan_batch(
+                next.open().unwrap().path(),
+                (
+                    base.tree,
+                    [previous.tree, first.tree, base.tree].into_iter(),
+                ),
+                (next.tree, &next.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .expect("retain the same continuation after skipping a publication");
+        assert_eq!(result.copy_details().unwrap().0, copy);
+        result.install(&skipped, &ChatTrees::default()).unwrap();
+        assert_eq!(snapshot(&skipped), snapshot(&local));
         previous = next;
     }
 }

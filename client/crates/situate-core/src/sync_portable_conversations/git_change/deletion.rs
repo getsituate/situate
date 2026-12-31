@@ -29,7 +29,10 @@ pub(super) fn copy_incoming(
     edited: Oid,
     copies: &std::collections::BTreeMap<String, String>,
 ) -> io::Result<(String, Oid, String)> {
-    let copy = copy_id(edited);
+    let copy = copies
+        .get(original)
+        .cloned()
+        .unwrap_or_else(|| copy_id(edited));
     let edited = if let Some(parent) = origin(repo, edited)?
         && let Some(target) = copies.get(&parent)
     {
@@ -71,6 +74,43 @@ fn reidentify(
     Ok((updated.write().map_err(io::Error::other)?, parsed.title))
 }
 
+// Walk back to the first signed edit since the common version. A receiver
+// that missed this edit must choose the same ID as one that installed it.
+pub(super) fn first_edit(
+    repo: &Repository,
+    id: &str,
+    base: Oid,
+    incoming: Oid,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<Oid> {
+    let mut first = incoming;
+    for root in publications {
+        let Some(previous) = published_chat(repo, root, id)? else {
+            break;
+        };
+        if previous == base {
+            break;
+        }
+        if previous == first {
+            continue;
+        }
+        if !stream::git_tree::retains_copy(repo, previous, first)? {
+            break;
+        }
+        first = previous;
+    }
+    Ok(first)
+}
+
+fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<Oid>> {
+    let root = repo.find_tree(root).map_err(io::Error::other)?;
+    let Some(chats) = root.get_name("chats") else {
+        return Ok(None);
+    };
+    let chats = repo.find_tree(chats.id()).map_err(io::Error::other)?;
+    Ok(chats.get_name(id).map(|entry| entry.id()))
+}
+
 // A copy keeps the ID of the first signed edit we preserved, even when
 // the peer publishes more turns before learning of the deletion.
 pub(super) fn preserved_continuation(
@@ -88,14 +128,10 @@ pub(super) fn preserved_continuation(
     let mut candidates = std::collections::BTreeSet::new();
     candidates.insert(copy_id(base));
     for root in publications {
-        let root = repo.find_tree(root).map_err(io::Error::other)?;
-        if let Some(chats) = root.get_name("chats") {
-            let chats = repo.find_tree(chats.id()).map_err(io::Error::other)?;
-            if let Some(original) = chats.get_name(id)
-                && original.id() != incoming
-            {
-                candidates.insert(copy_id(original.id()));
-            }
+        if let Some(original) = published_chat(repo, root, id)?
+            && original != incoming
+        {
+            candidates.insert(copy_id(original));
         }
     }
     for copy in candidates {

@@ -181,18 +181,17 @@ fn divergent_child(
 ) -> io::Result<Option<String>> {
     let parse_entry =
         |line: &[u8]| serde_json::from_slice::<HistoryEntry>(line).map_err(|_| invalid());
-    let mut common = Vec::new();
+    let mut common = false;
     let (first_left, first_right) = loop {
         match (left.next()?, right.next()?) {
             (Some(local), Some(remote)) if local == remote => {
-                common.clear();
-                common.extend_from_slice(local);
+                common = true;
             }
             (Some(local), Some(remote)) => break (parse_entry(local)?, parse_entry(remote)?),
             _ => return Ok(None),
         }
     };
-    let parent = if common.is_empty() {
+    let parent = if !common {
         // A newly created chat may have no messages when the first two
         // independent actions rename it or change its development mode.
         let metadata_action = |entry: &HistoryEntry| {
@@ -209,7 +208,12 @@ fn divergent_child(
         }
         None
     } else {
-        Some(parse_entry(&common)?.id)
+        // Both graphs have already verified parent-before-child ordering.
+        // The last shared line can be a receipt on an unselected sibling.
+        let Some(parent) = first_left.parent_id.clone() else {
+            return Ok(None);
+        };
+        Some(parent)
     };
     let child = first_left.id.clone();
     let mut seen = std::collections::HashSet::new();
