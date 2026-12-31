@@ -42,10 +42,16 @@ struct TokenInfo {
 }
 
 #[derive(Serialize)]
+struct CreatedToken {
+    id: String,
+    secret: String,
+}
+
+#[derive(Serialize)]
 pub struct TokenResponse {
     tokens: Vec<TokenInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    secret: Option<String>,
+    created: Option<CreatedToken>,
 }
 
 impl Store {
@@ -85,7 +91,7 @@ impl Store {
             TokenAction::ListTokens {} => self.admin_read()?,
             _ => self.write_with_timeout(Some("2s"))?,
         };
-        let mut secret = None;
+        let mut created = None;
         match action {
             TokenAction::ListTokens {} => {}
             TokenAction::CreateToken {} => {
@@ -108,7 +114,7 @@ impl Store {
                     return Err(Error::Capacity("report tokens"));
                 }
                 tracing::Span::current().record("report_key_id", id.as_str());
-                secret = Some(value);
+                created = Some(CreatedToken { id, secret: value });
             }
             TokenAction::RevokeToken { id } => {
                 let id = Uuid::try_parse(&id)
@@ -138,6 +144,6 @@ impl Store {
             })
             .collect::<Result<_>>()?;
         tx.commit()?;
-        Ok(TokenResponse { tokens, secret })
+        Ok(TokenResponse { tokens, created })
     }
 }

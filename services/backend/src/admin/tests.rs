@@ -178,7 +178,9 @@ fn report_tokens_survive_reopening_but_never_cross_staff_identities() {
         30 * 86400000
     );
     let id = token["id"].as_str().unwrap().to_owned();
-    let digest = Sha256::digest(created["secret"].as_str().unwrap().as_bytes()).into();
+    assert_eq!(created["created"]["id"], id);
+    let secret = created["created"]["secret"].as_str().unwrap();
+    let digest = Sha256::digest(secret.as_bytes()).into();
     let access = ReportAccess::Bearer { owner, digest };
     drop(store);
     let mut store = Store::open_for_service(database.url(), false).unwrap();

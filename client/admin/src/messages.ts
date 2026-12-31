@@ -37,6 +37,7 @@ export const messages = {
   createToken: "Create token",
   creatingToken: "Creating token…",
   saveToken: "Copy this token now. You won’t be able to see it again.",
+  tokenId: "Token ID",
   copyToken: "Copy token",
   copied: "Copied",
   copyFailed: "Select the token and copy it manually.",

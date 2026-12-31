@@ -6,6 +6,7 @@ import { failure, pendingResponse, respond } from "./portal";
 
 const token = { id: "key-1", createdAt: 1000, expiresAt: 2000 };
 const secret = `sreport_${"a".repeat(64)}`;
+const created = { id: token.id, secret };
 const list = () => Response.json({ tokens: [token] });
 
 beforeEach(() => {
@@ -44,9 +45,12 @@ it("creates once, copies on request and never redisplays the secret on reopen", 
       body: JSON.stringify({ action: "createToken" }),
     }),
   );
-  pending.resolve(Response.json({ tokens: [token], secret }));
+  pending.resolve(
+    Response.json({ tokens: [{ ...token, id: "another" }, token], created }),
+  );
   await flushPromises();
-  expect(view.get("code").text()).toBe(secret);
+  expect(view.text()).toContain("Token ID: key-1");
+  expect(view.get("code.description").text()).toBe(secret);
   expect(writeText).not.toHaveBeenCalled();
   await view.get(".primary").trigger("click");
   await flushPromises();
@@ -85,6 +89,40 @@ it("requires confirmation and reloads the list after an uncertain revocation", a
   ]);
 });
 
+it("unlocks the dialog and offers to check the list when creation times out", async () => {
+  const controller = new AbortController();
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValue(controller.signal);
+  try {
+    const send = respond(list());
+    send.mockImplementationOnce(
+      (_, options) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () =>
+            reject(controller.signal.reason),
+          );
+        }),
+    );
+    const view = mount(ReportTokens);
+    await flushPromises();
+    timeout.mockClear();
+    await view.get(".primary").trigger("click");
+    expect(timeout).toHaveBeenCalledWith(15000);
+    expect(view.get(".bar button").attributes("disabled")).toBeDefined();
+    controller.abort(new DOMException("Timed out", "TimeoutError"));
+    await flushPromises();
+    expect(view.get(".bar button").attributes("disabled")).toBeUndefined();
+    expect(view.get("[role=alert]").text()).toContain(
+      "Couldn’t confirm the change",
+    );
+    expect(view.get(".content button").text()).toBe("Check token list");
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 it("ignores a token that arrives after the session ends", async () => {
   vi.useFakeTimers();
   const pending = pendingResponse();
@@ -100,7 +138,7 @@ it("ignores a token that arrives after the session ends", async () => {
   await flushPromises();
   await app.get("dialog[open] .primary").trigger("click");
   await vi.advanceTimersByTimeAsync(60000);
-  pending.resolve(Response.json({ tokens: [token], secret }));
+  pending.resolve(Response.json({ tokens: [token], created }));
   await flushPromises();
   expect(app.text()).toContain("session has ended");
   expect(app.text()).not.toContain(secret);

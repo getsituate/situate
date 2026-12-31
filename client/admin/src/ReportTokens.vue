@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { api, type ReportToken, type TokenAction } from "./api";
+import {
+  api,
+  type CreatedToken,
+  type ReportToken,
+  type TokenAction,
+} from "./api";
 import { date, messages, problem, status } from "./messages";
 
 const emit = defineEmits<{ close: []; expired: [] }>();
 const dialog = ref<HTMLDialogElement>();
 const tokens = ref<ReportToken[]>([]);
-const secret = ref("");
+const created = ref<CreatedToken>();
 const pending = ref<TokenAction["action"]>();
 const writing = computed(
   () => pending.value === "createToken" || pending.value === "revokeToken",
@@ -25,8 +30,8 @@ async function run(command: TokenAction) {
     const result = await api.tokens(command);
     if (disposed) return;
     if (command.action === "createToken") {
-      if (!result.secret) throw new TypeError();
-      secret.value = result.secret;
+      if (!result.created?.id || !result.created.secret) throw new TypeError();
+      created.value = result.created;
     }
     tokens.value = result.tokens;
   } catch (error) {
@@ -46,8 +51,9 @@ async function run(command: TokenAction) {
 }
 
 async function copy() {
+  if (!created.value) return;
   try {
-    await navigator.clipboard.writeText(secret.value);
+    await navigator.clipboard.writeText(created.value.secret);
     copied.value = true;
     copyFailed.value = false;
   } catch {
@@ -62,7 +68,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   disposed = true;
-  secret.value = "";
+  created.value = undefined;
 });
 </script>
 
@@ -81,9 +87,12 @@ onBeforeUnmount(() => {
     </div>
     <div class="content token-panel">
       <p>{{ messages.tokenScope }}</p>
-      <template v-if="secret">
+      <template v-if="created">
+        <p>
+          {{ messages.tokenId }}: <code>{{ created.id }}</code>
+        </p>
         <p role="status">{{ messages.saveToken }}</p>
-        <code class="description" tabindex="0">{{ secret }}</code>
+        <code class="description" tabindex="0">{{ created.secret }}</code>
         <button class="primary" @click="copy">
           {{ copied ? messages.copied : messages.copyToken }}
         </button>
