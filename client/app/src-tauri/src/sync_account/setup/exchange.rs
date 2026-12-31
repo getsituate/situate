@@ -891,6 +891,13 @@ async fn exchange_bound(
                     }
                 }
                 if let Some(change) = step {
+                    if let Some(chats) = conversations.snapshot()
+                        && let Some(chat) = change.retained_on_deletion(chats)?
+                        && chat.checkpoint_draft().await?
+                    {
+                        // Derive the alias from the saved input on the next capture.
+                        return Ok(Exchange::PendingMutation);
+                    }
                     let mut progress = base;
                     if change.complete {
                         progress.conversations = chat_target.domains.conversations;

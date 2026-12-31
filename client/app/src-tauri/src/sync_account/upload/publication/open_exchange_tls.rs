@@ -1513,13 +1513,35 @@ async fn partial_receive(interruption: Interruption) {
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
     if draft {
-        struct OpenDraft;
+        struct OpenDraft(std::path::PathBuf);
         impl situate_core::sync_portable_conversations::RetainedChat for OpenDraft {
+            fn checkpoint_draft(
+                &self,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>,
+            > {
+                Box::pin(async move {
+                    let local = Storage::open(&self.0, "reader").unwrap();
+                    let mut metadata = local
+                        .read_conversation_metadata("retired")
+                        .unwrap()
+                        .unwrap();
+                    if metadata.legacy_draft.is_some() {
+                        return Ok(false);
+                    }
+                    metadata.legacy_draft =
+                        Some(serde_json::json!({"text":"Unsent","attachments":[],"references":[]}));
+                    local
+                        .update_conversation_metadata(&metadata, metadata.revision)
+                        .unwrap();
+                    Ok(true)
+                })
+            }
             fn has_draft(&self) -> std::io::Result<bool> {
                 Ok(true)
             }
         }
-        let owner = Arc::new(OpenDraft);
+        let owner = Arc::new(OpenDraft(root.to_path_buf()));
         source
             .authorization
             .chat_trees()
@@ -1529,10 +1551,20 @@ async fn partial_receive(interruption: Interruption) {
             s.send_log(&mut tls, Some(&middle)).await;
             retained(&mut tls, s.scope, &middle_units, true).await;
         });
+        assert!(matches!(result.unwrap(), Exchange::PendingMutation));
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
         assert!(
             matches!(result.unwrap(), Exchange::ConversationForked {id, ..} if id == "retired")
         );
         let local = Storage::open(&root, "reader").unwrap();
+        assert_eq!(
+            local.read_conversation("retired").unwrap().unwrap().draft,
+            "Unsent"
+        );
         let mut chat = local
             .read_conversation_metadata("retired")
             .unwrap()

@@ -121,12 +121,11 @@ pub(crate) fn history_extension(
                 }
             } else if (!one_sided && before.title != after.title)
                 || !compatible_mode(&before, &after, one_sided)
-                || before.legacy_draft.is_some()
-                || after.legacy_draft.is_some()
                 || !extends_selected_tip(
                     stream::Lines::new(&mut next.history, next.length - old.length),
                     &before,
                     &after,
+                    one_sided,
                 )?
                 || !preserves_work(base, incoming, &id)?
             {
@@ -208,16 +207,25 @@ fn extends_selected_tip(
     mut suffix: stream::Lines<impl Read>,
     before: &ConversationMetadata,
     after: &ConversationMetadata,
+    one_sided: bool,
 ) -> io::Result<bool> {
+    let draft_changed = before.legacy_draft != after.legacy_draft;
+    if draft_changed && (!one_sided || after.legacy_draft.is_some()) {
+        return Ok(false);
+    }
+    let mut submitted = false;
     let mut tip = before.selected_entry_id.clone();
     while let Some(line) = suffix.next()? {
         let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
         if entry.parent_id != tip {
             return Ok(false);
         }
+        submitted |= entry.kind == "message"
+            && entry.data["message"]["role"] == "user"
+            && entry.data["input"]["id"].is_string();
         tip = Some(entry.id);
     }
-    Ok(tip == after.selected_entry_id)
+    Ok(tip == after.selected_entry_id && (!draft_changed || submitted))
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

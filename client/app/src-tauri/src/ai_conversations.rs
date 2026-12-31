@@ -1728,6 +1728,30 @@ struct Entry {
 }
 #[cfg(any(target_vendor = "apple", windows))]
 impl situate_core::sync_portable_conversations::RetainedChat for Entry {
+    fn checkpoint_draft(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let context = &self.host.context;
+            if crate::dictation::active_conversation(
+                &context.app,
+                &context.scope,
+                &self.host.conversation,
+            )? {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let Some(Ok(owner)) = self.owner.get() else {
+                return Ok(false);
+            };
+            let owner = owner.clone();
+            tokio::spawn(async move { owner.checkpoint_retained_draft().await })
+                .await
+                .map_err(std::io::Error::other)?
+                .map_err(std::io::Error::other)
+        })
+    }
+
     fn begin_removal(&self) -> std::io::Result<Box<dyn FnOnce()>> {
         self.lifecycle.begin_sync_removal()
     }

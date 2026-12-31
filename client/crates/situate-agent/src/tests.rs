@@ -1789,6 +1789,97 @@ async fn an_older_hexadecimal_fork_can_pause_existing_development() {
 }
 
 #[tokio::test]
+async fn a_retained_draft_reopens_before_preserving_a_deleted_chat() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Keep this".into()).await.unwrap();
+    assert!(owner.checkpoint_retained_draft().await.unwrap());
+    assert!(!owner.checkpoint_retained_draft().await.unwrap());
+    drop(owner);
+    let reopened = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "chat");
+    let owner = Owner::open(reopened).await.unwrap();
+    assert_eq!(owner.snapshot().await.unwrap().record.draft, "Keep this");
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
+async fn a_recovered_draft_can_sync_before_and_after_submission() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    const LIMIT: u64 = 1 << 20;
+    let host = Fixture::new();
+    let peer = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let stage = |host: &Fixture| {
+        let mut bytes = Vec::new();
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let transfer = || {
+        let (before, left) = stage(&peer);
+        let (after, right) = stage(&host);
+        after
+            .plan_live_change(&before, left, right, LIMIT)
+            .unwrap()
+            .expect("receive the next change")
+            .install(&peer.storage)
+            .unwrap();
+    };
+    host.storage
+        .create_conversation_with_draft(
+            "recovered",
+            "",
+            "Keep this".into(),
+            Default::default(),
+            None,
+            false,
+        )
+        .unwrap();
+    transfer();
+    assert_eq!(
+        peer.storage
+            .read_conversation("recovered")
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Keep this"
+    );
+    let host = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "recovered");
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("submit".into(), "Keep this".into(), 1)
+        .await
+        .unwrap();
+    owner.settled().await.unwrap();
+    assert!(host.durable().draft.is_empty());
+    let (before, left) = stage(&peer);
+    let (after, right) = stage(&host);
+    after
+        .plan_live_change(&before, left, right, LIMIT)
+        .unwrap()
+        .expect("receive the submitted draft")
+        .install(&peer.storage)
+        .unwrap();
+    let received = peer
+        .storage
+        .read_conversation("recovered")
+        .unwrap()
+        .unwrap();
+    assert!(received.draft.is_empty());
+    assert_eq!(received.messages, host.durable().messages);
+}
+
+#[tokio::test]
 async fn an_unsent_input_needs_the_retained_chat_even_without_a_portable_edit() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();

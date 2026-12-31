@@ -20,6 +20,13 @@ type Retained = Arc<Mutex<BTreeMap<String, std::sync::Weak<dyn RetainedChat>>>>;
 pub trait RetainedChat: Send + Sync {
     fn has_draft(&self) -> io::Result<bool>;
 
+    /// A changed checkpoint invalidates the captured tree and its copy ID.
+    fn checkpoint_draft(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<bool>> + Send + '_>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Block new actions until the caller confirms removal or drops the guard.
     fn begin_removal(&self) -> io::Result<Box<dyn FnOnce()>> {
         Ok(Box::new(|| ()))

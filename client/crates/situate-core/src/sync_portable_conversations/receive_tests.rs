@@ -1401,6 +1401,35 @@ fn shared_deletion_can_be_confirmed_despite_an_unpublished_local_chat() {
 }
 
 #[test]
+fn a_history_extension_without_a_submission_cannot_clear_a_retained_draft() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+        let mut metadata = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        metadata.legacy_draft = Some(json!({"text":"Unsent","attachments":[],"references":[]}));
+        store
+            .update_conversation_metadata(&metadata, metadata.revision)
+            .unwrap();
+    }
+    append_messages(&remote, ["other".into()]);
+    let mut metadata = remote
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    metadata.legacy_draft = None;
+    remote
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    assert!(direct(&capture(&local), &capture(&remote)).is_none());
+}
+
+#[test]
 fn a_new_local_draft_survives_remote_deletion_and_can_be_edited_again() {
     let a = Fixture::new();
     let b = Fixture::new();

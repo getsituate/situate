@@ -156,6 +156,24 @@ enum ChatAction {
 }
 
 impl ChatStep {
+    pub fn retained_on_deletion(
+        &self,
+        snapshot: &ChatSnapshot,
+    ) -> io::Result<Option<std::sync::Arc<dyn RetainedChat>>> {
+        if let ChatAction::Change(ChatChange {
+            change:
+                Change::Delete {
+                    wire,
+                    retain: Some(_),
+                },
+            ..
+        }) = &self.action
+        {
+            return snapshot.retained_chat(wire);
+        }
+        Ok(None)
+    }
+
     pub fn from_fork(fork: ConversationFork, complete: bool) -> io::Result<Self> {
         Ok(Self {
             after: fork.git_fingerprint()?,

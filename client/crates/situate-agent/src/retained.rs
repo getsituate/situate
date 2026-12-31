@@ -91,6 +91,43 @@ pub(super) fn receipts(record: &ConversationRecord) -> impl Iterator<Item = (Str
 }
 
 impl<H: Host> Owner<H> {
+    /// Save unsent input before deriving a conflict copy from the portable chat.
+    pub async fn checkpoint_retained_draft(&self) -> Result<bool, String> {
+        let _action = self
+            .actions
+            .try_lock()
+            .map_err(|_| "native.ai.conversation.conflict")?;
+        let mut state = self
+            .state
+            .try_lock()
+            .map_err(|_| "native.ai.conversation.conflict")?;
+        self.host.validate_session()?;
+        if self.quiescence_for(&state) != Quiescence::Idle {
+            return Err("native.ai.conversation.conflict".into());
+        }
+        let input = actions::draft(&state.snapshot.record);
+        if input == Input::default() {
+            return Ok(false);
+        }
+        let draft = json!(input);
+        if state.metadata.legacy_draft.as_ref() == Some(&draft) {
+            return Ok(false);
+        }
+        let mut metadata = state.metadata.clone();
+        metadata.legacy_draft = Some(draft);
+        let saved = self
+            .host
+            .update_metadata(metadata, state.metadata.revision)
+            .await
+            .map_err(|failure| failure.error)?;
+        state.snapshot.record.revision = saved.revision;
+        state.saved.revision = saved.revision;
+        actions::set_draft(&mut state.saved, input);
+        state.metadata = saved;
+        self.publish(&mut state);
+        Ok(true)
+    }
+
     /// Update the existing subscription after another writer installs a newer
     /// history. Reading past runs does not resume them or write recovery records.
     pub async fn refresh_retained(&self) -> Result<(), String> {
