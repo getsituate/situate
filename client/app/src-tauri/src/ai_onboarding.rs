@@ -916,6 +916,12 @@ mod tests {
                 )
                 .map_err(Into::into)
         }
+        async fn check_draft_size(
+            &self,
+            metadata: situate_core::conversation_history::ConversationMetadata,
+        ) -> Result<(), String> {
+            self.storage.check_conversation_draft_size(metadata)
+        }
         async fn update_metadata(
             &self,
             metadata: situate_core::conversation_history::ConversationMetadata,

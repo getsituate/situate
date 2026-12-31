@@ -480,7 +480,8 @@ impl<H: Host> Owner<H> {
             _ => unreachable!(),
         }
         append_event(&mut record, &id, "action_accepted", json!({"action":raw}));
-        self.persist(&mut state, record).await?;
+        let batch = self.prepare_draft_action(&state, &record).await?;
+        self.persist_prepared(&mut state, record, batch).await?;
         Ok(state.snapshot.clone())
     }
 }

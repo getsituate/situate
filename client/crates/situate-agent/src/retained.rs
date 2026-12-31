@@ -190,7 +190,9 @@ impl<H: Host> Owner<H> {
                             accepted.entry(id).or_insert(receipt);
                         }
                         let draft = actions::draft(&state.snapshot.record);
-                        if state.snapshot.draft_too_large || draft != actions::draft(&state.saved) {
+                        if state.snapshot.draft_too_large
+                            || draft != persistence::stored_draft(&state.metadata)?
+                        {
                             fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             actions::set_draft(&mut fresh.snapshot.record, draft);
                         }

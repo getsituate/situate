@@ -380,6 +380,22 @@ test("explicit domain rejection is reported but never retained as an uncertain e
   expect(owner.hasUncertainAction).toBe(false);
   expect(failed).toHaveBeenCalledWith("chatQuestion.stale");
 });
+test("a rename rejected for draft size leaves the editor free to shorten it", async () => {
+  const { client: owner } = client();
+  await owner.refresh();
+  mock.invoke
+    .mockRejectedValueOnce("native.ai.conversation.tooLargeToSave")
+    .mockResolvedValue(snapshot(1));
+  await expect(
+    owner.action({
+      version: 1,
+      type: "renameTitle",
+      expected: "Chat",
+      title: "New title",
+    }),
+  ).rejects.toBe("native.ai.conversation.tooLargeToSave");
+  expect(owner.hasUncertainAction).toBe(false);
+});
 test("progress fields cannot replace a durable record", async () => {
   const { client: owner } = client();
   await owner.refresh();

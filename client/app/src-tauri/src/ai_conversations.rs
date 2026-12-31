@@ -626,6 +626,12 @@ impl Host for NativeHost {
         .await
         .map_err(SaveFailure::from)
     }
+    async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
+        self.with_storage(false, move |storage| {
+            storage.check_conversation_draft_size(metadata)
+        })
+        .await
+    }
     async fn update_metadata(
         &self,
         metadata: ConversationMetadata,

@@ -335,6 +335,9 @@ impl Host for Fixture {
         }
         Ok(saved)
     }
+    async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
+        self.storage.check_conversation_draft_size(metadata)
+    }
     async fn update_metadata(
         &self,
         metadata: ConversationMetadata,
@@ -1791,8 +1794,7 @@ async fn an_older_hexadecimal_fork_can_pause_existing_development() {
     );
 }
 
-#[tokio::test]
-async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
+fn full_draft(reserve: usize) -> (Arc<Fixture>, String) {
     let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
     let mut metadata = host
         .storage
@@ -1800,11 +1802,51 @@ async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
         .unwrap()
         .unwrap();
     metadata.legacy_draft = Some(json!({"text":"","attachments":[],"references":[]}));
-    let input = "a".repeat(65536 - serde_json::to_vec(&metadata).unwrap().len());
+    let input = "a".repeat(65536 - serde_json::to_vec(&metadata).unwrap().len() - reserve);
     metadata.legacy_draft.as_mut().unwrap()["text"] = json!(input);
     host.storage
         .update_conversation_metadata(&metadata, metadata.revision)
         .unwrap();
+    (host, input)
+}
+
+#[tokio::test]
+async fn a_rejected_rename_leaves_a_full_draft_editable_and_history_unchanged() {
+    for reserve in [0, 100] {
+        let (host, input) = full_draft(reserve);
+        let owner = Owner::open(host.clone()).await.unwrap();
+        let rename =
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"X".repeat(200)});
+        let history = host
+            .root
+            .path()
+            .join(".situate/conversations")
+            .join(&host.conversation)
+            .join("history.jsonl");
+        let before = std::fs::read(&history).unwrap();
+        assert_eq!(
+            owner
+                .apply("rename".into(), rename.clone())
+                .await
+                .err()
+                .as_deref(),
+            Some("native.ai.conversation.tooLargeToSave")
+        );
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        let snapshot = owner.snapshot().await.unwrap();
+        assert_eq!(snapshot.record.title, "Chat");
+        assert_eq!(snapshot.record.draft, input);
+        owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":input},"input":{"text":"Short"}})).await.unwrap();
+        owner.apply("rename".into(), rename).await.unwrap();
+        let stored = host.durable();
+        assert_eq!(stored.draft, "Short");
+        assert_eq!(stored.title, "X".repeat(200));
+    }
+}
+
+#[tokio::test]
+async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
+    let (host, input) = full_draft(0);
     let owner = Owner::open(host.clone()).await.unwrap();
     owner
         .submit("send".into(), input.clone(), 10)
@@ -1987,10 +2029,21 @@ async fn retained_history_refresh_follows_an_origin_relink_without_a_new_revisio
         json!({"version":2,"pluginId":"sample","originConversationId":"origin"});
     std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
     let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Keep my input".into()).await.unwrap();
+    owner
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"Notes"}),
+        )
+        .await
+        .unwrap();
+    metadata = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     metadata["development"]["originConversationId"] = json!("preserved");
     std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
     owner.refresh_retained().await.unwrap();
     let record = owner.snapshot().await.unwrap().record;
+    assert_eq!(record.draft, "Keep my input");
+    assert_eq!(record.title, "Notes");
     assert_eq!(
         record
             .development

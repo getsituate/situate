@@ -790,10 +790,15 @@ impl<H: Host> Owner<H> {
         }
     }
 
-    async fn persist(
+    async fn persist(&self, state: &mut State, record: ConversationRecord) -> Result<(), String> {
+        self.persist_prepared(state, record, None).await
+    }
+
+    async fn persist_prepared(
         &self,
         state: &mut State,
         mut record: ConversationRecord,
+        prepared: Option<persistence::Batch>,
     ) -> Result<(), String> {
         match self.host.validate_session() {
             Ok(()) => {}
@@ -809,7 +814,7 @@ impl<H: Host> Owner<H> {
         state.pending = Some(record.clone());
         state.snapshot.phase = Phase::PersistenceFailed;
         self.busy.store(true, Ordering::SeqCst);
-        match self.save_projection(state, &mut record).await {
+        match self.save_projection(state, &mut record, prepared).await {
             Ok(()) => {
                 state.pending = None;
                 state.snapshot.record = record;

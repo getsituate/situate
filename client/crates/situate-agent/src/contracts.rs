@@ -135,6 +135,10 @@ pub trait Host: Send + Sync + 'static {
         selected_entry_id: Option<String>,
         clear_draft: bool,
     ) -> impl Future<Output = Result<ConversationMetadata, SaveFailure>> + Send;
+    fn check_draft_size(
+        &self,
+        metadata: ConversationMetadata,
+    ) -> impl Future<Output = Result<(), String>> + Send;
     fn update_metadata(
         &self,
         metadata: ConversationMetadata,

@@ -660,6 +660,15 @@ impl Storage {
         Ok(())
     }
 
+    pub fn check_conversation_draft_size(
+        &self,
+        mut metadata: ConversationMetadata,
+    ) -> Result<(), String> {
+        let _lock = self.lock_conversation(false)?;
+        metadata_references(&mut metadata, &self.scope, true)?;
+        check_draft_size(self, &metadata)
+    }
+
     pub fn update_conversation_metadata(
         &self,
         value: &ConversationMetadata,

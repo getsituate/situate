@@ -396,6 +396,11 @@ export class NativeConversation {
           "chat.titleInvalid",
         ].includes(String(key)) &&
         !(
+          key === "native.ai.conversation.tooLargeToSave" &&
+          (action.type === "renameTitle" ||
+            action.type === "setDevelopmentMode")
+        ) &&
+        !(
           action.type === "notifyPluginAvailable" &&
           key === "native.ai.tool.unavailable"
         )
