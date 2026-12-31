@@ -2971,6 +2971,12 @@ fn reconcile_copies(
     for tree in [&base, &first, &second, &common] {
         tree.install(&repo).unwrap();
     }
+    if intervening && deletion.is_some() {
+        let local = capture(receiver);
+        assert_eq!(local.digest(), common.digest());
+        let addition = direct(&local, &published).unwrap();
+        assert!(addition.requires_signed_history(&local));
+    }
     for index in 0..2 {
         let receive = capture(receiver)
             .plan_batch(

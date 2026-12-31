@@ -12,6 +12,10 @@ use crate::{
 use cap_fs_ext::DirExt;
 use std::io::Seek;
 
+pub(super) fn is_copy_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
+}
+
 // Both peers see the same edited tree, irrespective of which one deleted the chat.
 pub(super) fn copy_id(edited: Oid) -> String {
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
@@ -124,9 +128,7 @@ pub(super) fn copy_sources(
     let mut pending = std::collections::BTreeSet::new();
     for entry in target.iter() {
         let id = entry.name().map_err(|_| invalid_bundle())?;
-        if uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
-            && prior.is_none_or(|tree| tree.get_name(id).is_none())
-        {
+        if is_copy_id(id) && prior.is_none_or(|tree| tree.get_name(id).is_none()) {
             pending.insert(id.to_owned());
         }
     }

@@ -64,6 +64,13 @@ impl continuation::ConversationChange<'_> {
 }
 
 impl ChatChange {
+    pub(super) fn requires_signed_history(&self, before: &ChatSnapshot) -> bool {
+        // A deletion receipt can name a different copy of the same continuation.
+        matches!(&self.change, Change::New(_, addition)
+            if deletion::is_copy_id(&addition.id)
+                || before.identities.physical(&addition.id) != addition.id)
+    }
+
     pub fn receipt(&self) -> io::Result<Option<[u8; 32]>> {
         match &self.change {
             Change::New(_, addition) => Ok(Some(chat_id_receipt(&addition.id))),
@@ -263,17 +270,7 @@ impl ChatSnapshot {
             parent,
             limit,
         )?;
-        if let Some(ChatChange {
-            change: Change::New(_, addition),
-            ..
-        }) = &change
-            && (self.identities.physical(&addition.id) != addition.id
-                || self.deleted_copy(&addition.id)?.is_some())
-        {
-            // The signed base is needed to distinguish a new edit from a replay.
-            return Ok(None);
-        }
-        Ok(change)
+        Ok(change.filter(|plan| !plan.requires_signed_history(self)))
     }
 
     pub fn plan_independent_change(

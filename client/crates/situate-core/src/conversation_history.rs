@@ -681,32 +681,40 @@ impl Storage {
         let source = ids.wire(source);
         let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, &portable))
             .map_err(|_| INVALID)?;
-        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-        let id =
+        let copy_id = |bytes: &[u8]| {
+            let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
             uuid::Builder::from_custom_bytes(digest.as_ref()[..16].try_into().expect("SHA-256"))
                 .into_uuid()
-                .to_string();
+                .to_string()
+        };
+        let id = copy_id(&bytes);
         let mut copy = ConversationMetadata::new(&id, "");
         copy.legacy_draft = Some(draft);
         #[cfg(any(target_vendor = "apple", windows))]
         let id = {
-            let mut initial = ConversationMetadata::new(&id, "");
-            initial.legacy_draft = Some(portable);
-            let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
-            let digest =
-                portable::stream::initial_copy_digest(&id, &metadata).map_err(|_| INVALID)?;
-            copy.id = ids.physical(&id).to_owned();
-            // An existing copy may have been renamed or continued. Only a
-            // pre-existing receipt can establish its original content.
-            if let Some(existing) = self.read_conversation_metadata(&copy.id)? {
-                if existing != copy && !self.has_copy_base(&id, digest)? {
+            let mut wire = id;
+            loop {
+                let mut initial = ConversationMetadata::new(&wire, "");
+                initial.legacy_draft = Some(portable.clone());
+                let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
+                let digest =
+                    portable::stream::initial_copy_digest(&wire, &metadata).map_err(|_| INVALID)?;
+                copy.id = ids.physical(&wire).to_owned();
+                let Some(existing) = self.read_conversation_metadata(&copy.id)? else {
+                    self.record_copy_base(&wire, || Ok(digest))?;
+                    break copy.id.clone();
+                };
+                if existing != copy && !self.has_copy_base(&wire, digest)? {
                     return Err(CONFLICT.into());
                 }
-                self.confirm_conversation_creation(&copy.id)?;
-                return Ok(copy.id);
+                if existing.legacy_draft == copy.legacy_draft {
+                    self.confirm_conversation_creation(&copy.id)?;
+                    return Ok(copy.id);
+                }
+                // A receipt proves creation, not that the input is still there.
+                // Follow the same sequence on retries and on other devices.
+                wire = copy_id(wire.as_bytes());
             }
-            self.record_copy_base(&id, || Ok(digest))?;
-            copy.id.clone()
         };
         if let Err(error) = self.create_conversation_metadata(&copy) {
             if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {

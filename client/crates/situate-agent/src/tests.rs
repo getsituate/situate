@@ -2091,6 +2091,55 @@ async fn a_renamed_draft_copy_does_not_block_the_next_save_or_lose_its_title() {
 }
 
 #[tokio::test]
+async fn a_repeated_draft_survives_an_edit_to_its_previous_copy() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let incoming = json!({"text":"Shared","attachments":[],"references":[]});
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    owner.checkpoint_retained_draft().await.unwrap();
+    let preserve = || {
+        host.storage
+            .preserve_conversation_draft("chat", incoming.clone())
+            .unwrap()
+    };
+    let id = preserve();
+    let mut copy = host
+        .storage
+        .read_conversation_metadata(&id)
+        .unwrap()
+        .unwrap();
+    copy.legacy_draft.as_mut().unwrap()["text"] = json!("Edited copy");
+    host.storage
+        .update_conversation_metadata(&copy, copy.revision)
+        .unwrap();
+    owner.apply("write".into(), json!({"version":1,"type":"draft","expected":incoming,"input":{"text":"Local"},"preserveExpected":true})).await.unwrap();
+    assert_eq!(host.durable().draft, "Local");
+    let drafts = || {
+        host.storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .map(|chat| {
+                host.storage
+                    .read_conversation(&chat.id)
+                    .unwrap()
+                    .unwrap()
+                    .draft
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut saved = drafts();
+    saved.sort();
+    assert_eq!(saved, ["Edited copy", "Local", "Shared"]);
+    assert_eq!(preserve(), preserve());
+    assert_eq!(drafts().len(), 3);
+}
+
+#[tokio::test]
 async fn both_drafts_reopen_after_an_incoming_save_over_a_local_memory_edit() {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();
