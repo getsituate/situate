@@ -66,6 +66,7 @@ pub(crate) fn history_extension(
     base: &Storage,
     incoming: &Storage,
     limit: u64,
+    one_sided: bool,
 ) -> io::Result<Option<Continuation>> {
     let (Some(left), Some(right)) = (portable_root(base)?, portable_root(incoming)?) else {
         return Ok(None);
@@ -90,24 +91,23 @@ pub(crate) fn history_extension(
         if result.is_some() {
             return Ok(None);
         }
-        if old.length == next.length {
-            // The archive flag is independent of the selected transcript.
-            if old.metadata != next.metadata {
-                return Ok(None);
-            }
-        } else {
-            let suffix_bytes = next.length - old.length;
+        if old.metadata != next.metadata || old.length != next.length {
             let before: ConversationMetadata =
                 serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
             let after: ConversationMetadata =
                 serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-            if after.revision <= before.revision
-                || before.development != after.development
-                || before.active_development() != after.active_development()
+            if after.revision <= before.revision {
+                return Ok(None);
+            }
+            if old.length == next.length {
+                if !one_sided || !metadata_update(before, &after) {
+                    return Ok(None);
+                }
+            } else if !compatible_mode(&before, &after, one_sided)
                 || before.legacy_draft.is_some()
                 || after.legacy_draft.is_some()
                 || !extends_selected_tip(
-                    stream::Lines::new(&mut next.history, suffix_bytes),
+                    stream::Lines::new(&mut next.history, next.length - old.length),
                     &before,
                     &after,
                 )?
@@ -125,6 +125,31 @@ pub(crate) fn history_extension(
         });
     }
     Ok(result)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn compatible_mode(
+    before: &ConversationMetadata,
+    after: &ConversationMetadata,
+    one_sided: bool,
+) -> bool {
+    if before.development == after.development {
+        return one_sided || before.active_development() == after.active_development();
+    }
+    one_sided && before.development.is_none() && after.can_enter_development()
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn metadata_update(mut before: ConversationMetadata, after: &ConversationMetadata) -> bool {
+    before.revision = after.revision;
+    before.title.clone_from(&after.title);
+    before.title_input.clone_from(&after.title_input);
+    if !compatible_mode(&before, after, true) {
+        return false;
+    }
+    before.development.clone_from(&after.development);
+    before.set_active_development(after.active_development().cloned());
+    before == *after
 }
 
 #[cfg(any(target_vendor = "apple", windows))]

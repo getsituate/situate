@@ -124,6 +124,15 @@ impl ConversationMetadata {
         self.development.as_ref()
     }
 
+    pub(crate) fn can_enter_development(&self) -> bool {
+        Development::supports_conversation_id(&self.id)
+            && self.development.as_ref().is_some_and(|development| {
+                development.version == Some(2)
+                    && development.plugin_id.is_empty()
+                    && development.origin_conversation_id.is_none()
+            })
+    }
+
     pub fn set_active_development(&mut self, active: Option<Development>) {
         if active.is_some() {
             if self.development.is_none() {
@@ -531,6 +540,10 @@ impl Storage {
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let _lock = self.lock_conversation(true)?;
+        self.delete_conversation_unlocked(id)
+    }
+
+    pub(crate) fn delete_conversation_unlocked(&self, id: &str) -> Result<(), String> {
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(());
         };
@@ -602,13 +615,7 @@ impl Storage {
             metadata_references(&mut desired, &self.scope, false)?;
             return Ok(desired);
         }
-        let entering_development = old.development.is_none()
-            && Development::supports_conversation_id(&value.id)
-            && value.development.as_ref().is_some_and(|development| {
-                development.version == Some(2)
-                    && development.plugin_id.is_empty()
-                    && development.origin_conversation_id.is_none()
-            });
+        let entering_development = old.development.is_none() && value.can_enter_development();
         if old.revision != expected_revision
             || value.revision != expected_revision
             || (old.development != value.development && !entering_development)

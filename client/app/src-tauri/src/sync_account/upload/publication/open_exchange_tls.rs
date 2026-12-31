@@ -1271,6 +1271,10 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     runtime::set_enabled(&root, "sample", true, listing.revision.as_deref()).unwrap();
     runtime::prepare(&root).unwrap();
 
+    Storage::open(&root, "writer")
+        .unwrap()
+        .create_conversation("retired", "Old conversation")
+        .unwrap();
     let peer = source.copy_with_edits(|store| {
         store
             .create_text("First.md", "Before the interruption")
@@ -1337,8 +1341,9 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         "second",
         Some("first"),
     );
-    Storage::open(&later.root.path().canonicalize().unwrap(), "writer")
-        .unwrap()
+    let writer = Storage::open(&later.root.path().canonicalize().unwrap(), "writer").unwrap();
+    writer.delete_conversation("retired").unwrap();
+    writer
         .create_conversation("another", "New on the peer")
         .unwrap();
     let (latest, latest_units) = chain.capture(&s, &later, 30);
@@ -1407,7 +1412,8 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         .create_conversation("local-chat", "Local notes")
         .unwrap();
     storage.set_conversation_archived("planning", true).unwrap();
-    for _ in 0..2 {
+    assert!(storage.read_conversation("retired").unwrap().is_some());
+    for _ in 0..3 {
         let (result, ()) = tokio::join!(run(), async {
             s.identify(&mut tls).await;
             send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
@@ -1417,6 +1423,7 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
     }
     assert!(storage.read_conversation("another").unwrap().is_some());
+    assert!(storage.read_conversation("retired").unwrap().is_none());
     assert!(
         storage
             .list_conversations_for_navigation()

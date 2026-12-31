@@ -251,7 +251,7 @@ fn with_current<T>(
     } = *checkpoint;
     let stamp = session
         .workspaces
-        .sync_capture_stamp(session.window, session.authorization, session.quit_pending)
+        .checkpoint_stamp(session.window, session.authorization, session.quit_pending)
         .map_err(capture_error)?;
     if stamp.files != capture.stamp.files {
         return Err(capture_error(PrepareError::SourceChanged));

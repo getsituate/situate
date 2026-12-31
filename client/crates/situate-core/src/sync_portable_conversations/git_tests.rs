@@ -1,6 +1,10 @@
 use super::*;
 use git2::{Oid, Repository};
 
+#[cfg(any(target_vendor = "apple", windows))]
+#[path = "receive_tests.rs"]
+mod receive_tests;
+
 pub(super) fn roundtrip(bytes: &[u8]) -> Vec<u8> {
     let private = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(private.path()).unwrap();
@@ -288,17 +292,17 @@ fn a_remote_continuation_keeps_local_chats_but_cannot_replace_a_local_edit() {
     assert!(plan(&reopened).is_none());
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 const DEVELOPMENT: &str = "11111111-2222-4333-8444-555555555555";
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 fn development_chat(storage: &Storage) {
     storage
         .create_development_conversation(DEVELOPMENT, "garden", Some("retained"), "Garden", "", "")
         .unwrap();
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 fn append_messages(storage: &Storage, ids: impl IntoIterator<Item = String>) {
     let chat = storage
         .read_conversation_metadata(DEVELOPMENT)

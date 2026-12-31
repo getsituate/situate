@@ -15,6 +15,7 @@ pub(crate) fn stage_fork(
     local: &Storage,
     remote: &Storage,
     limit: u64,
+    concurrent_metadata: bool,
 ) -> io::Result<Option<Fork>> {
     let (Some(left), Some(right)) = (portable_root(local)?, portable_root(remote)?) else {
         return Ok(None);
@@ -56,15 +57,24 @@ pub(crate) fn stage_fork(
         {
             return Ok(None);
         }
-        let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
-        else {
-            return Ok(None);
-        };
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        hash.update(b"situate-conversation-fork-v1\0");
-        hash.update(id.as_bytes());
-        hash.update(b"\0");
-        hash.update(child.as_bytes());
+        if concurrent_metadata
+            && metadata.title != incoming.title
+            && old.length == next.length
+            && super::addition::matches_prefix(&mut old, &mut next)?
+        {
+            hash.update(b"situate-conversation-title-v1\0");
+            hash.update(old.metadata.as_bytes());
+        } else {
+            let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
+            else {
+                return Ok(None);
+            };
+            hash.update(b"situate-conversation-fork-v1\0");
+            hash.update(id.as_bytes());
+            hash.update(b"\0");
+            hash.update(child.as_bytes());
+        }
         let digest = hash.finish();
         let fork_id = if metadata.development.is_some() {
             let bytes = digest.as_ref()[..16].try_into().map_err(|_| invalid())?;

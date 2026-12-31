@@ -484,6 +484,17 @@ impl VerifiedChats {
             .map(|name| (name.as_str(), self.images[name].oid))
     }
 
+    pub(crate) fn exclusive_attachments(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.attachments_for(id)
+            .map(|(name, _)| name)
+            .filter(move |name| {
+                !self
+                    .chats
+                    .iter()
+                    .any(|(other, chat)| other != id && chat.references.contains_key(*name))
+            })
+    }
+
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.chats.contains_key(id)
     }
