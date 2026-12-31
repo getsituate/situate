@@ -259,6 +259,26 @@ pub(crate) fn update_receipt(dir: &Dir) -> Result<[u8; 32], String> {
         .map_err(|_| INVALID.into())
 }
 
+fn copy_deletion_name(id: &str) -> Option<String> {
+    let uuid = uuid::Uuid::parse_str(id).ok()?;
+    (uuid.get_version_num() == 8).then(|| format!("deleted-copy-{}", key(&[id.as_bytes()])))
+}
+
+pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<bool, String> {
+    let Some(name) = copy_deletion_name(id) else {
+        return Ok(false);
+    };
+    let Some(mut input) = file(dir, &name, false, false)? else {
+        return Ok(false);
+    };
+    let mut digest = [0; 32];
+    input.read_exact(&mut digest).map_err(|_| INVALID)?;
+    if digest != ring::digest::digest(&SHA256, id.as_bytes()).as_ref() {
+        return Err(INVALID.into());
+    }
+    Ok(true)
+}
+
 fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
     let mut record = [0; 33];
     record[..32].copy_from_slice(digest);
@@ -319,6 +339,18 @@ impl Storage {
             return Ok(());
         };
         let digest = ring::digest::digest(&SHA256, id.as_bytes());
+        // A second receiver can publish the same deterministic copy long
+        // after the batch cursor and its short-lived receipt have advanced.
+        if let Some(name) = copy_deletion_name(id)
+            && !Storage::replace_in(
+                &dir,
+                &name,
+                &uuid::Uuid::new_v4().to_string(),
+                digest.as_ref(),
+            )?
+        {
+            return Err(DURABILITY.into());
+        }
         let hash = digest.as_ref().try_into().map_err(|_| INVALID)?;
         if matches_receipt(&dir, hash, false)? {
             write_receipt(&dir, hash, true)?;

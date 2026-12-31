@@ -507,6 +507,7 @@ struct PendingChat {
     next: Option<Oid>,
     diverged: bool,
     relink: bool,
+    intermediate: bool,
     copy: Option<(String, String)>,
     complete: bool,
 }
@@ -557,12 +558,18 @@ fn next_chat(
     // Two receivers can independently preserve the same signed edit. Its
     // original tree, not the larger local revision number, proves their base.
     let mut shared_copies = std::collections::BTreeMap::new();
-    if let (Some(prior), Some(left), Some(right)) = (&prior, &left, &right) {
+    if let (Some(prior), Some(right)) = (&prior, &right) {
+        let local_has = |id: &str| {
+            left.as_ref()
+                .is_some_and(|tree| tree.get_name(id).is_some())
+        };
         for original in prior.iter() {
             let id = original.name().map_err(|_| invalid_bundle())?;
-            if left.get_name(id).is_none() && right.get_name(id).is_none() {
+            if !local_has(id) && right.get_name(id).is_none() {
                 let copy = deletion::copy_id(original.id());
-                if left.get_name(&copy).is_some() && right.get_name(&copy).is_some() {
+                if right.get_name(&copy).is_some()
+                    && (local_has(&copy) || snapshot.deleted_copy(&copy)?)
+                {
                     shared_copies.insert(id.to_owned(), copy);
                 }
             }
@@ -599,11 +606,23 @@ fn next_chat(
             continue;
         }
         let current = left.as_ref().and_then(|tree| entry(tree, id));
-        let old = prior
+        let mut old = prior
             .as_ref()
             .and_then(|tree| entry(tree, id))
             .or_else(|| copy_bases.get(id).copied());
-        if old.is_none() && current.is_none() && snapshot.identities.physical(id) != id {
+        let previous = snapshot.identities.physical(id);
+        if old.is_none()
+            && previous != id
+            && let (Some(here), Some(there)) =
+                (current, right.as_ref().and_then(|tree| entry(tree, id)))
+            && here != there
+        {
+            old = deletion::archive_base(repo, here, id, previous)?;
+            if old.is_none() {
+                old = deletion::archive_base(repo, there, id, previous)?;
+            }
+        }
+        if old.is_none() && current.is_none() && previous != id {
             // The durable alias proves this copy was installed even if its
             // follow-up update had not yet run when the user deleted it.
             confirm = true;
@@ -628,25 +647,13 @@ fn next_chat(
         let mut one_sided = false;
         let mut competing_titles = false;
         let mut relink = false;
+        let mut intermediate = false;
         let incoming = match (
             old,
             current,
             right.as_ref().and_then(|tree| entry(tree, id)),
         ) {
-            (Some(base), Some(here), Some(there)) if here != there && there == base => {
-                confirm = true;
-                continue;
-            }
-            (None, Some(here), Some(there))
-                if here != there
-                    && snapshot.identities.physical(id) != id
-                    && deletion::is_copy_source(
-                        repo,
-                        there,
-                        id,
-                        snapshot.identities.physical(id),
-                    )? =>
-            {
+            (Some(base), _, Some(there)) if there == base => {
                 confirm = true;
                 continue;
             }
@@ -655,10 +662,7 @@ fn next_chat(
                     && metadata::read(repo, here)?.title != metadata::read(repo, there)?.title =>
             {
                 // With a deleted base, revision order cannot establish title ancestry.
-                // Only an untouched source still hashes to the shared copy ID.
-                let previous = snapshot.identities.physical(id);
-                one_sided = previous != id && deletion::is_copy_source(repo, here, id, previous)?;
-                competing_titles = previous != id && !one_sided;
+                competing_titles = previous != id;
                 Some(there)
             }
             (None, Some(here), Some(there))
@@ -676,7 +680,7 @@ fn next_chat(
                 continue;
             }
             (Some(base), Some(here), Some(there)) if here != base && here != there => {
-                if let Some(linked) = deletion::local_origin_update(
+                if let Some((linked, follow_up)) = deletion::local_origin_update(
                     repo,
                     base,
                     here,
@@ -684,6 +688,7 @@ fn next_chat(
                     right.as_ref().ok_or_else(invalid_bundle)?,
                 )? {
                     relink = true;
+                    intermediate = follow_up;
                     Some(linked)
                 } else {
                     let Some(next) =
@@ -763,6 +768,7 @@ fn next_chat(
                 next: incoming,
                 diverged,
                 relink,
+                intermediate,
                 copy: None,
                 complete: false,
             },
@@ -833,7 +839,10 @@ fn next_chat(
             change.next = Some(tree);
             change.copy = Some((id, title));
         }
-        change.complete = complete;
+        if change.intermediate {
+            change.position = None;
+        }
+        change.complete = complete && !change.intermediate;
         return Ok(Some(Selection::Apply(change)));
     }
     Ok((settled && confirm && local != target).then_some(Selection::Confirm))

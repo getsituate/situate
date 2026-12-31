@@ -93,13 +93,31 @@ pub(super) fn published_title_fork(
     Ok(stream::git_tree::retains_copy(repo, expected, published.id())?.then_some(copy))
 }
 
-pub(super) fn is_copy_source(
+// The copy ID commits to the source tree, including its archive flag.
+// Try the three allowed flags without guessing from either device's revision.
+pub(super) fn archive_base(
     repo: &Repository,
     tree: Oid,
     id: &str,
     previous: &str,
-) -> io::Result<bool> {
-    Ok(copy_id(reidentify(repo, tree, id, previous)?.0) == id)
+) -> io::Result<Option<Oid>> {
+    let chat = repo.find_tree(tree).map_err(io::Error::other)?;
+    let mut candidate = repo.treebuilder(Some(&chat)).map_err(io::Error::other)?;
+    for flag in [None, Some(b"false".as_slice()), Some(b"true".as_slice())] {
+        if let Some(value) = flag {
+            let oid = repo.blob(value).map_err(io::Error::other)?;
+            candidate
+                .insert("archive.json", oid, 0o100644)
+                .map_err(io::Error::other)?;
+        } else if chat.get_name("archive.json").is_some() {
+            candidate.remove("archive.json").map_err(io::Error::other)?;
+        }
+        let oid = candidate.write().map_err(io::Error::other)?;
+        if copy_id(reidentify(repo, oid, id, previous)?.0) == id {
+            return Ok(Some(oid));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn origin(repo: &Repository, chat: Oid) -> io::Result<Option<String>> {
@@ -114,18 +132,19 @@ pub(super) fn local_origin_update(
     here: Oid,
     there: Oid,
     target: &git2::Tree<'_>,
-) -> io::Result<Option<Oid>> {
+) -> io::Result<Option<(Oid, bool)>> {
     if !translated_origin(repo, base, there, target)? {
         return Ok(None);
     }
     let old = origin(repo, base)?.ok_or_else(invalid_bundle)?;
     let new = origin(repo, there)?.ok_or_else(invalid_bundle)?;
-    if reidentify(repo, base, &old, &new)?.0 != there {
-        return Ok(None);
-    }
+    let only_origin = reidentify(repo, base, &old, &new)?.0 == there;
     match origin(repo, here)? {
-        Some(id) if id == old => Ok(Some(reidentify(repo, here, &old, &new)?.0)),
-        Some(id) if id == new => Ok(Some(here)),
+        Some(id) if id == old => {
+            let linked = reidentify(repo, here, &old, &new)?.0;
+            Ok(Some((linked, !only_origin && linked != there)))
+        }
+        Some(id) if id == new && only_origin => Ok(Some((here, false))),
         _ => Ok(None),
     }
 }
@@ -183,6 +202,7 @@ pub(super) fn link_origins(
                     next: Some(next),
                     diverged: false,
                     relink: true,
+                    intermediate: false,
                     copy: None,
                     complete: false,
                 },

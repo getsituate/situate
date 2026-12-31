@@ -29,6 +29,7 @@ pub struct ChatSnapshot {
     pub(crate) tree: Oid,
     pub(crate) verified: Arc<VerifiedChats>,
     pub(crate) identities: Arc<identities::Identities>,
+    runtime: Option<Arc<Dir>>,
     digest: [u8; 32],
     pub(crate) length: u64,
 }
@@ -439,6 +440,11 @@ impl ChatTrees {
             tree,
             verified: Arc::new(verified),
             identities: Arc::new(identities),
+            runtime: crate::ai_storage::ConversationDevice::directory(
+                &storage.location,
+                &storage.dir,
+            )
+            .map_err(io::Error::other)?,
             length,
             digest,
         };
@@ -470,6 +476,12 @@ impl ChatSnapshot {
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
+    pub(crate) fn deleted_copy(&self, id: &str) -> io::Result<bool> {
+        self.runtime.as_ref().map_or(Ok(false), |dir| {
+            crate::conversation_history::device::deleted_copy(dir, id).map_err(io::Error::other)
+        })
+    }
+
     pub fn received_identity(&self, digest: &[u8; 32]) -> bool {
         let matches = |id: &String| {
             ring::digest::digest(&ring::digest::SHA256, id.as_bytes()).as_ref() == digest

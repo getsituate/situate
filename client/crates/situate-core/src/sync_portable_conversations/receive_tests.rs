@@ -518,30 +518,105 @@ fn receive_title_fork(archive: bool) {
 }
 
 #[test]
+fn deleting_a_preserved_copy_survives_publication_by_another_receiver() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let device =
+        || crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+    let runtime = device();
+    let local = a.storage();
+    let remote = b.storage();
+    let publisher = c.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    rename(&publisher, "retained", "Preserved");
+    let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+    for store in [&local, &remote] {
+        store.delete_conversation("retained").unwrap();
+        let change = step(&capture(store), &base, &edit).unwrap();
+        assert!(change.complete);
+        change.install(store, &ChatTrees::default()).unwrap();
+    }
+    let id = local.list_conversations_for_navigation().unwrap()[0]
+        .id
+        .clone();
+    local.delete_conversation(&id).unwrap();
+    drop(runtime);
+    let _reopened = device();
+    let published = capture(&remote);
+    edit.install(&published.open().unwrap()).unwrap();
+    let change = step(&capture(&local), &edit, &published).unwrap();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert!(
+        local
+            .list_conversations_for_navigation()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn an_independently_preserved_copy_keeps_its_local_archive_flag() {
+    archive_preserved_copy(false);
+    archive_preserved_copy(true);
+}
+
+fn archive_preserved_copy(append: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
     let local = a.storage();
     let remote = b.storage();
     let publisher = c.storage();
+    for store in [&local, &remote, &publisher] {
+        store.create_conversation("notes", "Notes").unwrap();
+    }
     let peer = ChatTrees::default();
     let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
-    publisher.delete_conversation("retained").unwrap();
+    publisher.delete_conversation("notes").unwrap();
     let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
     for store in [&local, &remote] {
-        rename(store, "retained", "Preserved");
+        rename(store, "notes", "Preserved");
         step(&capture(store), &base, &deleted)
             .unwrap()
             .install(store, &ChatTrees::default())
             .unwrap();
     }
-    local.set_conversation_archived("retained", true).unwrap();
+    local.set_conversation_archived("notes", true).unwrap();
+    if append {
+        let entry = crate::conversation_history::HistoryEntry::new(
+            "more",
+            None,
+            "message",
+            json!({"message":{"role":"user","timestamp":1,"content":"More"}}),
+        );
+        let revision = remote
+            .read_conversation_metadata("notes")
+            .unwrap()
+            .unwrap()
+            .revision;
+        remote
+            .append_conversation_entries("notes", revision, &[entry], Some("more"))
+            .unwrap();
+    }
     let published = capture(&remote);
     deleted.install(&published.open().unwrap()).unwrap();
     let change = step(&capture(&local), &deleted, &published).unwrap();
     change.install(&local, &ChatTrees::default()).unwrap();
-    assert!(local.conversation_archived_unlocked("retained").unwrap());
+    assert!(local.conversation_archived_unlocked("notes").unwrap());
+    if append {
+        assert_eq!(
+            local
+                .read_conversation_metadata("notes")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("more")
+        );
+    }
 }
 
 #[test]
@@ -706,6 +781,15 @@ fn deleting_an_installed_alias_does_not_restore_the_copy_during_a_partial_receiv
 
 #[test]
 fn a_local_continuation_follows_a_remotely_preserved_origin() {
+    receive_relinked_origin(false);
+}
+
+#[test]
+fn divergent_continuations_follow_the_preserved_origin() {
+    receive_relinked_origin(true);
+}
+
+fn receive_relinked_origin(diverge: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let c = Fixture::new();
@@ -714,6 +798,7 @@ fn a_local_continuation_follows_a_remotely_preserved_origin() {
     let other = c.storage();
     for store in [&here, &remote, &other] {
         development_chat(store);
+        append_messages(store, ["shared".into()]);
     }
     let peer = ChatTrees::default();
     let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
@@ -724,6 +809,9 @@ fn a_local_continuation_follows_a_remotely_preserved_origin() {
         .unwrap()
         .install(&remote, &peer)
         .unwrap();
+    if diverge {
+        append_messages(&remote, ["remote".into()]);
+    }
     let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     base.install(&published.open().unwrap()).unwrap();
     append_messages(&here, ["local".into()]);
@@ -735,8 +823,33 @@ fn a_local_continuation_follows_a_remotely_preserved_origin() {
             break;
         }
     }
-    append_messages(&remote, ["local".into()]);
-    assert_eq!(capture(&here).digest(), capture(&remote).digest());
+    if diverge {
+        let chats = here.list_conversations_for_navigation().unwrap();
+        let parent = &chats.iter().find(|c| c.title == "Preserved").unwrap().id;
+        let mut tips = Vec::new();
+        for chat in chats.iter().filter(|chat| chat.development.is_some()) {
+            assert_eq!(
+                chat.development
+                    .as_ref()
+                    .unwrap()
+                    .origin_conversation_id
+                    .as_ref(),
+                Some(parent)
+            );
+            tips.push(
+                here.read_conversation_metadata(&chat.id)
+                    .unwrap()
+                    .unwrap()
+                    .selected_entry_id
+                    .unwrap(),
+            );
+        }
+        tips.sort();
+        assert_eq!(tips, ["local", "remote"]);
+    } else {
+        append_messages(&remote, ["local".into()]);
+        assert_eq!(capture(&here).digest(), capture(&remote).digest());
+    }
 }
 
 #[test]
