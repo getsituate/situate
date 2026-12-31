@@ -296,6 +296,34 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
         assert_eq!(receipt.after, installed.digest());
     }
     assert_eq!(snapshot(&local), snapshot(&remote));
+    let c = Fixture::new();
+    let offline = c.storage();
+    development_chat(&offline);
+    append_messages(&offline, ["start".into()]);
+    append_messages(&offline, ["offline".into()]);
+    let published = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let fork =
+        step(&capture(&offline), &base, &published).expect("retain the offline continuation");
+    let other = fork.copy_details().unwrap().0.to_owned();
+    fork.install(&offline, &ChatTrees::default()).unwrap();
+    for (chat, tip) in [(DEVELOPMENT, "offline"), (&other, "two")] {
+        assert_eq!(
+            offline
+                .read_conversation_metadata(chat)
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some(tip)
+        );
+    }
+    assert_eq!(
+        offline
+            .read_conversation_entry(&other, "rename-entry")
+            .unwrap()
+            .as_ref(),
+        Some(&action)
+    );
     let writer = open_records(&branch, "writer").unwrap();
     let peer = ChatTrees::default();
     let prior = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
@@ -320,7 +348,12 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
         .unwrap();
     let merged = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     assert_eq!(capture(&local).digest(), merged.digest());
+    append_messages(&writer, ["without-rename".into()]);
+    let independent = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
     append_messages(&local, ["left".into()]);
+    let other =
+        step(&capture(&local), &later, &independent).expect("split across a detached rename");
+    assert!(other.copy_details().is_some());
     append_messages(&remote, ["right".into()]);
     let incoming = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
     let fork = step(&capture(&local), &merged, &incoming)
@@ -2737,6 +2770,20 @@ fn multiple_deletions_leave_a_local_addition_and_skip_a_shared_deletion() {
 
 #[test]
 fn a_later_publication_advances_the_preserved_continuation_in_place() {
+    receive_later_turn(false, false);
+}
+
+#[test]
+fn an_archived_copy_receives_later_turns_without_a_duplicate() {
+    receive_later_turn(true, false);
+}
+
+#[test]
+fn a_renamed_copy_receives_later_turns_without_a_duplicate() {
+    receive_later_turn(false, true);
+}
+
+fn receive_later_turn(archive: bool, renamed: bool) {
     let a = Fixture::new();
     let b = Fixture::new();
     let local = a.storage();
@@ -2753,6 +2800,12 @@ fn a_later_publication_advances_the_preserved_continuation_in_place() {
     let change = step(&capture(&local), &base, &first).unwrap();
     let copy = change.copy_details().unwrap().0.to_owned();
     change.install(&local, &ChatTrees::default()).unwrap();
+    if archive {
+        local.set_conversation_archived(&copy, true).unwrap();
+    }
+    if renamed {
+        rename(&local, &copy, "Updated");
+    }
     let mut previous = first.clone();
     for id in ["second", "third"] {
         append_messages(&remote, [id.into()]);
@@ -2800,7 +2853,14 @@ fn a_later_publication_advances_the_preserved_continuation_in_place() {
             .expect("retain the same continuation after skipping a publication");
         assert_eq!(result.copy_details().unwrap().0, copy);
         result.install(&skipped, &ChatTrees::default()).unwrap();
-        assert_eq!(snapshot(&skipped), snapshot(&local));
+        if archive {
+            skipped.set_conversation_archived(&copy, true).unwrap();
+        }
+        if renamed {
+            assert_eq!(record.title, "Updated");
+        } else {
+            assert_eq!(snapshot(&skipped), snapshot(&local));
+        }
         previous = next;
     }
 }

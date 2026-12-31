@@ -141,9 +141,17 @@ pub(super) fn preserved_continuation(
         if target.get_name(&copy).is_some() {
             continue;
         }
+        let installed = installed.id();
+        let original = reidentify(repo, base, id, &copy)?.0;
         let (next, title) = reidentify(repo, incoming, id, &copy)?;
-        if installed.id() == next || installed.id() == reidentify(repo, base, id, &copy)?.0 {
-            return Ok(Some((copy, installed.id(), next, title)));
+        if installed == next || installed == original {
+            return Ok(Some((copy, installed, next, title)));
+        }
+        if let Some(archived) =
+            merge_archive(repo, original, installed, next).map_err(io::Error::other)?
+            && let Some(merged) = metadata::merge_title(repo, original, installed, next, archived)?
+        {
+            return Ok(Some((copy, installed, merged, title)));
         }
     }
     Ok(None)

@@ -210,27 +210,35 @@ fn divergent_child(
     } else {
         // Both graphs have already verified parent-before-child ordering.
         // The last shared line can be a receipt on an unselected sibling.
-        let Some(parent) = first_left.parent_id.clone() else {
+        let first = if super::addition::rename_action(&first_left) {
+            &first_right
+        } else {
+            &first_left
+        };
+        let Some(parent) = first.parent_id.clone() else {
             return Ok(None);
         };
         Some(parent)
     };
-    let child = first_left.id.clone();
     let mut seen = std::collections::HashSet::new();
-    if linear_tail(
+    let child = linear_tail(
         first_left,
         left,
         parent.as_deref(),
         old.selected_entry_id.as_deref(),
         |id| seen.insert(id.to_owned()),
-    )? && linear_tail(
-        first_right,
-        right,
-        parent.as_deref(),
-        incoming.selected_entry_id.as_deref(),
-        |id| !seen.contains(id),
-    )? {
-        Ok(Some(child))
+    )?;
+    if child.is_some()
+        && linear_tail(
+            first_right,
+            right,
+            parent.as_deref(),
+            incoming.selected_entry_id.as_deref(),
+            |id| !seen.contains(id),
+        )?
+        .is_some()
+    {
+        Ok(child)
     } else {
         Ok(None)
     }
@@ -242,15 +250,21 @@ fn linear_tail(
     parent: Option<&str>,
     tip: Option<&str>,
     mut accept: impl FnMut(&str) -> bool,
-) -> io::Result<bool> {
+) -> io::Result<Option<String>> {
     let mut previous = parent.map(str::to_owned);
+    let mut child = None;
     loop {
-        if entry.parent_id != previous || !accept(&entry.id) {
-            return Ok(false);
+        if !accept(&entry.id) {
+            return Ok(None);
         }
-        previous = Some(entry.id);
+        if entry.parent_id == previous {
+            child.get_or_insert_with(|| entry.id.clone());
+            previous = Some(entry.id);
+        } else if !super::addition::rename_action(&entry) {
+            return Ok(None);
+        }
         let Some(line) = lines.next()? else {
-            return Ok(previous.as_deref() == tip);
+            return Ok(child.filter(|_| previous.as_deref() == tip));
         };
         entry = serde_json::from_slice(line).map_err(|_| invalid())?;
     }
