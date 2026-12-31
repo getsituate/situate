@@ -362,15 +362,23 @@ fn refresh_gate(state: &Ai, scope: &str, id: &str) -> Result<std::sync::Arc<Refr
     Ok(gate)
 }
 
+#[derive(Debug, PartialEq)]
+enum RefreshResult {
+    Changed,
+    Unchanged,
+    Failed,
+}
+
 fn persist_refresh(
     storage: &Storage,
     keys: &impl KeyStore,
     record: &Record,
     connection: &mut Connection,
     observed: Catalog,
-) -> Result<bool, String> {
+) -> Result<RefreshResult, String> {
     ensure_unchanged(storage, record)?;
     let observed = checked(observed)?;
+    let failed = observed.source == Source::Unknown;
     let snapshot = if connection.catalog_key.is_none() {
         Some(credential_snapshot(storage, connection, keys)?)
     } else {
@@ -385,7 +393,7 @@ fn persist_refresh(
         None
     };
     let previous = self::observed(connection);
-    if observed.source == Source::Unknown {
+    if failed {
         connection.catalog.get_or_insert_default().checked_at = observed.checked_at;
     } else {
         connection.catalog = Some(observed);
@@ -401,7 +409,13 @@ fn persist_refresh(
     let changed = saved.source != previous.source
         || saved.models != previous.models
         || saved.selectable != previous.selectable;
-    Ok(changed)
+    Ok(if failed {
+        RefreshResult::Failed
+    } else if changed {
+        RefreshResult::Changed
+    } else {
+        RefreshResult::Unchanged
+    })
 }
 
 fn refresh_catalog(
@@ -439,7 +453,7 @@ fn refresh_catalog(
     let keys = OsKeys(app.clone());
     let token = CancellationToken::new();
     let gate = || tauri::async_runtime::block_on(state.credential_guard(scope, &token));
-    let (permit, lock, snapshot, expired) = {
+    let (permit, lock, snapshot) = {
         let permit = gate()?;
         let (storage, lock, connection) =
             with_authorization_session(app, window, session, |location| {
@@ -504,7 +518,7 @@ fn refresh_catalog(
                 Ok((record, connection))
             })
         });
-        (permit, lock, snapshot, expired)
+        (permit, lock, snapshot)
     };
     native_model::publish_renewal(
         lock,
@@ -517,13 +531,16 @@ fn refresh_catalog(
                 let storage = storage(app, location)?;
                 let _lock = storage.lock_credentials()?;
                 let _preferences = storage.lock_preferences()?;
-                let changed = persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
+                let result = persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
+                if manual && result == RefreshResult::Failed {
+                    return Err("ai.models.lookupFailed".into());
+                }
                 let status = state.connection_status(&storage, scope, &connection)?;
-                Ok(Some((status, changed)))
+                Ok(Some((status, result == RefreshResult::Changed)))
             })
         },
         || {
-            if expired {
+            if manual {
                 let _ = app.emit_to(window, "ai-models-changed", scope);
             }
         },

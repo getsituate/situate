@@ -576,6 +576,10 @@ test("a catalog change during save reloads thinking for the new recommended mode
   await flushPromises();
   await wrapper.get("[id^='settings-inline-']").setValue(true);
   await flushPromises();
+  expect(invoke).toHaveBeenCalledWith(
+    "ai_settings_save",
+    expect.objectContaining({ preserveChat: true }),
+  );
   expect(workspaceAiSettings(scope).state.settings).toEqual(updated);
 });
 
@@ -901,20 +905,16 @@ test("explicit refresh failure keeps the saved model but offers no unobserved mo
     },
   };
   vi.mocked(invoke).mockResolvedValue(saved);
-  const failed: Status = {
-    ...initial,
-    catalog: { source: "unknown", models: [] },
-  };
   const recovered: Status = {
     ...initial,
     catalog: { source: "provider", models: ["gpt-4o-mini"] },
   };
   vi.mocked(refreshModels)
-    .mockResolvedValueOnce(failed)
+    .mockRejectedValueOnce("ai.models.lookupFailed")
     .mockResolvedValueOnce(recovered);
   vi.mocked(getStatus)
     .mockResolvedValueOnce(initial)
-    .mockResolvedValueOnce(failed)
+    .mockResolvedValueOnce(initial)
     .mockResolvedValueOnce(recovered);
   const wrapper = mount(AiSettings, {
     props: { workspaceScope: "discovery-refresh" },
@@ -923,14 +923,14 @@ test("explicit refresh failure keeps the saved model but offers no unobserved mo
   await wrapper.get(".model-discovery button").trigger("click");
   await flushPromises();
   expect(refreshModels).toHaveBeenCalledWith("discovery-refresh", "work");
-  expect(wrapper.get(".model-discovery [role=alert]").text()).toBe(
+  expect(wrapper.get("dialog[open] [role=alert]").text()).toBe(
     "⟦ai.models.lookupFailed⟧",
   );
   expect(
-    wrapper.findAll(
-      '[id^=settings-chat-model-] + select option[value="recommended"], [id^=settings-comment-model-] + select option[value="recommended"]',
-    ),
-  ).toHaveLength(0);
+    wrapper
+      .find('[id^=settings-chat-model-] + select option[value="gpt-6.1-sol"]')
+      .exists(),
+  ).toBe(true);
   expect(
     wrapper.get("[id^='settings-chat-model-']").attributes("disabled"),
   ).toBeUndefined();
@@ -952,7 +952,7 @@ test("explicit refresh failure keeps the saved model but offers no unobserved mo
       .get<HTMLButtonElement>("[id^='settings-chat-model-']")
       .attributes("data-value"),
   ).toBe("gpt-6.1-sol");
-  expect(refreshChat).toHaveBeenCalledTimes(2);
+  expect(refreshChat).toHaveBeenCalledTimes(1);
   expect(
     vi
       .mocked(invoke)

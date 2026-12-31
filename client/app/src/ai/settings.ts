@@ -69,8 +69,13 @@ export function workspaceAiSettings(scope: string, connectionId?: string) {
     const request = ++revision;
     state.saving = true;
     try {
+      const preserveChat =
+        settings.chat?.model === "recommended" &&
+        state.settings.chat?.model === "recommended" &&
+        settings.chat.thinking === state.settings.chat.thinking;
       const saved = await invoke<WorkspaceAiSettings>("ai_settings_save", {
         scope,
+        ...(preserveChat ? { preserveChat } : {}),
         ...(connectionId ? { connectionId } : {}),
         settings,
       });

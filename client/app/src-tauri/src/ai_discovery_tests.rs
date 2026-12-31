@@ -1492,7 +1492,10 @@ fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
             observed,
         )
         .unwrap();
-        assert_eq!(changed, notify);
+        assert_eq!(changed == RefreshResult::Changed, notify);
+        if !notify {
+            assert_eq!(changed, RefreshResult::Failed);
+        }
         let stored = catalog(&workspace.load(&id));
         assert_eq!(stored.models, expected);
         assert!(!due(&stored, unix_seconds()));
@@ -1810,7 +1813,15 @@ async fn caches_are_encrypted_per_connection_and_failure_or_reauth_preserves_exp
     )
     .await;
     assert_eq!(observed, Catalog::default());
-    let result = store_observation(&storage, &workspace.keys, &mut first, observed).unwrap();
+    let record = capture_record(&storage, &first).unwrap();
+    let attempt =
+        persist_refresh(&storage, &workspace.keys, &record, &mut first, observed).unwrap();
+    assert_eq!(attempt, RefreshResult::Failed);
+    let result = status(
+        &storage,
+        &workspace.load(&first_id),
+        ConnectionAccess::default(),
+    );
     assert!(result.available);
     assert_eq!(result.catalog.source, Source::Account);
     assert_eq!(result.catalog.models, ["gpt-4o-mini"]);
@@ -2053,6 +2064,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(initial.clone()).unwrap(),
+        false,
     )
     .unwrap();
     connection.catalog = Some(Catalog {
@@ -2081,6 +2093,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
+        false,
     )
     .unwrap();
     toggled["generatedComments"] = json!(false);
@@ -2088,6 +2101,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
+        false,
     )
     .unwrap();
     assert_eq!(serde_json::to_value(saved).unwrap(), toggled);
@@ -2102,7 +2116,8 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
             model::save_current_settings(
                 &storage,
                 &connection,
-                serde_json::from_value(changed).unwrap()
+                serde_json::from_value(changed).unwrap(),
+                false
             )
             .err()
             .as_deref(),
@@ -2119,7 +2134,8 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         model::save_current_settings(
             &storage,
             &connection,
-            serde_json::from_value(toggled).unwrap()
+            serde_json::from_value(toggled).unwrap(),
+            false
         )
         .is_ok()
     );

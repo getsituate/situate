@@ -88,7 +88,7 @@ fn preview_inherits_workspace_preferences_without_creating_a_conversation_or_pre
     let connection = fixture.connect();
     let mut defaults = settings(&storage, &connection.config).unwrap();
     defaults.chat.as_mut().unwrap().thinking = "high".into();
-    save_current_settings(&storage, &connection, defaults).unwrap();
+    save_current_settings(&storage, &connection, defaults, false).unwrap();
     let before = file_snapshot(fixture.root.path());
 
     let status = preview_conversation_status(
@@ -112,7 +112,7 @@ fn preview_inherits_workspace_preferences_without_creating_a_conversation_or_pre
     let mut defaults = settings(&storage, &connection.config).unwrap();
     defaults.chat.as_mut().unwrap().model = "gpt-4o-mini".into();
     defaults.chat.as_mut().unwrap().thinking = "recommended".into();
-    save_current_settings(&storage, &connection, defaults).unwrap();
+    save_current_settings(&storage, &connection, defaults, false).unwrap();
     let before = file_snapshot(fixture.root.path());
     let status = preview_conversation_status(
         &storage,
@@ -136,7 +136,7 @@ fn preview_overrides_use_the_conversation_policy_without_writing_files() {
     let connection = fixture.connect();
     let mut defaults = settings(&storage, &connection.config).unwrap();
     defaults.chat.as_mut().unwrap().thinking = "high".into();
-    save_current_settings(&storage, &connection, defaults).unwrap();
+    save_current_settings(&storage, &connection, defaults, false).unwrap();
     let before = file_snapshot(fixture.root.path());
     let preview = |model: Option<&str>, thinking: Option<&str>| {
         preview_conversation_status(
@@ -271,7 +271,7 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
     let record = storage.create_conversation("one", "").unwrap();
     let mut defaults = settings(&storage, config).unwrap();
     defaults.chat.as_mut().unwrap().thinking = "high".into();
-    let saved = save_current_settings(&storage, &connection, defaults.clone()).unwrap();
+    let saved = save_current_settings(&storage, &connection, defaults.clone(), false).unwrap();
     assert_eq!(saved.chat.as_ref().unwrap().model, "recommended");
     assert_eq!(saved.chat.as_ref().unwrap().thinking, "high");
     assert_eq!(
@@ -341,12 +341,12 @@ fn thinking_is_remembered_per_concrete_model_and_recommended_is_distinct_from_in
         thinking: "recommended".into(),
         catalog_revision: None,
     });
-    save_current_settings(&storage, &connection, defaults.clone()).unwrap();
+    save_current_settings(&storage, &connection, defaults.clone(), false).unwrap();
     defaults.chat.as_mut().unwrap().model = "gpt-6.1-sol".into();
-    let restored = save_current_settings(&storage, &connection, defaults.clone()).unwrap();
+    let restored = save_current_settings(&storage, &connection, defaults.clone(), false).unwrap();
     assert_eq!(restored.chat.unwrap().thinking, "high");
     defaults.chat.as_mut().unwrap().thinking = "recommended".into();
-    let explicit = save_current_settings(&storage, &connection, defaults).unwrap();
+    let explicit = save_current_settings(&storage, &connection, defaults, false).unwrap();
     assert_eq!(explicit.chat.unwrap().thinking, "recommended");
     assert_eq!(snapshot.thinking, "low");
     assert_eq!(
@@ -443,7 +443,7 @@ fn override_settings_remain_usable_after_the_workspace_default_is_removed() {
     let mut defaults = load_connection_settings(&storage, &fixture.keys, Some(a_id)).unwrap();
     defaults.show_inline_model = true;
     defaults.show_context_usage = true;
-    save_current_settings(&storage, &a, defaults).unwrap();
+    save_current_settings(&storage, &a, defaults, false).unwrap();
     let reopened = load_connection_settings(&fixture.storage(), &fixture.keys, Some(a_id)).unwrap();
     assert!(reopened.show_inline_model);
     assert!(reopened.show_context_usage);
@@ -460,7 +460,7 @@ fn one_shot_model_override_leaves_the_workspace_default_and_storage_untouched() 
     let storage = fixture.storage();
     let mut defaults = settings(&storage, &connection.config).unwrap();
     defaults.chat.as_mut().unwrap().model = "gpt-4o-mini".into();
-    save_current_settings(&storage, &connection, defaults).unwrap();
+    save_current_settings(&storage, &connection, defaults, false).unwrap();
     let before = file_snapshot(fixture.root.path());
 
     assert_eq!(admit_prompt_model(&storage, &connection, None).unwrap().model, "gpt-4o-mini");
@@ -501,6 +501,29 @@ fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     state.admit_connection("scope", &a).unwrap();
 }
 #[test]
+fn unrelated_edits_preserve_thinking_when_the_recommended_model_changes_before_save() {
+    let fixture = Fixture::new();
+    let storage = fixture.storage();
+    let mut connection = fixture.connect();
+    let mut edit = settings(&storage, &connection.config).unwrap();
+    edit.chat.as_mut().unwrap().thinking = "high".into();
+    save_current_settings(&storage, &connection, edit.clone(), false).unwrap();
+    connection.catalog = Some(discovery::Catalog {
+        source: discovery::Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Default::default()
+    });
+    let mut current = settings_for_catalog(&storage, &connection.config, &discovery::catalog(&connection)).unwrap();
+    current.chat.as_mut().unwrap().thinking = "off".into();
+    save_current_settings(&storage, &connection, current, false).unwrap();
+    edit.show_inline_model = true;
+    let saved = save_current_settings(&storage, &connection, edit, true).unwrap();
+    assert!(saved.show_inline_model);
+    assert_eq!(saved.chat.unwrap().thinking, "off");
+    assert_eq!(inherited_thinking(&storage, &connection.config, "gpt-4o-mini").unwrap(), "off");
+}
+
+#[test]
 fn recommendations_follow_observation_but_explicit_choices_never_fall_back() {
     let fixture = Fixture::new();
     let storage = fixture.storage();
@@ -508,7 +531,7 @@ fn recommendations_follow_observation_but_explicit_choices_never_fall_back() {
     storage.create_conversation("one", "").unwrap();
     let mut defaults = settings(&storage, &connection.config).unwrap();
     defaults.chat.as_mut().unwrap().thinking = "high".into();
-    save_current_settings(&storage, &connection, defaults).unwrap();
+    save_current_settings(&storage, &connection, defaults, false).unwrap();
     let before = read_settings_bytes(&storage, &connection.config).unwrap();
     connection.catalog = Some(discovery::Catalog {
         source: discovery::Source::Account,
