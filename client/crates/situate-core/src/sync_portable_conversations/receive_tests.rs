@@ -2480,6 +2480,23 @@ fn a_large_incoming_draft_round_trips_through_a_longer_physical_alias() {
         reopened.stream_digest().unwrap(),
         target.stream_digest().unwrap()
     );
+    let edited = input.replacen('a', "b", 1);
+    for (store, id) in [(&local, physical.as_str()), (&remote, DEVELOPMENT)] {
+        let mut metadata = store.read_conversation_metadata(id).unwrap().unwrap();
+        metadata.legacy_draft.as_mut().unwrap()["text"] = json!(edited);
+        store
+            .update_conversation_metadata(&metadata, metadata.revision)
+            .unwrap();
+    }
+    assert_eq!(
+        a.storage()
+            .read_conversation(&physical)
+            .unwrap()
+            .unwrap()
+            .draft,
+        edited
+    );
+    assert_eq!(snapshot(&local).digest(), snapshot(&remote).digest());
 }
 
 #[test]
@@ -2827,7 +2844,14 @@ fn multiple_deletions_leave_a_local_addition_and_skip_a_shared_deletion() {
 
 #[test]
 fn deletions_from_different_publications_converge_on_one_preserved_chat() {
-    for earlier_publishes in [true, false] {
+    for (earlier_publishes, archived) in [
+        (true, None),
+        (false, None),
+        (true, Some(true)),
+        (false, Some(true)),
+        (true, Some(false)),
+        (false, Some(false)),
+    ] {
         let a = Fixture::new();
         let b = Fixture::new();
         let c = Fixture::new();
@@ -2877,26 +2901,45 @@ fn deletions_from_different_publications_converge_on_one_preserved_chat() {
             .find(|c| c.title == "Garden")
             .unwrap()
             .id;
+        let sender_id = sender
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.title == "Garden")
+            .unwrap()
+            .id;
+        match archived {
+            Some(true) => receiver.set_conversation_archived(&local, true).unwrap(),
+            Some(false) => sender.set_conversation_archived(&sender_id, true).unwrap(),
+            None => (),
+        }
         let published = capture(sender);
         let repo = published.open().unwrap();
         for tree in [&base, &first, &second] {
             tree.install(&repo).unwrap();
         }
-        let receive = capture(receiver)
-            .plan_batch(
-                repo.path(),
-                (
-                    second.tree,
-                    [second.tree, first.tree, base.tree].into_iter(),
-                ),
-                (published.tree, &published.verified),
-                &std::env::temp_dir(),
-                STREAM_LIMIT,
-                &[],
-            )
-            .unwrap()
-            .expect("recognize the published continuation");
-        receive.install(receiver, &ChatTrees::default()).unwrap();
+        for index in 0..2 {
+            let receive = capture(receiver)
+                .plan_batch(
+                    repo.path(),
+                    (
+                        second.tree,
+                        [second.tree, first.tree, base.tree].into_iter(),
+                    ),
+                    (published.tree, &published.verified),
+                    &std::env::temp_dir(),
+                    STREAM_LIMIT,
+                    &[],
+                )
+                .unwrap()
+                .expect("recognize the published continuation");
+            let done = receive.complete;
+            receive.install(receiver, &ChatTrees::default()).unwrap();
+            if done {
+                break;
+            }
+            assert_eq!(index, 0);
+        }
         assert_eq!(
             receiver
                 .list_conversations_for_navigation()
@@ -2907,6 +2950,13 @@ fn deletions_from_different_publications_converge_on_one_preserved_chat() {
             1
         );
         assert!(receiver.read_conversation(&local).unwrap().is_some());
+        assert_eq!(
+            receiver.conversation_archived_unlocked(&local).unwrap(),
+            archived.is_some()
+        );
+        if archived == Some(true) {
+            sender.set_conversation_archived(&sender_id, true).unwrap();
+        }
         assert_eq!(snapshot(receiver), snapshot(sender));
     }
 }

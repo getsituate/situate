@@ -112,7 +112,7 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
 }
 
 // Different deletion baselines can give the same continuation two IDs.
-// Only unpublished copies of this exact signed chat can share an identity.
+// Check the common signed version before reconciling later edits and archive flags.
 pub(super) fn equivalent_copies(
     repo: &Repository,
     id: &str,
@@ -146,10 +146,14 @@ pub(super) fn equivalent_copies(
             continue;
         }
         let expected = reidentify(repo, original, id, &copy)?.0;
-        if left.is_some_and(|entry| entry.id() == expected) {
+        if let Some(entry) = left
+            && stream::git_tree::retains_copy(repo, expected, entry.id())?
+        {
             here.get_or_insert_with(|| copy.clone());
         }
-        if right.is_some_and(|entry| entry.id() == expected) {
+        if let Some(entry) = right
+            && stream::git_tree::retains_copy(repo, expected, entry.id())?
+        {
             there.get_or_insert(copy);
         }
         if here.is_some() && there.is_some() {

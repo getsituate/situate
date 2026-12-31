@@ -380,15 +380,10 @@ impl ChatSnapshot {
         let mut pending = match next_chat(&repo, base, self, target, completed, publications)? {
             Some(Selection::Apply(change)) => change,
             Some(Selection::Confirm) => return self.confirm_step(limit),
-            Some(Selection::AlignCopy {
-                wire,
-                copy,
-                position,
-            }) => {
+            Some(Selection::AlignCopy { wire, copy }) => {
                 let mut step = deletion::keep_local(self, &wire, copy, parent, limit)?;
                 step.copy = None;
                 step.complete = step.after == target.1.fingerprint(target.0, limit)?.1;
-                step.received_chat = Some(position);
                 return Ok(Some(step));
             }
             None => return Ok(None),
@@ -614,11 +609,7 @@ fn merge_archive(
 
 enum Selection {
     Apply(PendingChat),
-    AlignCopy {
-        wire: String,
-        copy: String,
-        position: u32,
-    },
+    AlignCopy { wire: String, copy: String },
     Confirm,
 }
 
@@ -716,22 +707,18 @@ fn next_chat(
                         right,
                         publications.clone(),
                     )?
-                    && wire != copy
-                    && !local_has(&copy)
-                    && right.get_name(&wire).is_none()
                     && !received.contains(&copy)
-                    && snapshot.deleted_copy(&copy)?.is_none()
                 {
-                    let position = right
-                        .iter()
-                        .position(|chat| chat.name_bytes() == copy.as_bytes())
-                        .and_then(|index| u32::try_from(index).ok())
-                        .ok_or_else(invalid_bundle)?;
-                    return Ok(Some(Selection::AlignCopy {
-                        wire,
-                        copy,
-                        position,
-                    }));
+                    if wire == copy {
+                        shared_copies.insert(id.to_owned(), copy);
+                    } else if !local_has(&copy)
+                        && right.get_name(&wire).is_none()
+                        && snapshot.deleted_copy(&copy)?.is_none()
+                    {
+                        // Only align identities here. The next comparison still
+                        // needs to reconcile the copy against the signed base.
+                        return Ok(Some(Selection::AlignCopy { wire, copy }));
+                    }
                 }
             }
         }

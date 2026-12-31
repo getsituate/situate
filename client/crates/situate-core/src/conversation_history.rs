@@ -333,18 +333,21 @@ fn check_draft_size(storage: &Storage, value: &ConversationMetadata) -> Result<(
         .unwrap_or_default();
     #[cfg(not(any(target_vendor = "apple", windows)))]
     let _ = storage;
-    let expansion = |id: &str| {
+    let exported_len = |id: &str| {
         #[cfg(any(target_vendor = "apple", windows))]
         let wire = identities.wire(id);
         #[cfg(not(any(target_vendor = "apple", windows)))]
         let wire = id;
-        wire.len().max(36).saturating_sub(id.len())
+        wire.len().max(36)
     };
     let origin = value
         .development
         .as_ref()
         .and_then(|d| d.origin_conversation_id.as_deref());
-    if size + expansion(&value.id) + origin.map_or(0, expansion) > portable::MAX_METADATA {
+    let exported = size - value.id.len() - origin.map_or(0, str::len)
+        + exported_len(&value.id)
+        + origin.map_or(0, exported_len);
+    if size > portable::MAX_LOCAL_METADATA || exported > portable::MAX_METADATA {
         return Err("native.ai.conversation.tooLargeToSave".into());
     }
     Ok(())
@@ -352,7 +355,7 @@ fn check_draft_size(storage: &Storage, value: &ConversationMetadata) -> Result<(
 
 fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| INVALID)?;
-    if value.legacy_draft.is_some() && bytes.len() > portable::MAX_METADATA {
+    if value.legacy_draft.is_some() && bytes.len() > portable::MAX_LOCAL_METADATA {
         return Err("native.ai.conversation.tooLargeToSave".into());
     }
     replace_metadata_bytes(dir, &bytes)
