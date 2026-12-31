@@ -353,12 +353,12 @@ impl ConnectionAccess {
                 Blocked("native.ai.request.refreshing")
             }
             Some(RefreshBlock::Unconfirmed) => Blocked(REFRESH_UNCONFIRMED),
-            _ if matches!(self.issue, Some(AccessIssue::RequestRejected(id))
+            Some(RefreshBlock::Retryable) => Retryable,
+            None if matches!(self.issue, Some(AccessIssue::RequestRejected(id))
                 if id == connection.credential_fingerprint()) =>
             {
                 Blocked(REJECTED)
             }
-            Some(RefreshBlock::Retryable) => Retryable,
             None if matches!(self.issue, Some(AccessIssue::PreparationFailed(id))
                 if grant.is_some_and(|grant| grant.expired()) && id == connection.credential_fingerprint()) =>
             {
@@ -968,7 +968,10 @@ impl Ai {
         let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
         let state = states.entry((scope.into(), id.into())).or_default();
         let rejection = AccessIssue::RequestRejected(credential);
-        if state.generation != generation || state.issue == Some(rejection) {
+        if state.generation != generation
+            || state.renewal.upgrade().is_some()
+            || state.issue == Some(rejection)
+        {
             return Ok(false);
         }
         state.issue = Some(rejection);
@@ -2000,7 +2003,7 @@ fn credential_snapshot(
     let bytes = storage
         .load_captured_connection(keys, &manifest, &record)?
         .ok_or("native.ai.access.required")?;
-    if &connections::decode(storage, &bytes)? != connection {
+    if &connections::decode(storage, &bytes, true)? != connection {
         return Err("native.ai.access.changedDuringTurn".into());
     }
     Ok(CredentialSnapshot { manifest, record })

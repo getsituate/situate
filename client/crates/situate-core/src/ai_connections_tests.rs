@@ -167,6 +167,8 @@ fn inaccessible_catalog_cleanup_does_not_hold_the_publication_journal() {
     save(&storage, &keys, &first, None, "first", false);
     save(&storage, &keys, &other, None, "other", false);
     std::fs::create_dir(catalog_path(&storage, &first)).unwrap();
+    storage.forget_connection(&keys, &first).unwrap();
+    assert!(storage.load_connection(&keys, &first).unwrap().is_none());
     storage.remove_connection(&keys, Some(&first)).unwrap();
     let reopened = open(ws.path(), device.path());
     reopened.recover_connection_publication(&keys).unwrap();

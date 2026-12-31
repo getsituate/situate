@@ -895,6 +895,47 @@ fn http_rejection_only_blocks_the_credentials_that_the_provider_rejected() {
 }
 
 #[test]
+fn explicit_refresh_repairs_a_damaged_catalog_without_replacing_the_grant() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    let grant = storage
+        .load_connection(&workspace.keys, &id)
+        .unwrap()
+        .unwrap();
+    std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
+    let mut retry =
+        connections::read_for_discovery(&storage, &workspace.keys, Some(&id), true).unwrap();
+    assert!(store_observation(&storage, &workspace.keys, &mut retry, Catalog::default()).is_err());
+    assert_eq!(std::fs::read(workspace.cache_path(&id)).unwrap(), b"bad");
+    let list = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    store_observation(&storage, &workspace.keys, &mut retry, list).unwrap();
+    assert_eq!(workspace.load(&id).catalog.unwrap().models, ["gpt-4o-mini"]);
+    assert_eq!(
+        storage
+            .load_connection(&workspace.keys, &id)
+            .unwrap()
+            .unwrap(),
+        grant
+    );
+}
+
+#[test]
 fn reconnect_replaces_a_truncated_catalog_without_reading_it() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -1183,6 +1224,37 @@ async fn recovered_renewal_clears_the_warning_and_accepts_new_authentication_res
             )
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn overlapping_http_rejection_does_not_block_retry_after_transient_renewal_failure() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let credential = connection.credential_fingerprint();
+    workspace.save(&connection, false);
+    let result = native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&state, "garden"),
+        workspace.storage(),
+        connection,
+        CancellationToken::new(),
+        workspace.keys.clone(),
+        |_, _| async {
+            state.reject_request("garden", &id, 0, credential).unwrap();
+            Err(crate::openai_oauth::ERROR.into())
+        },
+    )
+    .await;
+    assert_eq!(result.err().as_deref(), Some(REFRESH_FAILED));
+    let saved = workspace.load(&id);
+    state.admit_connection("garden", &saved).unwrap();
+    let status = state.connection_status(&storage, "garden", &saved).unwrap();
+    assert!(status.available);
+    assert_eq!(status.reason.as_deref(), Some(REFRESH_FAILED));
 }
 
 #[tokio::test]

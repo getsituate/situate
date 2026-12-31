@@ -336,6 +336,11 @@
       });
       assert(admitted.actionId, "admission-identity");
       await progress("model-refresh");
+      const { config } = await invoke("ai_status", { scope });
+      await invoke("ai_check_model_catalog", {
+        scope,
+        connectionId: config.connectionId,
+      });
       await wait(async () => {
         const status = await invoke("ai_status", { scope });
         return (

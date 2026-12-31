@@ -219,17 +219,22 @@ fn due(catalog: &Catalog, now: u64) -> bool {
     })
 }
 
-pub(super) fn attach(connection: &mut Connection, mut observed: Catalog) -> Result<(), String> {
-    let checked = Some(unix_seconds());
-    observed.checked_at = checked;
-    if observed.source != Source::Unknown
-        && serde_json::to_vec(&observed).map_err(|_| KEY_ERROR)?.len()
-            <= situate_core::ai_storage::connections::CATALOG_BYTES
+fn checked(mut observed: Catalog) -> Result<Catalog, String> {
+    let checked_at = Some(unix_seconds());
+    observed.checked_at = checked_at;
+    if serde_json::to_vec(&observed).map_err(|_| KEY_ERROR)?.len()
+        > situate_core::ai_storage::connections::CATALOG_BYTES
     {
-        connection.catalog = Some(observed);
-    } else {
-        connection.catalog.get_or_insert_default().checked_at = checked;
+        return Ok(Catalog {
+            checked_at,
+            ..Catalog::default()
+        });
     }
+    Ok(observed)
+}
+
+pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(), String> {
+    connection.catalog = Some(checked(observed)?);
     Ok(())
 }
 pub(super) fn status(
@@ -306,7 +311,8 @@ pub async fn ai_check_model_catalog(
     connection_id: String,
 ) {
     let window = window.label().to_owned();
-    let Ok(session) = crate::workspaces::authorization_session(&app, &window, &scope) else {
+    let Ok(session) = crate::workspaces::authorization_session_async(&app, &window, &scope).await
+    else {
         return;
     };
     super::models_dev::refresh(&app);
@@ -341,16 +347,23 @@ fn persist_refresh(
     observed: Catalog,
 ) -> Result<bool, String> {
     ensure_unchanged(storage, record)?;
+    let observed = checked(observed)?;
     let snapshot = if connection.catalog_key.is_none() {
         Some(credential_snapshot(storage, connection, keys)?)
     } else {
-        if &connections::read(storage, keys, Some(&record.id))? != connection {
+        let rebuild = observed.source != Source::Unknown && connection.catalog.is_none();
+        if &connections::read_for_discovery(storage, keys, Some(&record.id), rebuild)? != connection
+        {
             return Err("native.ai.catalog.connectionChanged".into());
         }
         None
     };
     let previous = self::observed(connection);
-    attach(connection, observed)?;
+    if observed.source == Source::Unknown {
+        connection.catalog.get_or_insert_default().checked_at = observed.checked_at;
+    } else {
+        connection.catalog = Some(observed);
+    }
     if let Some(snapshot) = snapshot {
         connections::migrate_catalog(storage, connection)?;
         save_rotated_credentials(storage, keys, &snapshot, &connection.encoded()?)?;
@@ -383,7 +396,10 @@ fn refresh_catalog(
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
                 let lock = storage.lock_credentials()?;
-                let connection = load_connection_for_use(&storage, app, connection_id)?;
+                storage.upgrade_connection_for_use(&keys, connection_id)?;
+                let connection =
+                    connections::read_for_discovery(&storage, &keys, connection_id, manual)?;
+                connection.check_renewal()?;
                 Ok((storage, lock, connection))
             })?;
         let expired = connection

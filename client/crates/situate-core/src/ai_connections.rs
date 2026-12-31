@@ -1172,13 +1172,15 @@ impl Storage {
         self.authorize(&manifest)?;
         let Some(record) = manifest.connections.iter().find(|r| r.id == id) else {
             return if discarded {
-                self.remove_catalog(&manifest.workspace_id, id)
+                let _ = self.remove_catalog(&manifest.workspace_id, id);
+                Ok(())
             } else {
                 Err(MISSING.into())
             };
         };
         self.forget_record(keys, &manifest, record)?;
-        self.remove_catalog(&manifest.workspace_id, id)
+        let _ = self.remove_catalog(&manifest.workspace_id, id);
+        Ok(())
     }
     fn forget_record(
         &self,
@@ -1226,7 +1228,8 @@ impl Storage {
         let discarded = self.discard_connection_publication(keys, &id)?;
         if !manifest.connections.iter().any(|r| r.id == id) {
             return if discarded {
-                self.remove_catalog(&manifest.workspace_id, &id)
+                let _ = self.remove_catalog(&manifest.workspace_id, &id);
+                Ok(())
             } else {
                 Err(MISSING.into())
             };

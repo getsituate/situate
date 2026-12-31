@@ -955,8 +955,20 @@ test("a renewal notification retries an initially unreadable connection", async 
     selectedModel: null,
     modelError: null,
   });
+  vi.mocked(listConnections).mockResolvedValue([
+    {
+      config: { provider: "openai", endpoint: null, connectionId: "work" },
+      available: true,
+      reason: null,
+      selectedModel: null,
+      modelError: null,
+    },
+  ]);
   const wrapper = mount(AiSettings, { props: { workspaceScope: scope } });
   await flushPromises();
+  expect(wrapper.get(".settings-error button").text()).toContain(
+    "⟦localization.retry⟧",
+  );
   expect(
     wrapper.get("[id^='settings-inline-']").attributes("disabled"),
   ).toBeDefined();

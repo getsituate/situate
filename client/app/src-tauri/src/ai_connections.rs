@@ -369,15 +369,28 @@ pub(super) fn read(
     keys: &impl KeyStore,
     id: Option<&str>,
 ) -> Result<Connection, String> {
+    read_for_discovery(storage, keys, id, false)
+}
+
+pub(super) fn read_for_discovery(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    id: Option<&str>,
+    allow_rebuild: bool,
+) -> Result<Connection, String> {
     let bytes = match id {
         Some(id) => storage.load_connection(keys, id)?,
         None => storage.load(keys)?,
     }
     .ok_or("native.ai.access.required")?;
-    decode(storage, &bytes)
+    decode(storage, &bytes, allow_rebuild)
 }
 
-pub(super) fn decode(storage: &Storage, bytes: &[u8]) -> Result<Connection, String> {
+pub(super) fn decode(
+    storage: &Storage,
+    bytes: &[u8],
+    allow_rebuild: bool,
+) -> Result<Connection, String> {
     let mut connection = decode_connection(bytes)?;
     if let Some(key) = &connection.catalog_key {
         let id = connection
@@ -385,10 +398,17 @@ pub(super) fn decode(storage: &Storage, bytes: &[u8]) -> Result<Connection, Stri
             .connection_id
             .as_deref()
             .ok_or(KEY_ERROR)?;
-        connection.catalog = storage
-            .load_connection_catalog(id, key)?
-            .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| "native.ai.storage.invalid"))
-            .transpose()?;
+        let cached = storage.load_connection_catalog(id, key).and_then(|bytes| {
+            bytes
+                .map(|bytes| {
+                    serde_json::from_slice(&bytes).map_err(|_| "native.ai.storage.invalid".into())
+                })
+                .transpose()
+        });
+        connection.catalog = match cached {
+            Err(error) if allow_rebuild && error == "native.ai.storage.invalid" => None,
+            result => result?,
+        };
     }
     Ok(connection)
 }

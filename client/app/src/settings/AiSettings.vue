@@ -175,6 +175,10 @@ async function refresh(
   connectionsLoading.value = false;
   if (selected.status === "fulfilled") {
     status.value = selected.value;
+    if (!selected.value.config && selected.value.reason) {
+      statusError.value = true;
+      connectionError.value = selected.value.reason;
+    }
   } else {
     if (mode !== "saved") status.value = null;
     statusError.value = true;
