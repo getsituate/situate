@@ -403,13 +403,13 @@ impl ChatSnapshot {
             pending.id.clone_from(id);
         }
         let copy = copy.filter(|_| pending.current.is_none());
-        let images = if pending.id == original && pending.keeps_local_attachments(&repo)? {
-            &self.verified
+        let (images, source) = if pending.keeps_local_attachments(&repo)? {
+            (self.verified.as_ref(), &pending.id)
         } else {
-            target.1
+            (target.1, &original)
         };
         let Some(merged) = pending
-            .merge(&repo, self, images, &original)
+            .merge(&repo, self, images, source)
             .map_err(io::Error::other)?
         else {
             return Ok(None);
@@ -687,7 +687,7 @@ fn next_chat(
                 })
             })
         };
-        let compare_copies = left.as_ref().is_some_and(has_new_copy) && has_new_copy(right);
+        let compare_copies = has_new_copy(right);
         for original in prior.iter() {
             let id = original.name().map_err(|_| invalid_bundle())?;
             if !local_has(id) && right.get_name(id).is_none() {
@@ -697,19 +697,18 @@ fn next_chat(
                 {
                     shared_copies.insert(id.to_owned(), copy);
                 } else if compare_copies
-                    && let Some(local) = &left
                     && let Some((wire, copy)) = deletion::equivalent_copies(
                         repo,
                         id,
                         original.id(),
                         prior,
-                        local,
+                        (snapshot, left.as_ref()),
                         right,
                         publications.clone(),
                     )?
                     && !received.contains(&copy)
                 {
-                    if wire == copy {
+                    if wire == copy || !local_has(&wire) {
                         shared_copies.insert(id.to_owned(), copy);
                     } else if !local_has(&copy)
                         && right.get_name(&wire).is_none()
@@ -1126,7 +1125,7 @@ impl PendingChat {
         repo: &Repository,
         local: &ChatSnapshot,
         verified: &stream::git_tree::VerifiedChats,
-        original: &str,
+        source: &str,
     ) -> Result<Option<Oid>, git2::Error> {
         let here = repo.find_tree(local.tree)?;
         let subtree = |name| {
@@ -1156,7 +1155,7 @@ impl PendingChat {
         for name in local.verified.exclusive_attachments(&self.id) {
             images.remove(name)?;
         }
-        for (name, oid) in verified.attachments_for(original) {
+        for (name, oid) in verified.attachments_for(source) {
             if local_images
                 .as_ref()
                 .and_then(|tree| tree.get_name(name))

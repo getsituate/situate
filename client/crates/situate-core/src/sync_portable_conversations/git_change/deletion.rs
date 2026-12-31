@@ -118,7 +118,7 @@ pub(super) fn equivalent_copies(
     id: &str,
     original: Oid,
     prior: &git2::Tree<'_>,
-    local: &git2::Tree<'_>,
+    (snapshot, local): (&ChatSnapshot, Option<&git2::Tree<'_>>),
     target: &git2::Tree<'_>,
     publications: impl Iterator<Item = Oid>,
 ) -> io::Result<Option<(String, String)>> {
@@ -137,9 +137,14 @@ pub(super) fn equivalent_copies(
         if prior.get_name(&copy).is_some() {
             continue;
         }
-        let left = local.get_name(&copy);
+        let left = local.and_then(|tree| tree.get_name(&copy));
         let right = target.get_name(&copy);
-        if left.is_none() && right.is_none() {
+        let deleted = if left.is_none() && here.is_none() {
+            snapshot.deleted_copy(&copy)?
+        } else {
+            None
+        };
+        if left.is_none() && right.is_none() && deleted.is_none() {
             continue;
         }
         if !stream::git_tree::retains_copy(repo, version, original)? {
@@ -150,6 +155,11 @@ pub(super) fn equivalent_copies(
             && stream::git_tree::retains_copy(repo, expected, entry.id())?
         {
             here.get_or_insert_with(|| copy.clone());
+        } else if let Some(deleted) = deleted {
+            let digest = stream::git_tree::copy_digest(repo, &copy, expected)?;
+            if deleted == digest || snapshot.installed_copy(&copy)? == Some(digest) {
+                here = Some(copy.clone());
+            }
         }
         if let Some(entry) = right
             && stream::git_tree::retains_copy(repo, expected, entry.id())?
