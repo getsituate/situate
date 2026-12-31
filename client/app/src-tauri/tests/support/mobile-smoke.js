@@ -419,7 +419,7 @@
     if (info.phase === "exercise") {
       await progress("worker-platform-probe");
       const pluginId = "portable-skill";
-      const checkSkill = (probePlatform, processes) =>
+      const checkPlugin = (selection, check) =>
         invoke("plugin_changes_check", {
           scope,
           conversation: "00000000-0000-4000-8000-000000000001",
@@ -427,17 +427,22 @@
           toolCallId: crypto.randomUUID(),
           request: {
             operation: "check",
-            changes: [{ pluginId, probePlatform }],
-            checks: [
-              {
-                pluginId,
-                processes,
-                script:
-                  "assert.equal(plugin.skill('skill.md'), 'Sort by date.');",
-              },
-            ],
+            changes: [selection],
+            checks: [{ pluginId: selection.pluginId, ...check }],
           },
         });
+      const checkSkill = (probePlatform, processes) =>
+        checkPlugin(
+          { pluginId, probePlatform },
+          {
+            processes,
+            fixtures: { files: { "note.txt": "Test note" } },
+            script: `
+              assert.equal(plugin.skill('skill.md'), 'Sort by date.');
+              assert.equal((await host.files.read('note.txt')).text, 'Test note');
+            `,
+          },
+        );
       const unsupported = await checkSkill(true, [
         { executable: "/fixture/program", exitCode: 0, stdout: "", stderr: "" },
       ]);
@@ -449,7 +454,7 @@
       assert(
         probe.platformProbe === "ios" &&
           probe.passed &&
-          probe.results[0].assertions === 1 &&
+          probe.results[0].assertions === 2 &&
           !probe.checkId,
         "worker-platform-probe",
       );
@@ -458,8 +463,36 @@
         blocked.platformMismatch?.[0].pluginId === pluginId && !blocked.passed,
         "worker-platform-still-restricted",
       );
-      await progress("worker-sign-in");
       const worker = await descriptor();
+      const path = "ios-worker-effect.txt";
+      const before = (await file("read", { path })).document.version;
+      assert(before.text === "Synthetic iOS Worker effect\n", "worker-effect");
+      const trial = await checkPlugin(
+        { pluginId: worker.pluginId },
+        {
+          fixtures: { files: { [path]: "Trial" } },
+          script: `
+            const path = 'ios-worker-effect.txt';
+            assert.equal(await plugin.invokeExport('readEffect', {}), 'Trial');
+            const original = await host.files.read(path);
+            const saved = await host.files.write(path, 'Updated', original.revision);
+            assert.equal(saved.isError, false);
+            const edited = await host.files.edit({
+              path, expectedRevision: saved.change.afterRevision,
+              edits: [{oldText: 'Updated', newText: 'Edited'}],
+            });
+            assert.equal(edited.isError, false);
+            assert.equal(await plugin.invokeExport('readEffect', {}), 'Edited');
+          `,
+        },
+      );
+      assert(trial.passed && trial.checkId, "worker-file-check");
+      const after = (await file("read", { path })).document.version;
+      assert(
+        after.text === before.text && after.revision === before.revision,
+        "worker-file-isolation",
+      );
+      await progress("worker-sign-in");
       const signIn = await executor({
         operation: "invoke",
         pluginId: worker.pluginId,
