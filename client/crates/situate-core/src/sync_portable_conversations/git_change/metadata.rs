@@ -58,7 +58,39 @@ pub(super) fn merge_title(
             return with_archive(repo, source, archived, None).map(Some);
         }
     }
+    let merge_record =
+        |transcript, other: &ConversationMetadata, mut merged: ConversationMetadata| {
+            if merged != *other
+                || (transcript != local && merged.revision <= here.revision)
+                || (transcript != remote && merged.revision <= there.revision)
+            {
+                merged.revision = here
+                    .revision
+                    .max(there.revision)
+                    .checked_add(1)
+                    .ok_or_else(invalid_bundle)?;
+            }
+            with_archive(
+                repo,
+                transcript,
+                archived,
+                (merged != *other).then_some(merged),
+            )
+            .map(Some)
+        };
     let base_history = history(base)?;
+    // An edit reverted to the base still advances the revision. Keep the
+    // other side's changes, but never install them under an older revision.
+    for (tree, record, entries, changed, other) in [
+        (local, &here, local_history, remote, &there),
+        (remote, &there, remote_history, local, &here),
+    ] {
+        let mut unchanged = old.clone();
+        unchanged.revision = record.revision;
+        if tree != base && entries == base_history && unchanged == *record {
+            return merge_record(changed, other, other.clone());
+        }
+    }
     let (rename, other, transcript) = if local_history == remote_history
         && remote_history != base_history
         && there.title == old.title
@@ -85,22 +117,9 @@ pub(super) fn merge_title(
         return Ok(None);
     }
     let mut merged = other.clone();
-    if merged.title != rename.title || merged.title_input != rename.title_input {
-        merged.title.clone_from(&rename.title);
-        merged.title_input.clone_from(&rename.title_input);
-        merged.revision = here
-            .revision
-            .max(there.revision)
-            .checked_add(1)
-            .ok_or_else(invalid_bundle)?;
-    }
-    with_archive(
-        repo,
-        transcript,
-        archived,
-        (merged != *other).then_some(merged),
-    )
-    .map(Some)
+    merged.title.clone_from(&rename.title);
+    merged.title_input.clone_from(&rename.title_input);
+    merge_record(transcript, other, merged)
 }
 
 fn with_archive(

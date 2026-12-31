@@ -527,10 +527,9 @@ impl ChatSnapshot {
         })
     }
 
-    pub(crate) fn installed_copy(&self, id: &str, digest: [u8; 32]) -> io::Result<bool> {
-        self.runtime.as_ref().map_or(Ok(false), |dir| {
-            crate::conversation_history::device::installed_copy(dir, id, digest)
-                .map_err(io::Error::other)
+    pub(crate) fn installed_copy(&self, id: &str) -> io::Result<Option<[u8; 32]>> {
+        self.runtime.as_ref().map_or(Ok(None), |dir| {
+            crate::conversation_history::device::installed_copy(dir, id).map_err(io::Error::other)
         })
     }
 

@@ -458,6 +458,18 @@ fn open_chat(repo: &Repository, oid: Oid) -> io::Result<(String, Option<bool>, H
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn copy_digest(repo: &Repository, id: &str, oid: Oid) -> io::Result<[u8; 32]> {
+    let (metadata, archive, mut history) = open_chat(repo, oid)?;
+    let mut meter = Meter::new(io::sink());
+    let length = u64::from(history.length);
+    write_chat_header(&mut meter, id, &metadata, archive, length)?;
+    if io::copy(&mut history, &mut meter)? != length {
+        return Err(invalid());
+    }
+    Ok(meter.finish().1)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn empty_history(repo: &Repository, chat: Oid) -> io::Result<bool> {
     Ok(open_chat(repo, chat)?.2.length == 0)
 }

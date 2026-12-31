@@ -85,13 +85,14 @@ pub(super) fn published_title_fork(
     Ok(stream::git_tree::retains_copy(repo, expected, published.id())?.then_some(copy))
 }
 
-// The copy ID commits to the source tree, including its archive flag.
-// Try the three allowed flags without guessing from either device's revision.
+// Check the three archive states against the original alias or the
+// installation digest when no signed publication still contains the copy.
 pub(super) fn archive_base(
     repo: &Repository,
     tree: Oid,
     id: &str,
-    previous: &str,
+    previous: Option<&str>,
+    installed: Option<[u8; 32]>,
 ) -> io::Result<Option<Oid>> {
     let chat = repo.find_tree(tree).map_err(io::Error::other)?;
     let mut candidate = repo.treebuilder(Some(&chat)).map_err(io::Error::other)?;
@@ -105,7 +106,14 @@ pub(super) fn archive_base(
             candidate.remove("archive.json").map_err(io::Error::other)?;
         }
         let oid = candidate.write().map_err(io::Error::other)?;
-        if copy_id(reidentify(repo, oid, id, previous)?.0) == id {
+        if let Some(previous) = previous
+            && copy_id(reidentify(repo, oid, id, previous)?.0) == id
+        {
+            return Ok(Some(oid));
+        }
+        if let Some(installed) = installed
+            && stream::git_tree::copy_digest(repo, id, oid)? == installed
+        {
             return Ok(Some(oid));
         }
     }

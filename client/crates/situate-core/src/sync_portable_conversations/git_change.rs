@@ -675,15 +675,26 @@ fn next_chat(
             .or_else(|| copy_bases.get(id).copied());
         let previous = snapshot.identities.physical(id);
         if old.is_none()
-            && let Some(previous) = snapshot.identities.predecessor(id)
             && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
             && current != Some(there)
         {
-            if let Some(here) = current {
-                old = deletion::archive_base(repo, here, id, previous)?;
-            }
-            if old.is_none() {
-                old = deletion::archive_base(repo, there, id, previous)?;
+            let predecessor = snapshot.identities.predecessor(id);
+            let installed = if current.is_some() {
+                snapshot.installed_copy(id)?
+            } else {
+                None
+            };
+            if installed.is_some() && installed == verified.chat_digest(id) {
+                old = Some(there);
+            } else if installed.is_some() && installed == snapshot.verified.chat_digest(id) {
+                old = current;
+            } else if predecessor.is_some() || installed.is_some() {
+                for candidate in current.into_iter().chain([there]) {
+                    old = deletion::archive_base(repo, candidate, id, predecessor, installed)?;
+                    if old.is_some() {
+                        break;
+                    }
+                }
             }
         }
         let mut deleted_alias = current.is_none() && previous != id;
@@ -694,7 +705,7 @@ fn next_chat(
             && let Some(deleted) = snapshot.deleted_copy(id)?
         {
             if let Some(incoming) = verified.chat_digest(id)
-                && (incoming == deleted || snapshot.installed_copy(id, incoming)?)
+                && (incoming == deleted || snapshot.installed_copy(id)? == Some(incoming))
             {
                 confirm = true;
                 continue;

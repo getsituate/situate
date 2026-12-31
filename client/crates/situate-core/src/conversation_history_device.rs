@@ -280,14 +280,17 @@ pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, Stri
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-pub(crate) fn installed_copy(dir: &Dir, id: &str, digest: [u8; 32]) -> Result<bool, String> {
+pub(crate) fn installed_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, String> {
+    if copy_deletion_name(id).is_none() {
+        return Ok(None);
+    }
     let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
     let Some(mut input) = file(dir, &name, false, false)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut stored = [0; 32];
     input.read_exact(&mut stored).map_err(|_| INVALID)?;
-    Ok(stored == digest)
+    Ok(Some(stored))
 }
 
 fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {

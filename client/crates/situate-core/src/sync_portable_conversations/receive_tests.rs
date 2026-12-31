@@ -106,6 +106,41 @@ fn a_retained_draft_protects_the_chat_even_after_deletion_was_planned() {
 }
 
 #[test]
+fn a_repeated_matching_rename_accepts_a_continuation_at_a_lower_revision() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    rename(&local, DEVELOPMENT, "One");
+    rename(&local, DEVELOPMENT, "Two");
+    for store in [&local, &remote] {
+        rename(store, DEVELOPMENT, "Same title");
+    }
+    append_messages(&remote, ["remote".into()]);
+    let incoming = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let before = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    step(&capture(&local), &base, &incoming)
+        .expect("receive the continuation")
+        .install(&local, &ChatTrees::default())
+        .unwrap();
+    let after = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    assert!(after.revision > before.revision);
+    assert_eq!(after.selected_entry_id.as_deref(), Some("remote"));
+    assert_eq!(after.title, "Same title");
+}
+
+#[test]
 fn an_identical_rename_can_be_acknowledged_after_a_local_continuation() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -987,6 +1022,52 @@ fn receive_deleted_copy(skipped: bool, edited: bool, changed_before_deletion: bo
         assert_ne!(chats[0].id, id);
     } else {
         assert!(chats.is_empty());
+    }
+}
+
+#[test]
+fn an_archived_physical_copy_survives_an_intervening_deletion_publication() {
+    for advance in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let profile = tempfile::tempdir().unwrap();
+        let _device =
+            crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+        let local = a.storage();
+        let remote = b.storage();
+        let publisher = c.storage();
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        rename(&publisher, "retained", "Preserved");
+        let edit = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        for store in [&local, &remote] {
+            store.delete_conversation("retained").unwrap();
+            step(&capture(store), &base, &edit)
+                .unwrap()
+                .install(store, &ChatTrees::default())
+                .unwrap();
+        }
+        let id = local.list_conversations_for_navigation().unwrap()[0]
+            .id
+            .clone();
+        publisher.delete_conversation("retained").unwrap();
+        let deleted = peer.git_snapshot(&publisher, STREAM_LIMIT).unwrap();
+        local.set_conversation_archived(&id, true).unwrap();
+        if advance {
+            rename(&remote, &id, "New title");
+        }
+        let published = capture(&remote);
+        deleted.install(&published.open().unwrap()).unwrap();
+        step(&capture(&local), &deleted, &published)
+            .expect("merge the independently installed copy")
+            .install(&local, &ChatTrees::default())
+            .unwrap();
+        assert!(local.conversation_archived_unlocked(&id).unwrap());
+        assert_eq!(
+            local.read_conversation(&id).unwrap().unwrap().title,
+            if advance { "New title" } else { "Preserved" }
+        );
     }
 }
 
@@ -1998,6 +2079,57 @@ fn enter_development_after_split(transcript: bool) {
     );
     assert_eq!(uuid::Uuid::parse_str(&id).unwrap().to_string(), id);
     assert!(crate::conversation_store::Development::supports_conversation_id(&id));
+}
+
+#[test]
+fn reverting_a_draft_does_not_block_an_independent_mode_change() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let edit = |store: &Storage, text: &str| {
+        let mut meta = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        meta.legacy_draft = Some(json!({"text":text,"attachments":[],"references":[]}));
+        store
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap()
+    };
+    for store in [&local, &remote] {
+        development_chat(store);
+        edit(store, "Shared");
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    edit(&local, "Changed");
+    let reverted = edit(&local, "Shared");
+    let mut meta = remote
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    meta.set_active_development(None);
+    remote
+        .update_conversation_metadata(&meta, meta.revision)
+        .unwrap();
+    let here = capture(&local);
+    let there = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&here.open().unwrap()).unwrap();
+    for (store, ours, theirs) in [(&local, &here, &there), (&remote, &there, &here)] {
+        step(ours, &base, theirs)
+            .expect("merge the mode change")
+            .install(store, &ChatTrees::default())
+            .unwrap();
+        let result = store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        assert!(result.revision > reverted.revision);
+        assert!(result.active_development().is_none());
+        assert_eq!(result.legacy_draft, reverted.legacy_draft);
+    }
+    assert_eq!(capture(&local).digest(), capture(&remote).digest());
 }
 
 #[test]
