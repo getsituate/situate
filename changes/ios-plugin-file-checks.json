@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-plugin-file-checks",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Plugin checks in the iOS beta now read and update temporary files without using the workspace file provider. Desktop behavior is unchanged."
+}
