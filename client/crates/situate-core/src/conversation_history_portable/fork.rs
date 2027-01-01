@@ -75,9 +75,9 @@ pub(crate) fn stage_fork(
                 || metadata.title != incoming.title
                 || metadata.legacy_draft != incoming.legacy_draft)
             && if old.length <= next.length {
-                super::addition::matches_prefix(&mut old, &mut next)?
+                related_histories(&mut old, &mut next, &metadata)?
             } else {
-                super::addition::matches_prefix(&mut next, &mut old)?
+                related_histories(&mut next, &mut old, &incoming)?
             } {
             copy.clone()
         } else {
@@ -170,6 +170,17 @@ fn competing_origins(left: &ConversationMetadata, right: &ConversationMetadata) 
         && a.origin_conversation_id != b.origin_conversation_id
         && copy(&a.origin_conversation_id)
         && copy(&b.origin_conversation_id)
+}
+
+fn related_histories(
+    shorter: &mut stream::Chat,
+    longer: &mut stream::Chat,
+    before: &ConversationMetadata,
+) -> io::Result<bool> {
+    Ok(super::addition::matches_prefix(shorter, longer)?
+        || (shorter.length < longer.length
+            && super::addition::displaced_renames(shorter.lines()?, longer.lines()?, before)?
+                .is_some()))
 }
 
 fn divergent_child(

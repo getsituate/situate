@@ -2130,6 +2130,129 @@ fn submit_first(store: &Storage, chat: &str, id: &str) {
 }
 
 #[test]
+fn an_edited_draft_survives_a_submission_with_a_displaced_rename() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "shared",
+                "Garden",
+                "Before".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let action = crate::conversation_history::HistoryEntry::new(
+        "rename-entry",
+        None,
+        "action",
+        json!({"actionId":"rename","action":{"version":1,"type":"renameTitle","expected":"Garden","title":"My garden"}}),
+    );
+    let mut meta = local.read_conversation_metadata("shared").unwrap().unwrap();
+    local
+        .append_conversation_entries("shared", meta.revision, &[action], Some("rename-entry"))
+        .unwrap();
+    rename(&local, "shared", "My garden");
+    let renamed = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    submit_first(&remote, "shared", "Before");
+    let consumed = crate::conversation_history::HistoryEntry::new(
+        "consumed",
+        Some("Before".into()),
+        "inputStatus",
+        json!({"inputId":"Before","state":"consumed"}),
+    );
+    let answer = crate::conversation_history::HistoryEntry::new(
+        "reply",
+        Some("consumed".into()),
+        "message",
+        json!({"message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"timestamp":2,"stopReason":"stop","usage":null}}),
+    );
+    let submitted = remote
+        .read_conversation_metadata("shared")
+        .unwrap()
+        .unwrap();
+    remote
+        .append_conversation_entries(
+            "shared",
+            submitted.revision,
+            &[consumed, answer],
+            Some("reply"),
+        )
+        .unwrap();
+    let change =
+        step(&capture(&remote), &base, &renamed).expect("merge the rename with the submission");
+    assert!(change.copy_details().is_none());
+    change.install(&remote, &ChatTrees::default()).unwrap();
+    let published = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    renamed.install(&published.open().unwrap()).unwrap();
+    meta = local.read_conversation_metadata("shared").unwrap().unwrap();
+    meta.legacy_draft.as_mut().unwrap()["text"] = json!("Edited");
+    local
+        .update_conversation_metadata(&meta, meta.revision)
+        .unwrap();
+    let change = step(&capture(&local), &renamed, &published)
+        .expect("keep the edit alongside the submitted message");
+    let copy = change.copy_details().unwrap().0.to_owned();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(
+        local.read_conversation("shared").unwrap().unwrap().draft,
+        "Edited"
+    );
+    let submitted = local.read_conversation(&copy).unwrap().unwrap();
+    assert_eq!(submitted.title, "My garden");
+    assert_eq!(submitted.messages[0]["content"], "Before");
+    assert!(submitted.draft.is_empty());
+    let installed = capture(&local);
+    assert_eq!(
+        step(&installed, &renamed, &published).unwrap().after,
+        installed.digest()
+    );
+}
+
+#[test]
+fn receiving_a_recovered_draft_does_not_visit_older_publications() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let id = remote
+        .preserve_conversation_draft(
+            "retained",
+            json!({"text":"Copy","attachments":[],"references":[]}),
+        )
+        .unwrap();
+    let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let visits = std::cell::Cell::new(0);
+    let history = std::iter::once(base.tree)
+        .chain(std::iter::repeat_n(base.tree, 100).inspect(|_| visits.set(visits.get() + 1)));
+    let change = capture(&local)
+        .plan_batch(
+            published.open().unwrap().path(),
+            (base.tree, history),
+            (published.tree, &published.verified),
+            &std::env::temp_dir(),
+            STREAM_LIMIT,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    change.install(&local, &ChatTrees::default()).unwrap();
+    assert_eq!(local.read_conversation(&id).unwrap().unwrap().draft, "Copy");
+    assert_eq!(visits.get(), 0);
+}
+
+#[test]
 fn first_submissions_from_a_shared_draft_retain_both_messages() {
     let a = Fixture::new();
     let b = Fixture::new();

@@ -16,12 +16,23 @@ pub(super) fn is_copy_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|value| value.get_version_num() == 8)
 }
 
+// Only tree-derived copies need a search for the original signed edit.
+// The UUID tag is a lookup hint; matching still requires the full derived ID.
+const TREE_COPY_TAG: &[u8] = b"ct";
+
+fn may_have_tree_source(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|value| {
+        value.get_version_num() == 8 && value.as_bytes().starts_with(TREE_COPY_TAG)
+    })
+}
+
 // Both peers see the same edited tree, irrespective of which one deleted the chat.
 pub(super) fn copy_id(edited: Oid) -> String {
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     hash.update(b"situate-chat-delete-edit-v1");
     hash.update(edited.as_bytes());
-    let bytes = hash.finish().as_ref()[..16].try_into().expect("SHA-256");
+    let mut bytes: [u8; 16] = hash.finish().as_ref()[..16].try_into().expect("SHA-256");
+    bytes[..TREE_COPY_TAG.len()].copy_from_slice(TREE_COPY_TAG);
     uuid::Builder::from_custom_bytes(bytes)
         .into_uuid()
         .to_string()
@@ -162,7 +173,7 @@ pub(super) fn skipped_deletions(
             if candidates.is_empty()
                 || !tree.iter().any(|entry| {
                     entry.name().is_ok_and(|id| {
-                        is_copy_id(id)
+                        may_have_tree_source(id)
                             && local.get_name(id).is_none()
                             && target.is_none_or(|t| t.get_name(id).is_none())
                             && compared.insert(entry.id())
@@ -216,7 +227,12 @@ pub(super) fn copy_sources(
     let mut pending = std::collections::BTreeSet::new();
     for entry in target.iter() {
         let id = entry.name().map_err(|_| invalid_bundle())?;
-        if is_copy_id(id) && prior.is_none_or(|tree| tree.get_name(id).is_none()) {
+        if may_have_tree_source(id)
+            && prior.is_none_or(|tree| tree.get_name(id).is_none())
+            && local
+                .and_then(|tree| tree.get_name(id))
+                .is_none_or(|here| here.id() != entry.id())
+        {
             pending.insert(id.to_owned());
         }
     }
