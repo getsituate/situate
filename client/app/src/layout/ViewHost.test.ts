@@ -242,6 +242,64 @@ it("waits for the dictation result even when the native owner has just finished"
   );
 });
 
+it("recovers input after sync deletes a chat in a collapsed archive", async () => {
+  const target = { kind: "conversation", conversationId: "garden" } as const;
+  const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>
+    crypto.randomUUID(),
+  );
+  let deleted = false;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "layout_load")
+      return {
+        revision: "stored",
+        data: { version: 1, pinnedViews: [], layout },
+      };
+    if (command === "ai_conversations")
+      return !deleted && (args as { archived: boolean }).archived
+        ? [{ id: "garden", title: "Garden", revision: 1, archived: true }]
+        : [];
+    if (command === "ai_conversation_title") return deleted ? null : "Garden";
+    if (command === "ai_create_conversation") {
+      const { id, title, initial } = args as {
+        id: string;
+        title: string;
+        initial: { draft: string };
+      };
+      return {
+        id,
+        title,
+        version: 2,
+        revision: 0,
+        draft: initial.draft,
+        messages: [],
+        runtime: emptyRuntime(),
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace");
+  await inventory.refresh();
+  await inventory.setArchiveOpen(true);
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  expect(inventory.state.conversations[0]?.archived).toBe(true);
+  await inventory.setArchiveOpen(false);
+  workspaceChat("workspace", "garden").state.draft = "Before autosave";
+  deleted = true;
+  await inventory.refresh();
+  await flushPromises();
+  const navigation =
+    ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+  const next = navigation.entries[navigation.cursor]!.target;
+  if (next.kind !== "conversation" && next.kind !== "new-conversation")
+    throw new Error("Missing editor");
+  expect(next.conversationId).not.toBe("garden");
+  expect(workspaceChat("workspace", next.conversationId).state.draft).toBe(
+    "Before autosave",
+  );
+  await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+});
+
 it("recovers input after the originating tab has closed", async () => {
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "layout_load") return { revision: null, data: null };

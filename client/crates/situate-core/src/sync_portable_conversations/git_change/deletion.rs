@@ -59,7 +59,7 @@ pub(super) fn copy_incoming(
     Ok((copy, tree, title))
 }
 
-fn reidentify(
+pub(super) fn reidentify(
     repo: &Repository,
     edited: Oid,
     original: &str,
@@ -349,16 +349,15 @@ pub(super) fn preserved_continuation(
     if !stream::git_tree::retains_copy(repo, base, incoming)? {
         return Ok(None);
     }
-    let mut candidates = std::collections::BTreeSet::new();
-    candidates.insert(copy_id(base));
-    for root in publications {
-        if let Some(original) = published_chat(repo, root, id)?
-            && original != incoming
-        {
-            candidates.insert(copy_id(original));
+    let candidates = std::iter::once(Ok(Some(base)))
+        .chain(publications.map(|root| published_chat(repo, root, id)));
+    let mut checked = std::collections::BTreeSet::new();
+    for version in candidates {
+        let Some(version) = version? else { continue };
+        if !checked.insert(version) {
+            continue;
         }
-    }
-    for copy in candidates {
+        let copy = copy_id(version);
         let Some(installed) = local.get_name(&copy) else {
             continue;
         };

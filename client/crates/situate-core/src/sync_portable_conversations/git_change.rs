@@ -868,15 +868,21 @@ fn next_chat(
             Ok(deletion::copy_id(there))
         };
         if received.contains(id) {
-            if current.is_none()
-                && old.is_some()
-                && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
+            if let (None, Some(base), Some(there), Some(local), Some(target)) =
+                (current, old, remote, &left, &right)
             {
                 let copy = incoming_copy(there)?;
-                if left
-                    .as_ref()
-                    .is_some_and(|tree| entry(tree, &copy).is_some())
-                {
+                if local.get_name(&copy).is_some() {
+                    copies.insert(id.to_owned(), copy);
+                } else if let Some((copy, ..)) = deletion::preserved_continuation(
+                    repo,
+                    id,
+                    base,
+                    there,
+                    local,
+                    target,
+                    publications.clone(),
+                )? {
                     copies.insert(id.to_owned(), copy);
                 }
             }
@@ -1119,6 +1125,35 @@ fn next_chat(
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| invalid_bundle())?;
+        }
+        if change.current.is_none()
+            && let Some(next) = change.next
+            && let Some(origin) = deletion::origin(repo, next)?
+        {
+            // The assignment may arrive in a later publication without
+            // another change to its already preserved parent.
+            if !copies.contains_key(&origin)
+                && let (Some(local), Some(target)) = (&left, &right)
+                && local.get_name(&origin).is_none()
+                && let Some(parent) = entry(target, &origin)
+                && prior.as_ref().and_then(|tree| entry(tree, &origin)) == Some(parent)
+                && let Some((copy, ..)) = deletion::preserved_continuation(
+                    repo,
+                    &origin,
+                    parent,
+                    parent,
+                    local,
+                    target,
+                    publications.clone(),
+                )?
+            {
+                copies.insert(origin.clone(), copy);
+            }
+            if !change.diverged
+                && let Some(copy) = copies.get(&origin)
+            {
+                change.next = Some(deletion::reidentify(repo, next, &origin, copy)?.0);
+            }
         }
         if change.diverged && change.current.is_none() {
             let (id, tree, title) = deletion::copy_incoming(

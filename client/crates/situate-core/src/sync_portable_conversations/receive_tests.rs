@@ -693,6 +693,97 @@ fn a_later_publication_continues_a_locally_relinked_development_chat() {
 }
 
 #[test]
+fn a_new_assignment_follows_the_advanced_copy_after_reopening_the_batch() {
+    for (parent, separate) in [("000", false), ("zzz", false), ("000", true)] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let local = a.storage();
+        let remote = b.storage();
+        for store in [&local, &remote] {
+            store.create_conversation(parent, "Origin").unwrap();
+        }
+        let append = |id: &str| {
+            let metadata = remote.read_conversation_metadata(parent).unwrap().unwrap();
+            let entry = crate::conversation_history::HistoryEntry::new(
+                id,
+                metadata.selected_entry_id,
+                "message",
+                json!({"message":{"role":"user","timestamp":1,"content":id}}),
+            );
+            remote
+                .append_conversation_entries(parent, metadata.revision, &[entry], Some(id))
+                .unwrap();
+        };
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        local.delete_conversation(parent).unwrap();
+        append("first");
+        let first = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let keep = step(&capture(&local), &base, &first).unwrap();
+        let copy = keep.copy_details().unwrap().0.to_owned();
+        keep.install(&local, &ChatTrees::default()).unwrap();
+        append("second");
+        let prior = if separate {
+            let second = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+            step(&capture(&local), &first, &second)
+                .unwrap()
+                .install(&local, &ChatTrees::default())
+                .unwrap();
+            second.tree
+        } else {
+            first.tree
+        };
+        remote
+            .create_development_conversation(DEVELOPMENT, "garden", Some(parent), "Child", "", "")
+            .unwrap();
+        let next = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let mut completed = [0u8];
+        for index in 0..4 {
+            let reopened = a.storage();
+            let change = capture(&reopened)
+                .plan_batch(
+                    next.open().unwrap().path(),
+                    (prior, [prior, first.tree, base.tree].into_iter()),
+                    (next.tree, &next.verified),
+                    &std::env::temp_dir(),
+                    STREAM_LIMIT,
+                    &completed,
+                )
+                .unwrap()
+                .expect("receive the continuation and assignment");
+            if let Some(position) = change.received_chat {
+                completed[0] |= 1 << position;
+            }
+            let done = change.complete;
+            assert!(done || index < 3);
+            change.install(&reopened, &ChatTrees::default()).unwrap();
+            if done {
+                break;
+            }
+        }
+        let child = local
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            child.development.unwrap().origin_conversation_id.as_ref(),
+            Some(&copy),
+            "{parent}"
+        );
+        assert_eq!(
+            local
+                .read_conversation_metadata(&copy)
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("second")
+        );
+        assert!(local.read_conversation(parent).unwrap().is_none());
+    }
+}
+
+#[test]
 fn both_development_branches_follow_an_independently_preserved_origin() {
     for parent in ["000", "zzz"] {
         let a = Fixture::new();

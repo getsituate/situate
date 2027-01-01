@@ -580,7 +580,21 @@ export function workspaceConversations(scope: string) {
       reveal?: (id: string) => void,
     ): Promise<string | undefined> {
       const session = owner.sessions.get(id);
-      if (!session || session.state.ephemeral || session.deletion) return;
+      if (!current() || session?.state.ephemeral || session?.deletion) return;
+      // A collapsed archive keeps cached rows until a title lookup confirms removal.
+      const cached = owner.state.conversations.findIndex(
+        (item) => item.id === id,
+      );
+      if (cached >= 0) {
+        if (
+          owner.state.archive.open ||
+          !owner.state.conversations[cached]?.archived ||
+          owner.archiveChanges.has(id)
+        )
+          return;
+        owner.state.conversations.splice(cached, 1);
+      }
+      if (!session) return;
       // A deletion can arrive while a draft is still waiting for its save
       // timer. Let an interrupted send restore its input before moving it.
       for (;;) {
