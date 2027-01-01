@@ -126,6 +126,27 @@ fn published_chat(repo: &Repository, root: Oid, id: &str) -> io::Result<Option<O
     Ok(chats.get_name(id).map(|entry| entry.id()))
 }
 
+pub(super) fn proposed_copy_was_deleted(
+    repo: &Repository,
+    id: &str,
+    edited: Oid,
+    target: Option<&git2::Tree<'_>>,
+    publications: impl Iterator<Item = Oid>,
+) -> io::Result<bool> {
+    let copy = copy_id(edited);
+    if target.is_some_and(|tree| tree.get_name(&copy).is_some()) {
+        return Ok(false);
+    }
+    for root in publications {
+        if let Some(published) = published_chat(repo, root, &copy)?
+            && reidentify(repo, edited, id, &copy)?.0 == published
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // A locally preserved copy can be published and deleted between the two
 // endpoints. Only publications after the signed base prove such a deletion.
 pub(super) fn skipped_deletions(

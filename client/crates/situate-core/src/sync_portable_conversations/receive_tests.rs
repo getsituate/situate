@@ -1488,6 +1488,70 @@ fn receive_title_fork(change: TitleChange) {
 }
 
 #[test]
+fn skipping_a_copys_entire_lifetime_does_not_recreate_it_from_the_original() {
+    for edited in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let publisher = a.storage();
+        let writer = b.storage();
+        let local = c.storage();
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        publisher.delete_conversation("retained").unwrap();
+        for store in [&local, &writer] {
+            store.set_conversation_archived("retained", true).unwrap();
+        }
+        let edit = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        let preserve = step(&capture(&publisher), &base, &edit).unwrap();
+        let copy = preserve.copy_details().unwrap().0.to_owned();
+        preserve.install(&publisher, &ChatTrees::default()).unwrap();
+        let published = capture(&publisher);
+        publisher.delete_conversation(&copy).unwrap();
+        let removed = capture(&publisher);
+        let repo = removed.open().unwrap();
+        for tree in [&base, &edit, &published] {
+            tree.install(&repo).unwrap();
+        }
+        if edited {
+            rename(&local, "retained", "Offline");
+        }
+        let receive = |here: &ChatSnapshot| {
+            here.plan_batch(
+                repo.path(),
+                (
+                    base.tree,
+                    [published.tree, edit.tree, base.tree].into_iter(),
+                ),
+                (removed.tree, &removed.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+        };
+        let next = receive(&capture(&local)).unwrap();
+        assert_eq!(next.copy_details().is_some(), edited);
+        next.install(&local, &ChatTrees::default()).unwrap();
+        let result = capture(&local);
+        assert!(!result.verified.contains(&copy));
+        if edited {
+            assert_eq!(
+                local.read_conversation("retained").unwrap().unwrap().title,
+                "Offline"
+            );
+        } else {
+            assert_eq!(result.digest(), removed.digest());
+            assert!(local.read_conversation("retained").unwrap().is_none());
+        }
+        if let Some(replay) = receive(&result) {
+            assert_eq!(replay.after, result.digest());
+            assert!(replay.copy_details().is_none());
+        }
+    }
+}
+
+#[test]
 fn a_skipped_publication_of_a_copy_still_delivers_its_deletion() {
     for (edited, advanced) in [(false, false), (true, false), (false, true), (true, true)] {
         let a = Fixture::new();

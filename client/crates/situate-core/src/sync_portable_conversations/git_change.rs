@@ -839,7 +839,17 @@ fn next_chat(
                     entry(&tree, "archive.json") == Some(archived),
                 ))
             };
-            if effective_record(base)? == effective_record(survivor)? {
+            if effective_record(base)? == effective_record(survivor)?
+                || (remote.is_none()
+                    && skipped_count > 0
+                    && deletion::proposed_copy_was_deleted(
+                        repo,
+                        id,
+                        survivor,
+                        right.as_ref(),
+                        publications.clone().take(skipped_count),
+                    )?)
+            {
                 old = Some(survivor);
             }
         }
