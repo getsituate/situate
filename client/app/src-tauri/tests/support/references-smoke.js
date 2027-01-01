@@ -202,8 +202,21 @@ window.runReferenceSmoke = async (restart) => {
       next.phase !== "persistenceFailed" &&
       next.record.draft === nextInput.text &&
       next.position > denied.position &&
-      next.record.revision === record.revision,
+      next.record.revision === record.revision + 1,
     "A valid draft could not be edited after foreign reference rejection",
+  );
+  const saved = await invoke("ai_conversation_read", {
+    scope: workspaceId,
+    conversation,
+  });
+  assert(
+    saved.revision === next.record.revision &&
+      saved.draft === nextInput.text &&
+      saved.runtime?.draftReferences?.length === references.length &&
+      references.every((reference, index) =>
+        sameReference(saved.runtime.draftReferences[index], reference),
+      ),
+    "The edited draft was not saved with its original references",
   );
   const restored = await invoke("ai_conversation_action", {
     scope: workspaceId,
@@ -213,7 +226,8 @@ window.runReferenceSmoke = async (restart) => {
     action: { version: 1, type: "draft", expected: nextInput, input: expected },
   });
   assert(
-    restored.record.draft === expected.text,
+    restored.record.draft === expected.text &&
+      restored.record.revision === next.record.revision + 1,
     "The reference prompt could not be restored",
   );
   assert(
