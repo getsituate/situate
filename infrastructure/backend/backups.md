@@ -2,7 +2,7 @@
 
 The [timer](situate-backup.timer) runs at 02:15 UTC and catches up after downtime. The [job](backup.py) finds the running Compose service `postgres`, checks its store namespace and uses the container's own `pg_dump`. It streams a custom-format dump to age and uploads only the completed ciphertext. A successful run checks the remote object's size, not whether it can be restored.
 
-These units are separate from the website image and local development stack. They do not provision storage, install themselves or enable the hosted service.
+Only the [state host](../production/blue-green/state/README.md) runs the backup timer. Before opening access and after recovering the host, verify a fresh backup and [restore it in isolation](#rehearse-recovery). A traffic switch does not transfer backup ownership.
 
 ## Prepare a private bucket
 

@@ -43,16 +43,16 @@
 |Accepted; CI validates declarations and release assembly collects them.
 |link:09-architecture-decisions/ADR-0019-replace-production-hosts-from-versioned-images.adoc[ADR-0019]
 |Replace the production VM from versioned images while keeping website deployments and app publication independent.
-|Accepted; recovery revised by ADR-0020 and provider ownership revised by ADR-0027. Volume and traffic handoff replaced by <<adr-0043>> after migration.
+|Accepted; recovery revised by ADR-0020 and provider ownership revised by ADR-0027. Volume and traffic handoff replaced by <<adr-0043>>.
 |link:09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc[ADR-0020]
 |GitHub-hosted production deployments stop on failure and block further runs until operator recovery.
 |Accepted; recovery boundary refined by ADR-0023
 |link:09-architecture-decisions/ADR-0021-publish-website-content-separately.adoc[ADR-0021]
-|Publish checked static website builds to the immutable host's persistent website store.
-|Accepted; requires production key enrollment.
+|Publish checked static website builds independently of app releases.
+|Accepted; hosting gate revised by <<adr-0024>>. See <<blue-green-deployment>> for placement.
 |link:09-architecture-decisions/ADR-0022-serve-release-qualification-on-host-loopback.adoc[ADR-0022]
-|Serve private macOS candidates through the existing TLS proxy on host loopback.
-|Accepted; production rollout pending
+|Serve private macOS candidates over HTTPS on host loopback.
+|Accepted; see <<blue-green-deployment>> for placement.
 |link:09-architecture-decisions/ADR-0023-open-hosting-recovery-at-production-staging.adoc[ADR-0023]
 |Open production recovery after the isolated image rehearsal and before staging.
 |Accepted
@@ -100,13 +100,13 @@
 |Accepted; amends <<adr-0032>>
 |link:09-architecture-decisions/ADR-0038-isolate-the-internal-backend-on-the-hosting-vm.adoc[ADR-0038]
 |Run the private backend on the hosting VM and transfer its protected volume with the publication volume.
-|Accepted; extends <<adr-0027>>. Access amended by <<adr-0039>>. Placement and admission amended by <<adr-0043>> and <<adr-0044>> after migration.
+|Accepted; extends <<adr-0027>>. Access amended by <<adr-0039>>. Placement and admission amended by <<adr-0043>> and <<adr-0044>>.
 |link:09-architecture-decisions/ADR-0039-publish-the-sync-api-through-caddy.adoc[ADR-0039]
 |Serve the synchronization API over public HTTPS without exposing the application or database ports.
 |Accepted; amends <<adr-0038>>. Public routes amended by <<adr-0041>>. Update admission amended by <<adr-0044>> for blue-green delivery.
 |link:09-architecture-decisions/ADR-0040-resume-the-serving-host-after-reboot.adoc[ADR-0040]
 |Resume hosting on the same VM and volumes after a reboot.
-|Accepted; extends <<adr-0027>> and <<adr-0038>>. Restart authority amended by <<adr-0043>> after migration.
+|Accepted; extends <<adr-0027>> and <<adr-0038>>. Restart authority amended by <<adr-0043>>.
 |link:09-architecture-decisions/ADR-0041-isolate-the-support-portal.adoc[ADR-0041]
 |Serve a read-only support portal on a separate HTTPS origin with its own staff sessions.
 |Accepted; amends <<adr-0039>>.
@@ -115,7 +115,7 @@
 |Accepted; refines <<adr-0031>> and <<adr-0034>>.
 |link:09-architecture-decisions/ADR-0043-route-traffic-between-application-hosts.adoc[ADR-0043]
 |Route traffic between replaceable application hosts while retaining one publication origin and database.
-|Accepted for the <<blue-green-deployment,target topology>>.
+|Accepted; see <<blue-green-deployment>>.
 |link:09-architecture-decisions/ADR-0044-overlap-compatible-backends.adoc[ADR-0044]
 |Overlap compatible backends and let clients recover interrupted streams.
 |Accepted for blue-green delivery.

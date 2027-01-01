@@ -5,23 +5,8 @@ import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 export const revisionPattern = /^[a-f0-9]{40}$/;
 
-// The image and bootstrap inputs require a new host; runner-only changes do not.
 const nginx = "infrastructure/production/docker/nginx.conf";
-const inputs = [
-  nginx,
-  "infrastructure/production/immutable",
-  "infrastructure/releases/remote.py",
-  "infrastructure/backend/host",
-  "infrastructure/backend/backend-host.py",
-  "infrastructure/backend/preflight.py",
-  "infrastructure/backend/backup.py",
-  "infrastructure/backend/situate-backup.timer",
-  "infrastructure/backend/situate-backup.service",
-  "infrastructure/backend/situate-backup-alert.service",
-  "services/backend/src/catalog.sql",
-];
-const runnerOnly =
-  /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|(?:api_rollout|github-rehearsal|rehearsal_fixture)\.py)$/;
+const excluded = /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py)$/;
 
 const application = [
   "infrastructure/production/blue-green/app",
@@ -60,11 +45,7 @@ export function blueGreenDigest(revision, git = execFileSync, appOnly = false) {
         "infrastructure/production/immutable/website.py",
         "infrastructure/production/immutable/website_content.py",
       ];
-  return digest(revision, git, paths, "/blue-green/app/compose.yaml");
-}
-
-export function hostingDigest(revision, git = execFileSync) {
-  return digest(revision, git, inputs, "/immutable/bake.sh");
+  return digest(revision, git, paths);
 }
 
 export function hostingCommit(revision) {
@@ -73,7 +54,7 @@ export function hostingCommit(revision) {
   return Buffer.from(revision, "hex").toString("hex") + "^{commit}";
 }
 
-function digest(revision, git, paths, required) {
+function digest(revision, git, paths) {
   const commit = hostingCommit(revision);
   try {
     const tree = git(
@@ -89,11 +70,11 @@ function digest(revision, git, paths, required) {
     const files = tree
       .trimEnd()
       .split("\n")
-      .filter((entry) => !runnerOnly.test(entry));
-    if (!files.some((entry) => entry.endsWith(required)))
-      throw new Error("Missing immutable hosting inputs.");
+      .filter((entry) => !excluded.test(entry));
+    if (!files.some((entry) => entry.endsWith("/blue-green/app/compose.yaml")))
+      throw new Error("Missing application deployment inputs.");
     return createHash("sha256").update(files.join("\n")).digest("hex");
   } catch {
-    throw new Error("Cannot read immutable hosting inputs for this commit.");
+    throw new Error("Cannot read hosting inputs for this commit.");
   }
 }

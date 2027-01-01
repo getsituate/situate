@@ -48,18 +48,10 @@ observe() {
 
 expected_state() {
   local actual
-  [[ -s $RECEIPT && ! -L $RECEIPT ]] || die 'Missing verified handoff receipt.'
+  [[ -s $RECEIPT && ! -L $RECEIPT ]] || die 'Missing verified publication receipt.'
   actual=$(observe) || die 'Publication state could not be verified.'
   [[ $actual == "$(<"$RECEIPT")" ]] ||
-    die 'Publication state does not match the independently captured handoff receipt.'
-}
-
-disarm() {
-  local binding=/etc/situate/serving-boot.json
-  if [[ -e $binding || -L $binding ]]; then
-    rm -- "$binding"
-    sync -f /etc/situate
-  fi
+    die 'Publication state does not match the independently captured publication receipt.'
 }
 
 empty_mountpoint() {
@@ -69,7 +61,7 @@ empty_mountpoint() {
 }
 
 usage() {
-  printf '%s\n' 'Usage: state.sh mount VOLUME_ID | bind SITE_SHA DOWNLOAD_SHA UPDATE_SHA | mounted | receipt | evidence | fenced | check | freeze | enable --confirm-publication | unmount'
+  printf '%s\n' 'Usage: state.sh mount VOLUME_ID | bind SITE_SHA DOWNLOAD_SHA UPDATE_SHA | mounted | writable | receipt | evidence | fenced | check | freeze | enable --confirm-publication | unmount'
 }
 
 main() {
@@ -107,7 +99,7 @@ main() {
       empty_mountpoint "$DIST"
       local expected="$2 $3 $4" actual
       actual=$(observe) || die 'Publication state could not be verified.'
-      [[ $actual == "$expected" ]] || die 'State does not match the handoff hashes.'
+      [[ $actual == "$expected" ]] || die 'State does not match the publication hashes.'
       (set -o noclobber; printf '%s\n' "$expected" >"$RECEIPT")
       # The source is root-only before this command. Keep the filesystem itself
       # read-only until the bind's per-mount read-only flag is in effect.
@@ -140,7 +132,6 @@ main() {
       ;;
     freeze)
       bound
-      disarm
       python3 /usr/local/lib/situate/freeze-release.py
       read_only
       ;;
@@ -161,7 +152,6 @@ main() {
         read_only
         umount "$DIST"
       fi
-      disarm
       umount "$ROOT"
       empty_mountpoint "$ROOT"
       empty_mountpoint "$DIST"

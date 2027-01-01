@@ -8,11 +8,10 @@ endif::[]
 [[immutable-production-host]]
 ==== Infrastructure ownership and execution
 
-The protected GitHub workflow checks the Hetzner inventory against the approved hosts, network and protected volumes (<<adr-0027>>).
+On protected `main`, *Deploy backend* checks the Hetzner inventory against the approved hosts, network and protected volumes (<<adr-0027>>).
 In <<blue-green-deployment>>, it changes load balancer membership for application updates and reloads Nginx on the state host for routing changes.
 Neither operation moves storage or changes DNS.
-The controller acquires both publication locks before opening the GitHub deployment record.
-An unresolved record blocks further changes and publication until an operator reconciles the actual state (<<adr-0020>>).
+An unresolved operation blocks further changes and publication until an operator reconciles the actual state (<<adr-0020>>) and the workflow requalifies it.
 
 See <<release-workflow>> for distribution and <<production-publication-handoff-risk>> for the checks that prevent a stale feed after recovery.
 

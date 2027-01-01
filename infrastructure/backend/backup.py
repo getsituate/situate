@@ -97,8 +97,6 @@ def upload(path):
 def notify():
     url = setting("SLACK_WEBHOOK_URL", r"https://hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+")
     message = b'{"text":"Situate backend backup failed. Check situate-backup.service and the last verified backup."}'
-    if os.environ.get("MONITOR_UNIT") == "situate-backend-health.service":
-        message = b'{"text":"Check Situate backend readiness, storage and backup age in situate-backend-health.service."}'
     connection = HTTPSConnection("hooks.slack.com", timeout=10)
     try:
         connection.request(

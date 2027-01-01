@@ -2,7 +2,7 @@
 = ADR-0043: Route traffic between replaceable application hosts
 :lang: en
 
-Status:: Accepted for the target topology. Replaces the volume and DNS handoff in <<adr-0019>> and <<adr-0027>> after migration. Changes placement and restart authority in <<adr-0038>> and <<adr-0040>>.
+Status:: Accepted. Replaces the volume and DNS handoff in <<adr-0019>> and <<adr-0027>>. Changes placement and restart authority in <<adr-0038>> and <<adr-0040>>.
 Date:: 2026-12-31
 
 == Context
@@ -30,7 +30,7 @@ Require the same checks in reverse before routing back. Never reverse a publicat
 
 Keep Hetzner inventory, immutable images, serialized delivery, the blocking operation record and <<adr-0020,operator reconciliation>>.
 Rebooting a host grants no authority to join the target set. Only the state host can resume the pinned volumes.
-See <<blue-green-deployment>> for the migration and verification gates and <<adr-0044>> for the overlap contract.
+See <<blue-green-deployment>> for rollout and recovery gates and <<adr-0044>> for the overlap contract.
 
 == Alternatives and consequences
 
@@ -40,4 +40,4 @@ A private origin keeps the existing atomic publication pointers authoritative, a
 
 The load balancer and state host remain allocated between releases. A second application host is needed during a rollout.
 Neither a state host failure nor database maintenance is covered by this decision.
-The initial transfer may require a maintenance window. Production migration and new infrastructure require separate authorization.
+Provisioning new infrastructure requires separate authorization.

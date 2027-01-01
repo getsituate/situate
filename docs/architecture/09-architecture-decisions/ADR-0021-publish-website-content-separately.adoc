@@ -9,7 +9,7 @@ endif::[]
 Status:: accepted
 Date:: 2026-11-18
 Hosting gate:: Revised by <<adr-0024,ADR-0024>>.
-Implementation:: Workflow and image receiver are versioned; production activation requires key enrollment and a qualified replacement.
+Implementation:: The restricted receiver runs on the state host under <<adr-0043>>.
 
 == Context
 
@@ -28,5 +28,5 @@ The content-only path keeps the same public origin and does not require a public
 == Consequences
 
 Website revisions switch without restarting Nginx. A failed content check can restore the previous revision without touching app publication.
-The receiver is baked into the host image, and rollout enrolls the public key separately. Operators must retain the previous website version and reconcile an interrupted switch before publishing again.
+Operators must retain the previous website version and reconcile an interrupted switch before publishing again.
 See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md#enable-automatic-website-publication[production runbook].

@@ -4,7 +4,7 @@
 Status:: Accepted
 Date:: 2026-11-20
 Hosting gate:: Revised by <<adr-0024,ADR-0024>>.
-Implementation:: Hosting image and release tooling updated; production rollout and native qualification are separate gates.
+Implementation:: Under <<adr-0043>>, the state host runs the private listener separately from public TLS on the application hosts. Native qualification remains a separate gate.
 
 == Context
 

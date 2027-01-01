@@ -145,6 +145,6 @@ Both application hosts read from the same origin in <<blue-green-deployment>>.
 If recovery restores an older pointer or an incomplete release tree, both hosts may advertise an older version or return missing artifacts.
 Switching application hosts cannot repair the shared state.
 
-Assessment: high impact; likelihood unknown until the operator rehearses migration and recovery.
+Assessment: high impact; likelihood unknown until the operator rehearses restoration and traffic switching.
 Keep publishers and traffic paused until the restored pointers, feeds and artifact hashes match independent evidence of the latest committed publication.
 Repeat the check after publishing a new release and switching traffic back during the rehearsal.

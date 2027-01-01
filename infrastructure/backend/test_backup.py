@@ -125,9 +125,6 @@ class BackupTest(unittest.TestCase):
             self.assertEqual(backup.main(["notify"]), 0)
             body = https.return_value.request.call_args.args[2]
             self.assertIn("backup failed", json.loads(body)["text"])
-            os.environ["MONITOR_UNIT"] = "situate-backend-health.service"
-            self.assertEqual(backup.main(["notify"]), 0)
-            self.assertIn(b"readiness", https.return_value.request.call_args.args[2])
             self.assertNotIn(b"private", body)
             self.assertNotIn("private", self.output.getvalue())
             self.run.assert_not_called()
@@ -137,6 +134,7 @@ class BackupTest(unittest.TestCase):
         self.assertIn("OnCalendar=*-*-* 02:15:00 UTC", timer)
         self.assertIn("Persistent=true", timer)
         service = (HERE / "situate-backup.service").read_text()
+        self.assertIn("situate-postgres.service", service)
         self.assertIn("OnFailure=situate-backup-alert.service", service)
         self.assertIn("ExecStart=/usr/bin/flock -n /var/lib/situate-backup/transfer.lock ", service)
         self.assertIn("backup.py notify", (HERE / "situate-backup-alert.service").read_text())

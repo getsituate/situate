@@ -44,8 +44,7 @@ def promote(hosts, balancer, selected, review, reload_origin):
 
 
 def main(action, env):
-    require(action in ('plan', 'promote') and env['HOSTING_TOPOLOGY'] == 'blue-green'
-            and env['BACKEND_ACTION'] == 'rollout', 'Invalid deployment operation.')
+    require(action in ('plan', 'promote') and env['BACKEND_ACTION'] == 'rollout', 'Invalid deployment operation.')
     config = target(env['BLUE_GREEN_TARGET'])
     require(str(config['backend_volume']) == env['BACKEND_VOLUME_ID'], 'Backend volume changed.')
     balancer = Balancer(env['HCLOUD_TOKEN'], config['balancer'], config['network'])

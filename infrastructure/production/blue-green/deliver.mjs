@@ -25,7 +25,6 @@ function verify(env, git) {
     env.GITHUB_SERVER_URL !== "https://github.com" ||
     env.GITHUB_RUN_ATTEMPT !== "1" ||
     !["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) ||
-    env.HOSTING_TOPOLOGY !== "blue-green" ||
     env.BACKEND_ACTION !== "rollout" ||
     !revisionPattern.test(sha ?? "") ||
     git(["rev-parse", "HEAD"]) !== sha ||
@@ -43,15 +42,21 @@ function verify(env, git) {
 export function selection(env, record, digest = blueGreenDigest) {
   const revision = env.GITHUB_SHA;
   if (record.ready) return { needed: false };
-  if (!record.previous && env.BLUE_GREEN_MIGRATION_REVISION !== revision)
-    throw new Error(
-      "The first blue-green deployment requires an approved migration revision.",
-    );
-  const replace =
-    !record.previous ||
-    digest(record.previous, undefined, true) !==
+  if (record.previous) {
+    const replace =
+      digest(record.previous, undefined, true) !==
       digest(revision, undefined, true);
-  return { needed: true, replace, base: record.previous ?? "migration" };
+    return { needed: true, replace, base: record.previous };
+  }
+  if (
+    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    !Number.isSafeInteger(record.recoveryId) ||
+    record.recoveryId < 1
+  )
+    throw new Error(
+      "Recovery requires a manual rollout after reconciling the inactive deployment.",
+    );
+  return { needed: true, replace: true, base: `inactive-${record.recoveryId}` };
 }
 
 export async function promoteLocked(child, begin) {
@@ -81,7 +86,6 @@ export async function promoteLocked(child, begin) {
 function run(action, env, begin) {
   const common = [
     "HOME",
-    "HOSTING_TOPOLOGY",
     "BACKEND_ACTION",
     "HCLOUD_TOKEN",
     "BLUE_GREEN_TARGET",
@@ -141,7 +145,6 @@ export async function deliver(
       token: env.GH_TOKEN,
       revision: env.GITHUB_SHA,
       runId: env.GITHUB_RUN_ID,
-      topology: env.HOSTING_TOPOLOGY,
     }),
     execute = run,
     digest,
@@ -149,7 +152,8 @@ export async function deliver(
   } = {},
 ) {
   verify(env, git);
-  const plan = selection(env, await gate.check(), digest);
+  const record = await gate.check();
+  const plan = selection(env, record, digest);
   if (action === "plan") {
     output(`needed=${plan.needed}`);
     if (!plan.needed) return;
@@ -178,7 +182,7 @@ export async function deliver(
       "Deployment selection changed. Inspect the active deployment.",
     );
   const reload =
-    plan.base === "migration" ||
+    record.recoveryId !== undefined ||
     !plan.replace ||
     git([
       "diff",
@@ -190,7 +194,7 @@ export async function deliver(
       "infrastructure/production/docker/nginx.conf",
     ]) !== "";
   await execute("promote", { ...env, RELOAD_ORIGIN: String(reload) }, () =>
-    gate.begin(),
+    gate.begin(record),
   );
   await gate.succeed();
 }

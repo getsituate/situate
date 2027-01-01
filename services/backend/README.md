@@ -188,7 +188,7 @@ Treat `diagnostics.reports` as private, untrusted support data. Unlike encrypted
 
 ### Optional PostHog analytics
 
-Hosted mode sends no analytics by default. For blue-green deployments, [configure both application hosts](../../infrastructure/backend/README.md#synchronization-analytics).
+Hosted mode sends no analytics by default. In production, [configure both application hosts](../../infrastructure/backend/README.md#synchronization-analytics).
 
 For a standalone deployment, add `posthog_token` to the private hosted JSON file, set it to the public project token (`phc_…`) for the intended PostHog EU project and restart the service. A personal API key or malformed token stops startup. Remove the field and restart to disable delivery. Remove it before rolling back to a version that rejects the field.
 
@@ -230,9 +230,9 @@ The service also sweeps up to 64 eligible payloads per pass. It releases ciphert
 
 ## Publishing the image
 
-[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image when backend build inputs change on protected `main`. See [deployment checks](../../infrastructure/backend/README.md#deploy-and-test) and [recovery](../../infrastructure/production/blue-green/README.md#failed-operations-and-return).
+[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image for application rollouts on protected `main`. The same workflow reloads Nginx for origin-only changes without switching application hosts. See [deployment checks](../../infrastructure/backend/README.md#deploy-and-test) and [recovery](../../infrastructure/production/blue-green/README.md#failed-operations-and-return).
 
-Only the publisher gets `packages: write`. If `ghcr.io/getsituate/situate-backend` already exists, grant this repository write access under **Manage Actions access**. Verify the intended package visibility. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
+Only the publisher gets `packages: write`. Grant this repository write access to `ghcr.io/getsituate/situate-backend` under **Manage Actions access**. Verify anonymous pulls by digest on both application hosts. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
 
 The workflow builds the portal from the same revision and supplies its HTML, assets and license notices as a separate Docker build context. It runs Cargo checks and tests, then exercises the exact image in Compose and through both Caddy proxies with an isolated TLS relay. The publisher loads the tested archive without checking out or rebuilding the source. It checks the registry manifest and records the source SHA, platform, tested image ID and immutable digest in `backend-image-provenance-<run-id>-1`. This receipt is a workflow record, not a signed attestation.
 

@@ -9,9 +9,6 @@ permissions:
   contents: read
   deployments: read
 
-env:
-  HOSTING_TOPOLOGY: ${{ vars.HOSTING_TOPOLOGY }}
-
 jobs:
   website:
     if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' && vars.HOSTING_PRODUCTION_ENABLED == 'true' && vars.WEBSITE_DEPLOY_ENABLED == 'true'
@@ -50,7 +47,7 @@ jobs:
       - run: node tools/wait-for-hosting.mjs --check
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: python3 infrastructure/production/publish_website.py deploy website/dist "$WEBSITE_SOURCE_REVISION"
+      - run: python3 infrastructure/production/immutable/website_content.py deploy website/dist "$WEBSITE_SOURCE_REVISION"
         env:
           WEBSITE_SOURCE_REVISION: ${{ github.sha }}
           WEBSITE_CONTENT_KNOWN_HOSTS: ${{ vars.WEBSITE_CONTENT_KNOWN_HOSTS }}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transfer a checked static build to the immutable host's website store."""
+"""Transfer a checked static build to the state host's website store."""
 from base64 import b64decode, b64encode
 import fcntl
 import json
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import website
 
 ORIGIN = 'https://getsituate.com'
-SSH_TARGET = 'situate-website@getsituate.com'
+SSH_TARGET = 'situate-website@state.getsituate.com'
 KEY_FILE = Path('/var/lib/situate-website/.ssh/authorized_keys')
 LIMIT = 16 * 1024 * 1024
 EXTENSIONS = {'.html', '.css', '.js', '.svg', '.webp', '.png', '.jpg', '.txt'}

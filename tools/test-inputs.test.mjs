@@ -395,8 +395,8 @@ test("capability catalog sources and report artifacts retain their generator che
 
 test("production infrastructure selects contracts and hosting without app or browser sweeps", () => {
   const files = [
-    "infrastructure/production/immutable/hosting-inventory.mjs",
-    "infrastructure/production/immutable/cloud-init.yaml.tmpl",
+    "infrastructure/production/blue-green/deliver.mjs",
+    "infrastructure/production/blue-green/state/compose.yaml",
   ];
   assert.deepEqual(affected("design-unit", ...files), files);
   assert.deepEqual(affected("design-website-hosting", ...files), files);

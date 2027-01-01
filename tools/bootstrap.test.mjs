@@ -15,7 +15,7 @@ const websiteDeliveryCommands = [
   "node website/site.mjs --build",
   "python3 tools/pipeline-container.py website prepared website/dist",
   "node tools/wait-for-hosting.mjs --check",
-  'python3 infrastructure/production/publish_website.py deploy website/dist "$WEBSITE_SOURCE_REVISION"',
+  'python3 infrastructure/production/immutable/website_content.py deploy website/dist "$WEBSITE_SOURCE_REVISION"',
 ];
 
 test("all npm projects inherit the root Volta pins", () => {
@@ -297,14 +297,6 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^node infrastructure\/production\/blue-green\/deliver\.mjs plan$/,
                 "deploy-backend.yml: promote":
                   /^node infrastructure\/production\/blue-green\/deliver\.mjs promote$/,
-                "deploy-backend.yml: inventory":
-                  /^node (?:tools\/wait-for-hosting\.mjs|infrastructure\/backend\/verify-target\.mjs --inventory)$/,
-                "deploy-backend.yml: plan":
-                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py plan)$/,
-                "deploy-backend.yml: deploy":
-                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py deploy)$/,
-                "deploy-hosting.yml: production":
-                  /^node (?:infrastructure\/production\/immutable\/continuous-deploy\.mjs|tools\/wait-for-hosting\.mjs --select)$/,
                 "publish-macos.yml: publish":
                   /^node tools\/(?:actions-adapter\.mjs [a-z-]+(?: .*)?|wait-for-hosting\.mjs --probe)$/,
                 "release-macos.yml: publish":

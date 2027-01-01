@@ -14,14 +14,23 @@ import {
   HostingReadUnavailable,
   observeHostingProducer,
 } from "./hosting-deployment.mjs";
-import { hostingDigest } from "./hosting-inputs.mjs";
 
 const revision = "a".repeat(40);
 const environment = "hosting-production-operation";
 const creator = { login: "github-actions[bot]" };
-const verified = { id: 21, sha: revision, environment, creator };
+const verified = {
+  id: 21,
+  sha: revision,
+  environment,
+  creator,
+  task: "deploy:blue-green",
+};
+const reconciled = { recoveryId: verified.id };
+const inactive = [
+  { state: "inactive", environment, creator: { login: "operator" } },
+];
 
-function fixture(previousState = null) {
+function fixture(previousState = "inactive") {
   const calls = [];
   let created = previousState !== null;
   let state = previousState;
@@ -68,7 +77,8 @@ function fixture(previousState = null) {
         created = true;
         assert.equal(body.auto_merge, false);
         assert.deepEqual(body.required_contexts, []);
-        return Response.json({ id: 21, sha: revision, environment });
+        assert.equal(body.task, verified.task);
+        return Response.json(verified);
       },
     });
   return { calls, make };
@@ -76,8 +86,8 @@ function fixture(previousState = null) {
 
 test("an open GitHub deployment blocks a later run without replaying the failed job", async () => {
   const { make, calls } = fixture();
-  await make().begin();
-  await assert.rejects(make().begin(), /Deployment 21 is unresolved/);
+  await make().begin(reconciled);
+  await assert.rejects(make().begin(reconciled), /Deployment 21 is unresolved/);
   assert.equal(calls.filter(([method]) => method === "POST").length, 2);
 });
 
@@ -90,7 +100,7 @@ test("only success or manual inactivation clears the gate", async () => {
     await fixture(status).make().check();
   const { make } = fixture();
   const gate = make();
-  await gate.begin();
+  await gate.begin(await gate.check());
   await gate.succeed();
   assert.equal((await make().check()).ready, true);
 });
@@ -125,32 +135,29 @@ function observe({
   };
 }
 
-test("the input digest tracks installed files and ignores rollout scripts", () => {
-  const tree = (runtime, runner) => () =>
-    [
-      "100644 blob pinned\tinfrastructure/production/immutable/bake.sh",
-      `100644 blob ${runner}\tinfrastructure/production/immutable/continuous-deploy.mjs`,
-      ...(runner === "old"
-        ? [
-            "100644 blob old\tinfrastructure/production/immutable/api_rollout.py",
-          ]
-        : []),
-      `100644 blob ${runtime}\tinfrastructure/production/immutable/qualification-nginx.conf`,
-    ].join("\n");
-  const a = hostingDigest(revision, tree("old", "old"));
-  assert.equal(a, hostingDigest(revision, tree("old", "new")));
-  assert.notEqual(a, hostingDigest(revision, tree("new", "new")));
+test("missing history and changed recovery records block deployment before any write", async () => {
+  for (const [state, expected] of [
+    [null, /No trusted/],
+    ["inactive", /Hosting changed/],
+    ["success", /Hosting changed/],
+  ]) {
+    const { make, calls } = fixture(state);
+    await assert.rejects(make().begin({ recoveryId: 99 }), expected);
+    assert.ok(calls.every(([method]) => method === "GET"));
+  }
 });
 
-test("the macOS probe requires baked provenance and private HTTPS on the verified SSH host", () => {
+test("the release probe checks the recorded revision and private HTTPS on the state host", () => {
   const env = {
-    WEBSITE_DEPLOY_HOST: "deploy@getsituate.com",
+    WEBSITE_DEPLOY_HOST: "deploy@state.getsituate.com",
     SITUATE_RELEASE_SSH_PRIVATE_KEY: "synthetic identity",
     SITUATE_RELEASE_SSH_KNOWN_HOSTS: "synthetic known hosts",
   };
   const execute = (command, args, options) => {
     assert.equal(command, "ssh");
     assert.ok(args.includes("StrictHostKeyChecking=yes"));
+    assert.equal(args.at(-2), env.WEBSITE_DEPLOY_HOST);
+    assert.match(args.at(-1), /\/blue-green-revision && curl/);
     assert.match(args.at(-1), new RegExp(`source_revision=${revision}`));
     assert.match(args.at(-1), /127\.0\.0\.1:24443/);
     assert.equal(options.env.SITUATE_RELEASE_SSH_PRIVATE_KEY, undefined);
@@ -173,24 +180,10 @@ test("the macOS probe requires baked provenance and private HTTPS on the verifie
   );
 });
 
-test("blue-green publication checks the state host and follows the backend producer", async () => {
-  const host = "deploy@state.getsituate.com";
-  const env = {
-    HOSTING_TOPOLOGY: "blue-green",
-    WEBSITE_DEPLOY_HOST: host,
-    SITUATE_RELEASE_SSH_PRIVATE_KEY: "synthetic identity",
-    SITUATE_RELEASE_SSH_KNOWN_HOSTS: "synthetic known hosts",
-  };
-  probeReleaseHost(revision, env, (_, args) => {
-    assert.equal(args.at(-2), host);
-    assert.match(args.at(-1), /\/blue-green-revision && curl/);
-    assert.doesNotMatch(args.at(-1), /image-provenance/);
-    return "204";
-  });
+test("publication follows the backend producer", async () => {
   const result = await observeHostingProducer({
     token: "fixture",
     revision,
-    topology: env.HOSTING_TOPOLOGY,
     fetchImpl: async (url) => {
       assert.match(url.pathname, /\/deploy-backend\.yml\/runs$/);
       return Response.json({ total_count: 0, workflow_runs: [] });
@@ -238,13 +231,13 @@ test("retries a transient GitHub read failure but never retries a write", async 
     runId: "123",
     fetchImpl: async (_url, { method }) => {
       methods.push(method);
-      return methods.length === 2
-        ? Response.json([])
-        : new Response(null, { status: 503 });
+      if (methods.length === 2) return Response.json([verified]);
+      if (methods.length === 3) return Response.json(inactive);
+      return new Response(null, { status: 503 });
     },
   });
-  await assert.rejects(gate.begin(), /request failed \(503\)/);
-  assert.deepEqual(methods, ["GET", "GET", "POST"]);
+  await assert.rejects(gate.begin(reconciled), /request failed \(503\)/);
+  assert.deepEqual(methods, ["GET", "GET", "GET", "POST"]);
 });
 
 test("a connection failure retries one read but does not replay a deployment write", async () => {
@@ -255,17 +248,18 @@ test("a connection failure retries one read but does not replay a deployment wri
     runId: "123",
     fetchImpl: async (_url, { method }) => {
       calls.push(method);
-      if (calls.length === 2) return Response.json([]);
+      if (calls.length === 2) return Response.json([verified]);
+      if (calls.length === 3) return Response.json(inactive);
       throw new Error("Untrusted transport detail");
     },
   });
   await assert.rejects(
-    gate.begin(),
+    gate.begin(reconciled),
     (error) =>
       deploymentRequestDiagnostic(error) ===
       "GitHub: Create hosting operation did not complete.",
   );
-  assert.deepEqual(calls, ["GET", "GET", "POST"]);
+  assert.deepEqual(calls, ["GET", "GET", "GET", "POST"]);
 });
 
 test("gate diagnostics report which operation GitHub rejected without logging its response body", async () => {
@@ -278,7 +272,10 @@ test("gate diagnostics report which operation GitHub rejected without logging it
       revision,
       runId: "123",
       fetchImpl: async (url, { method }) => {
-        if (method === "GET") return Response.json([]);
+        if (method === "GET")
+          return Response.json(
+            url.pathname.endsWith("/statuses") ? inactive : [verified],
+          );
         if (url.pathname.endsWith(failPath))
           return Response.json(
             { message: "Untrusted error detail" },
@@ -288,7 +285,7 @@ test("gate diagnostics report which operation GitHub rejected without logging it
       },
     });
     await assert.rejects(
-      gate.begin(),
+      gate.begin(reconciled),
       (error) =>
         deploymentRequestDiagnostic(
           new Error("Rollout wrapper", { cause: error }),
@@ -359,7 +356,7 @@ function producerResponse(response, input = { token: "fixture", revision }) {
     fetchImpl: async (url, options) => {
       assert.equal(
         url.origin + url.pathname,
-        "https://api.github.com/repos/getsituate/situate/actions/workflows/deploy-hosting.yml/runs",
+        "https://api.github.com/repos/getsituate/situate/actions/workflows/deploy-backend.yml/runs",
       );
       assert.equal(url.searchParams.get("head_sha"), revision);
       assert.equal(url.searchParams.get("branch"), "main");
@@ -564,16 +561,13 @@ test("one-shot check and probe do not consult producer runs", async () => {
 
 test("deployment CLI reports a fixed diagnostic when authorization is absent", () => {
   const script = fileURLToPath(
-    new URL("immutable/continuous-deploy.mjs", import.meta.url),
+    new URL("blue-green/deliver.mjs", import.meta.url),
   );
-  const result = spawnSync(process.execPath, [script], {
+  const result = spawnSync(process.execPath, [script, "plan"], {
     env: {},
     encoding: "utf8",
   });
   assert.ifError(result.error);
   assert.equal(result.status, 1);
-  assert.equal(
-    result.stderr,
-    "Production deployment stopped.\nInspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.\n",
-  );
+  assert.equal(result.stderr, "Missing GitHub deployment identity.\n");
 });

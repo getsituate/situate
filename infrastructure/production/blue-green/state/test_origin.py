@@ -101,9 +101,9 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(services['postgres']['entrypoint'][0], 'postgres')
         self.assertTrue(services['website']['read_only'])
         self.assertEqual(services['website']['user'], f'101:{origin.CONFIG_OWNER[1]}')
-        immutable = config(PRODUCTION / 'immutable/compose.yaml')['services']
-        self.assertEqual(services['website']['image'], immutable['website']['image'])
-        self.assertEqual(services['qualification']['image'], immutable['caddy']['image'])
+        self.assertRegex(services['website']['image'], r'^nginx@sha256:[a-f0-9]{64}$')
+        self.assertRegex(services['qualification']['image'], r'^caddy@sha256:[a-f0-9]{64}$')
+        self.assertIn(services['qualification']['image'], (HERE.parent / 'app/compose.yaml').read_text())
         self.assertIn(services['postgres']['image'], (PRODUCTION.parent / 'backend/host/compose.yaml').read_text())
 
     def isolated_stack(self, filename, replacements):
