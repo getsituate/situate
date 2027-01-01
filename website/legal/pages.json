@@ -104,6 +104,7 @@
             "key": "credits.androidSource",
             "href": "https://commons.wikimedia.org/wiki/File:Android_Robot_Head_2023.svg"
           },
+          { "type": "paragraph", "key": "credits.services" },
           { "type": "paragraph", "key": "credits.posthog" },
           {
             "type": "link",

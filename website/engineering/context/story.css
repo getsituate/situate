@@ -1,0 +1,35 @@
+.story-context .eng-option:first-child,
+.eng-switch:has([value="three"]:checked) .estimate-three {
+  display: block;
+}
+.story-context .eng-option p {
+  max-width: 64ch;
+}
+.eng-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 2rem;
+  margin-top: 1.5rem;
+}
+.eng-pair .screen-eli,
+.eng-pair .screen-eli-three,
+.eng-pair .screen-ben,
+.eng-pair .screen-three {
+  --w: 561;
+  --x: 596;
+}
+.eng-pair .screen-eli {
+  --h: 224;
+  --y: 100;
+}
+.eng-pair .screen-eli-three,
+.eng-pair .screen-ben,
+.eng-pair .screen-three {
+  --h: 224;
+  --y: 220;
+}
+@media (max-width: 48rem) {
+  .eng-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

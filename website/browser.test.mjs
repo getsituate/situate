@@ -7,11 +7,14 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createBuildServer, createPreviewServer } from "./site.mjs";
 import { checkWaitlist } from "./waitlist.browser.test.mjs";
+import { checkEngineering } from "./engineering/browser.mjs";
+import { engineeringIndex } from "./engineering/render.mjs";
 import { checkPrinciples } from "./principles.browser.test.mjs";
 import { checkDownload } from "./download.browser.test.mjs";
 import { checkAnalytics } from "./analytics.browser.mjs";
 import { checkLegal } from "./legal/browser.test.mjs";
 
+const navigationLabels = ["Home", "Use cases", "Principles", "Guides", "Blog"];
 const require = createRequire(import.meta.url);
 const { chromium } = require(
   process.env.WEBSITE_PLAYWRIGHT_MODULE ||
@@ -1001,7 +1004,7 @@ test("Website layout, navigation and interactions", async () => {
     const menu = page.locator(".mobile-menu");
     const toggle = menu.locator("summary");
     const links = menu.locator("nav");
-    const labels = ["Home", "Principles", "Guides", "Blog"];
+    const labels = navigationLabels;
     assert.deepEqual(
       await page.locator(".desktop-nav a").allTextContents(),
       labels,
@@ -1064,6 +1067,11 @@ test("Website layout, navigation and interactions", async () => {
     await page.keyboard.press("Tab");
     assert.equal(
       await page.locator(":focus").getAttribute("href"),
+      engineeringIndex,
+    );
+    await page.keyboard.press("Tab");
+    assert.equal(
+      await page.locator(":focus").getAttribute("href"),
       "/principles.html",
     );
     await page.screenshot({
@@ -1121,6 +1129,11 @@ test("Website layout, navigation and interactions", async () => {
     }
     assert.equal(await page.locator(":focus").getAttribute("href"), "/");
     await page.keyboard.press("Tab");
+    assert.equal(
+      await page.locator(":focus").getAttribute("href"),
+      engineeringIndex,
+    );
+    await page.keyboard.press("Tab");
     const principles = menu.locator('a[href="/principles.html"]');
     assert.ok(
       await principles.evaluate(
@@ -1173,8 +1186,7 @@ test("Website layout, navigation and interactions", async () => {
     }
   }
 
-  async function inspectNavigationGrowth() {
-    const labels = ["Home", "Principles", "Guides", "Blog", "Examples"];
+  async function inspectNavigationLayout() {
     for (const size of [
       { width: 1440, height: 900 },
       { width: 1024, height: 768 },
@@ -1200,18 +1212,6 @@ test("Website layout, navigation and interactions", async () => {
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.goto(origin + "/principles.html");
-        await page.evaluate((labels) => {
-          for (const list of document.querySelectorAll(".site-links")) {
-            for (const label of labels.slice(list.children.length)) {
-              const item = list.firstElementChild.cloneNode(true);
-              const link = item.querySelector("a");
-              link.textContent = label;
-              link.href = `/${label.toLowerCase()}.html`;
-              link.removeAttribute("aria-current");
-              list.append(item);
-            }
-          }
-        }, labels);
         await inspectHeader(page);
         assert.ok(
           await page.evaluate(
@@ -1223,6 +1223,7 @@ test("Website layout, navigation and interactions", async () => {
         if (mobile) {
           await page.locator(".mobile-menu summary").focus();
           await page.keyboard.press("Enter");
+          if (size.javaScriptEnabled === false) await inspectHeader(page);
           const box = await nav.boundingBox();
           assert.equal(box.x, 0);
           assert.equal(box.width, size.width);
@@ -1230,7 +1231,7 @@ test("Website layout, navigation and interactions", async () => {
         } else {
           await page.locator(".header .wordmark").focus();
         }
-        for (const label of labels) {
+        for (const label of navigationLabels) {
           await page.keyboard.press("Tab");
           assert.equal(await page.locator(":focus").innerText(), label);
           assert.ok(
@@ -1259,7 +1260,10 @@ test("Website layout, navigation and interactions", async () => {
           await page.waitForFunction(() =>
             document.activeElement.closest(".desktop-nav"),
           );
-          assert.equal(await page.locator(":focus").innerText(), labels.at(-1));
+          assert.equal(
+            await page.locator(":focus").innerText(),
+            navigationLabels.at(-1),
+          );
           await page.setViewportSize({
             width: size.width,
             height: size.height,
@@ -1671,6 +1675,11 @@ test("Website layout, navigation and interactions", async () => {
       await page.keyboard.press("Tab");
       assert.equal(await page.locator(":focus").getAttribute("href"), "/");
       await page.keyboard.press("Tab");
+      assert.equal(
+        await page.locator(":focus").getAttribute("href"),
+        engineeringIndex,
+      );
+      await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await page.waitForURL(origin + "/principles.html");
       await page.locator(".header .wordmark").click();
@@ -1754,8 +1763,9 @@ test("Website layout, navigation and interactions", async () => {
       }
       await context.close();
     }
-    await inspectNavigationGrowth();
+    await inspectNavigationLayout();
     await inspectBlog();
+    await checkEngineering(browser, origin, inspect);
     await checkPrinciples(browser, origin, inspect);
     await checkWaitlist(browser, origin, proofs);
     await checkDownload(browser, origin, proofs);

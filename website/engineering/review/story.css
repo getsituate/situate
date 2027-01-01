@@ -1,0 +1,4 @@
+.eng-switch:has([value="date"]:checked) .proof-date,
+.eng-switch:has([value="note"]:checked) .proof-note {
+  display: grid;
+}

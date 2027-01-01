@@ -1,0 +1,60 @@
+<section class="eng-flow" aria-labelledby="eng-flow-title">
+  <h2 id="eng-flow-title">{{flow.heading}}</h2>
+  <figure>
+    <div class="eng-flow-source">
+      <h3>
+        <a href="https://slack.com/" referrerpolicy="no-referrer">
+          <img
+            src="/media/services/slack.svg"
+            width="48"
+            height="48"
+            alt="{{flow.slack}}"
+          />
+        </a>
+      </h3>
+      <p class="eng-flow-keys">
+        <span class="eng-flow-pr">{{flow.number}}</span>
+      </p>
+      <p>{{flow.request}}</p>
+    </div>
+    <p class="eng-flow-match eng-flow-pr">{{flow.numberMatch}}</p>
+    <div class="eng-flow-source">
+      <h3>
+        <a href="https://github.com/" referrerpolicy="no-referrer">
+          <img
+            src="/media/services/github.svg"
+            width="49"
+            height="48"
+            alt="{{flow.github}}"
+          />
+        </a>
+      </h3>
+      <p class="eng-flow-keys">
+        <span class="eng-flow-pr">{{flow.number}}</span>
+        <span class="eng-flow-ticket">{{flow.ticket}}</span>
+      </p>
+      <p>{{flow.change}}</p>
+    </div>
+    <p class="eng-flow-match eng-flow-ticket">{{flow.ticketMatch}}</p>
+    <div class="eng-flow-source">
+      <h3>
+        <a
+          href="https://www.atlassian.com/software/jira"
+          referrerpolicy="no-referrer"
+        >
+          <img
+            src="/media/services/jira.svg"
+            width="48"
+            height="48"
+            alt="{{flow.jira}}"
+          />
+        </a>
+      </h3>
+      <p class="eng-flow-keys">
+        <span class="eng-flow-ticket">{{flow.ticket}}</span>
+      </p>
+      <p>{{flow.rule}}</p>
+    </div>
+    <figcaption>{{flow.result}}</figcaption>
+  </figure>
+</section>

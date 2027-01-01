@@ -47,7 +47,8 @@ def validate_path(name):
     parts = name.split('/')
     if (len(parts) > 12 or any(not website.NAME.fullmatch(part) or len(part) > 120 for part in parts)
             or parts[0] in {'releases', 'robots.txt', 'healthz', 'system'}
-            or (Path(name).suffix not in EXTENSIONS and name not in SITEMAPS)):
+            or (Path(name).suffix not in EXTENSIONS and name not in SITEMAPS
+                and name != 'examples/engineering-radar.zip')):
         raise ValueError('The package contains a path outside the static website namespace.')
 
 

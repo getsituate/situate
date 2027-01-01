@@ -2,6 +2,7 @@ export const repositoryUrl = "https://github.com/getsituate/situate";
 
 export const menuLinks = [
   { href: "/", key: "nav.index" },
+  { href: "/use-cases/software-engineers/", key: "nav.useCases" },
   { href: "/principles.html", key: "nav.principles" },
   { href: "/guides/", key: "nav.guides" },
   { href: "/blog/", key: "nav.blog" },

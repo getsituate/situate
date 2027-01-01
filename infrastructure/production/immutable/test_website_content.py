@@ -88,10 +88,19 @@ class WebsiteContentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unresolved'):
             self.publish('retry', lambda: True)
 
+    def test_workspace_download_survives_transfer(self):
+        path = Path('examples/engineering-radar.zip')
+        (self.build / path.parent).mkdir()
+        (self.build / path).write_bytes(b'PK\x03\x04\xff')
+        target = self.root / 'unpacked'
+        delivery.unpack(delivery.package(self.build), target)
+        self.assertEqual((target / path).read_bytes(), (self.build / path).read_bytes())
+
     def test_delivery_excludes_app_paths_and_shell_artifacts(self):
         for path in ('../other.html', '/root.html', 'releases/current/update.json',
                      'healthz/index.html', 'server.py', 'robots.txt', 'sitemap.XML',
-                     'guides/other.xml', 'guides/assets/sitemap.xml', 'guides/sitemap.XML'):
+                     'guides/other.xml', 'guides/assets/sitemap.xml', 'guides/sitemap.XML',
+                     'examples/draft.zip', 'media/engineering-radar.zip'):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'static website namespace'):
                 delivery.unpack({'index.html': 'eA==', path: b64encode(b'test').decode()}, self.root / 'unpacked')
         self.assertEqual(website.settled(self.site), self.initial)

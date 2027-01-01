@@ -1,0 +1,47 @@
+<div class="eng-opening">
+  <div class="eng-intro">
+    <p class="story-label">{{topic}}</p>
+    <h1>{{working-rules.heading}}</h1>
+    <p class="story-lead">{{working-rules.lead}}</p>
+    <p>{{working-rules.path}}</p>
+    {{try}}
+  </div>
+  {{screen.focus}}
+</div>
+<fieldset class="eng-switch">
+  <legend>{{working-rules.compare}}</legend>
+  <div class="eng-options">
+    <label
+      ><input
+        type="radio"
+        name="focus"
+        value="short"
+        checked
+      />{{working-rules.short}}</label
+    >
+    <label
+      ><input
+        type="radio"
+        name="focus"
+        value="long"
+      />{{working-rules.long}}</label
+    >
+  </div>
+  <div aria-live="polite" aria-atomic="true">
+    <div class="eng-option focus-short">
+      <div class="eng-copy">
+        <p>{{working-rules.fits}}</p>
+        <blockquote>{{working-rules.before}}</blockquote>
+      </div>
+      {{screen.plan}}
+    </div>
+    <div class="eng-option focus-long">
+      <div class="eng-copy">
+        <p>{{working-rules.moves}}</p>
+        <blockquote>{{working-rules.after}}</blockquote>
+      </div>
+      {{screen.later}}
+    </div>
+  </div>
+</fieldset>
+<p class="eng-exercise">{{working-rules.same}}</p>

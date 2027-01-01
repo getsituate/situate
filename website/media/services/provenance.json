@@ -1,0 +1,39 @@
+{
+  "assets": [
+    {
+      "file": "slack.svg",
+      "name": "Slack icon",
+      "author": "Slack Technologies",
+      "source": "https://commons.wikimedia.org/wiki/File:Slack_icon_2019.svg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Slack_icon_2019.svg",
+      "sha256": "17160477a475166ad0556e0028e3b0bd0634d70c02e7b920c04a4429ea184ab3",
+      "modifications": "None",
+      "copyright": "Wikimedia Commons classifies the geometric artwork as public domain. This does not grant trademark rights.",
+      "trademarkGuidelines": "https://slack.com/terms-of-service/slack-brand",
+      "usage": "Identifies Slack messages and links to Slack. The brand terms require explicit approval for advertising and restrict redistribution. No separate license or advertising approval is included."
+    },
+    {
+      "file": "github.svg",
+      "name": "GitHub Invertocat",
+      "author": "GitHub, Inc.",
+      "source": "https://brand.github.com/foundations/logo",
+      "download": "https://brand.github.com/GitHub_Logos.zip",
+      "entry": "GitHub Logos/SVG/GitHub_Invertocat_Black.svg",
+      "sha256": "693d7abe6f899646cc2e96856723b45e95f71885a54910b2749f6decdf7e1ee1",
+      "modifications": "None",
+      "usage": "GitHub permits the unmodified logo as a link to GitHub. Keep the mark secondary to the site identity and do not imply endorsement."
+    },
+    {
+      "file": "jira.svg",
+      "name": "Jira app tile for light backgrounds",
+      "author": "Atlassian",
+      "source": "https://atlassian.design/resources/logo-library",
+      "download": "https://atlassian.design/assets/586e5308f1d6/logos/jira_app.zip",
+      "entry": "Jira/SVG/apps-light_Jira_tile_brand_RGB.svg",
+      "sha256": "209993673646a67ecb8a4833d8b30abf73767178848540887856b50cc8ada60d",
+      "modifications": "None",
+      "trademarkGuidelines": "https://www.atlassian.com/legal/trademark",
+      "usage": "Identifies the Jira ticket and links to Jira. Preserve the supplied logo and proportions. Use only to identify the product without suggesting endorsement."
+    }
+  ]
+}
