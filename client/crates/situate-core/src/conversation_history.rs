@@ -673,14 +673,11 @@ impl Storage {
         // Hash portable references and the published ID, not device-local bindings.
         let mut portable = draft.clone();
         references(&mut portable, &self.scope, true)?;
-        #[cfg(any(target_vendor = "apple", windows))]
         let lock = self.lock_conversation(false)?;
-        #[cfg(any(target_vendor = "apple", windows))]
         let ids = {
             let dir = self.conversations_directory(false)?.ok_or(CONFLICT)?;
             portable::identities::for_directory(&dir).map_err(|_| INVALID)?
         };
-        #[cfg(any(target_vendor = "apple", windows))]
         let source = ids.wire(source);
         let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, &portable))
             .map_err(|_| INVALID)?;
@@ -693,7 +690,6 @@ impl Storage {
         let id = copy_id(&bytes);
         let mut copy = ConversationMetadata::new(&id, "");
         copy.legacy_draft = Some(draft);
-        #[cfg(any(target_vendor = "apple", windows))]
         let id = {
             let runtime = device::ConversationDevice::directory(&self.location, &self.dir)?;
             let mut wire = id;
@@ -727,7 +723,6 @@ impl Storage {
                 wire = copy_id(wire.as_bytes());
             }
         };
-        #[cfg(any(target_vendor = "apple", windows))]
         drop(lock);
         if let Err(error) = self.create_conversation_metadata(&copy) {
             if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {

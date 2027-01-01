@@ -360,7 +360,6 @@ impl Storage {
         })
     }
 
-    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn record_copy_base(
         &self,
         id: &str,
@@ -384,7 +383,6 @@ impl Storage {
         let digest = ring::digest::digest(&SHA256, id.as_bytes());
         // A second receiver can publish the same deterministic copy long
         // after the batch cursor and its short-lived receipt have advanced.
-        #[cfg(any(target_vendor = "apple", windows))]
         if let Some(root) = self.conversations_directory(false)? {
             let identities = portable::identities::for_directory(&root).map_err(|_| INVALID)?;
             let wire = identities.wire(id);

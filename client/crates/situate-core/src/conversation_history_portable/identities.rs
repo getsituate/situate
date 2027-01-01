@@ -5,7 +5,6 @@ use serde_json::value::RawValue;
 
 use super::*;
 
-#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     match root.symlink_metadata(ALIASES) {
         Ok(_) => Ok(true),
@@ -14,7 +13,6 @@ pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     }
 }
 
-#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn for_directory(root: &Dir) -> io::Result<Identities> {
     if !has_aliases(root)? {
         return Ok(Identities::default());
@@ -201,7 +199,6 @@ impl Identities {
         self.mapping.values()
     }
 
-    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn physical<'a>(&'a self, wire: &'a str) -> &'a str {
         self.mapping
             .iter()
