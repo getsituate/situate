@@ -1772,7 +1772,12 @@ impl situate_core::sync_portable_conversations::RetainedChat for Entry {
             tokio::spawn(async move { owner.checkpoint_retained_draft().await })
                 .await
                 .map_err(std::io::Error::other)?
-                .map_err(std::io::Error::other)
+                .map_err(|error| match error.as_str() {
+                    "native.ai.conversation.tooLargeToSave" => {
+                        std::io::ErrorKind::FileTooLarge.into()
+                    }
+                    _ => std::io::Error::other(error),
+                })
         })
     }
 

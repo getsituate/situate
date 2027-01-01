@@ -1657,7 +1657,10 @@ async fn partial_receive(interruption: Interruption) {
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
     if draft {
-        struct OpenDraft(std::path::PathBuf);
+        struct OpenDraft {
+            path: std::path::PathBuf,
+            oversized: std::sync::atomic::AtomicBool,
+        }
         impl situate_core::sync_portable_conversations::RetainedChat for OpenDraft {
             fn checkpoint_draft(
                 &self,
@@ -1665,7 +1668,10 @@ async fn partial_receive(interruption: Interruption) {
                 Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>,
             > {
                 Box::pin(async move {
-                    let local = Storage::open(&self.0, "reader").unwrap();
+                    if self.oversized.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
+                    }
+                    let local = Storage::open(&self.path, "reader").unwrap();
                     let mut metadata = local
                         .read_conversation_metadata("retired")
                         .unwrap()
@@ -1685,11 +1691,40 @@ async fn partial_receive(interruption: Interruption) {
                 Ok(true)
             }
         }
-        let owner = Arc::new(OpenDraft(root.to_path_buf()));
+        let owner = Arc::new(OpenDraft {
+            path: root.to_path_buf(),
+            oversized: std::sync::atomic::AtomicBool::new(true),
+        });
         source
             .authorization
             .chat_trees()
             .watch_retained("retired", owner.clone());
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::PendingMutation));
+        assert_eq!(
+            read_integrated(data, pin.scope)
+                .unwrap()
+                .unwrap()
+                .head
+                .revision,
+            baseline.head.revision
+        );
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(
+            local
+                .read_conversation("retired")
+                .unwrap()
+                .unwrap()
+                .draft
+                .is_empty()
+        );
+        owner
+            .oversized
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let (result, ()) = tokio::join!(run(), async {
             s.identify(&mut tls).await;
             s.send_log(&mut tls, Some(&middle)).await;

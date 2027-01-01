@@ -941,10 +941,16 @@ async fn exchange_bound(
                 if let Some(change) = step {
                     if let Some(chats) = conversations.snapshot()
                         && let Some(chat) = change.retained_on_deletion(chats)?
-                        && chat.checkpoint_draft().await?
                     {
-                        // Derive the alias from the saved input on the next capture.
-                        return Ok(Exchange::PendingMutation);
+                        // Only an unchanged, durable draft belongs to this capture.
+                        match chat.checkpoint_draft().await {
+                            Ok(false) => {}
+                            Ok(true) => return Ok(Exchange::PendingMutation),
+                            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                                return Ok(Exchange::PendingMutation);
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
                     }
                     let mut progress = base;
                     if change.complete {

@@ -115,6 +115,9 @@ impl<H: Host> Owner<H> {
         if changed || state.snapshot.draft_too_large {
             self.publish(&mut state);
         }
+        if state.snapshot.draft_too_large {
+            return Err("native.ai.conversation.tooLargeToSave".into());
+        }
         Ok(changed)
     }
 

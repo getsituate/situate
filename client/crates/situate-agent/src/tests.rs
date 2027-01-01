@@ -2008,12 +2008,16 @@ async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
         let host = Fixture::new();
         let owner = Owner::open(host.clone()).await.unwrap();
         owner.edit_draft("", text.clone()).await.unwrap();
-        assert!(!owner.checkpoint_retained_draft().await.unwrap());
+        assert_eq!(
+            owner.checkpoint_retained_draft().await.unwrap_err(),
+            "native.ai.conversation.tooLargeToSave"
+        );
         assert!(owner.snapshot().await.unwrap().draft_too_large);
         assert_eq!(owner.snapshot().await.unwrap().record.draft, text);
         assert!(host.durable().draft.is_empty());
         owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":text},"input":{"text":"Short"}})).await.unwrap();
         assert_eq!(host.durable().draft, "Short");
+        assert!(!owner.checkpoint_retained_draft().await.unwrap());
     }
 }
 
