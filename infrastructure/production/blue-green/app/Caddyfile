@@ -1,0 +1,51 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	default_bind {$APP_IP} 127.0.0.1
+	servers {
+		protocols h1 h2
+		listener_wrappers {
+			proxy_protocol {
+				timeout 3s
+				allow {$LB_IP}/32
+				fallback_policy reject
+			}
+			tls
+		}
+	}
+}
+
+import sync.caddy
+
+http:// {
+	respond 404
+}
+
+http://getsituate.com {
+	@health {
+		method GET
+		path /healthz
+	}
+	handle @health {
+		forward_auth 127.0.0.1:18081 {
+			uri /readyz
+			header_up -X-Situate-Admin
+			header_up X-Situate-Source {remote_host}
+		}
+		reverse_proxy 127.0.0.1:18080
+	}
+	handle {
+		redir https://getsituate.com{uri} permanent
+	}
+}
+
+http://www.getsituate.com, http://reboot.getsituate.com, https://www.getsituate.com, https://reboot.getsituate.com {
+	redir https://getsituate.com{uri} permanent
+}
+
+https://getsituate.com {
+	tls /certs/fullchain.pem /certs/key.pem
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:18080
+}

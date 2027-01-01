@@ -328,7 +328,7 @@ test("workflows use the shared CLI and pinned actions", () => {
           match[1].includes("infrastructure/production/")
           ? /^node infrastructure\/production\/immutable\/continuous-deploy\.mjs$/
           : name === "deploy-website"
-            ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
+            ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/publish_website\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
             : name === "verify" && match[1].endsWith(" -IncludeClient")
               ? /^\.\/tools\/test-windows-arm64\.ps1 -IncludeClient$/
               : ["verify", "release-macos"].includes(name) &&
@@ -1082,7 +1082,7 @@ test("website publication checks verified hosting independently of the hosting r
   assert.match(body, /environment: website-production/);
   assert.ok(
     body.indexOf("wait-for-hosting.mjs --check") <
-      body.indexOf("website_content.py deploy"),
+      body.indexOf("publish_website.py deploy"),
   );
   assert.deepEqual(
     [...body.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]),

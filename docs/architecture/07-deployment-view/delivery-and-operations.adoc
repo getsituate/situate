@@ -5,38 +5,16 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-The link:{architecture-repository-root}/docs/architecture/index.adoc#release-workflow[continuous release workflow] describes the selected target automation.
-The tools and operator gates below remain current until that automation and its native qualification are enabled.
-
+[[immutable-production-host]]
 ==== Infrastructure ownership and execution
 
-<<adr-0027,ADR-0027>> selects the Hetzner API for live server, attachment and DNS inventory. No independent infrastructure state file is needed.
-The protected GitHub workflow is the only automated writer. Its operation record blocks other hosting and publication runs until recovery is settled.
-Disable the former infrastructure write path before merging the direct API transition.
+The protected GitHub workflow checks the Hetzner inventory against the approved hosts, network and protected volumes (<<adr-0027>>).
+In <<blue-green-deployment>>, it changes load balancer membership for application updates and reloads Nginx on the state host for routing changes.
+Neither operation moves storage or changes DNS.
+The controller acquires both publication locks before opening the GitHub deployment record.
+An unresolved record blocks further changes and publication until an operator reconciles the actual state (<<adr-0020>>).
 
-[[immutable-production-host]]
-==== Immutable production hosting
-
-<<adr-0019,ADR-0019>> defines replacement of the Hetzner VM that serves the website and direct releases.
-The current host remains authoritative until the replacement holds the same volume, serves the expected bytes and is verified through public DNS.
-The link:{architecture-repository-root}/infrastructure/production/immutable/README.md[immutable hosting runbook] covers qualification, cutover and recovery.
-
-[cols="2,3",options="header"]
-|===
-|Boundary |Lifecycle
-|Host image
-|The operating system, container runtime, Caddy, Nginx and serving configuration change by replacing the VM with one built from a tested image ID. First boot supplies instance-specific access and mounts; it does not assemble the serving stack.
-|Website and direct releases
-|Static website versions and their activation pointer change independently of the VM. A separate volume carries site content, signed app packages, publication state and TLS state. Only one host can attach the volume at a time; encrypted backups remain separate. Signing keys are not hosted on the VM.
-|Traffic and TLS
-|Apex A and AAAA records select the serving host. Fence the previous host before moving storage so clients with cached DNS cannot receive stale data. The domain, redirect behavior and public release URLs stay the same.
-|===
-
-When production hosting is enabled, changes to host image inputs on protected `main` trigger deployment automatically. Website-only, app-only and documentation-only changes do not trigger host replacement.
-The link:{architecture-repository-root}/docs/architecture/diagrams/immutable-production-host-cutover.svg[cutover diagram] shows the order of checks and the traffic switch. After public IPv4 and IPv6 checks pass, the same workflow resumes publication and automatically deletes the fenced predecessor under <<adr-0027,ADR-0027>>.
-The GitHub-hosted job stops on failure. The isolated image rehearsal finishes before the job opens the production recovery record, as described in <<adr-0023,ADR-0023>>.
-Once production staging starts, the operator must restore a consistent topology before clearing an unresolved record under <<adr-0020,ADR-0020>>.
-If no qualified VM can serve the latest committed state, keep traffic paused rather than restore a stale snapshot; see <<production-publication-handoff-risk>>.
+See <<release-workflow>> for distribution and <<production-publication-handoff-risk>> for the checks that prevent a stale feed after recovery.
 
 ==== Distribution variants and update authority
 
@@ -177,10 +155,8 @@ Document compromise and loss handling before the first updater-enabled release w
 
 ==== Direct release hosting
 
-Serve the static JSON update feed, versioned DMGs and updater archives from the existing Hetzner host, using Nginx behind the Caddy HTTPS proxy at `getsituate.com`.
-Use a new release namespace separate from prototype metadata; no prototype migration or continuing prototype-client compatibility is required.
-No additional application backend, object storage or CDN is introduced for this delivery.
-Serve the new release paths without download counting, tracking identifiers or analytics integration.
+Both application hosts serve `https://getsituate.com/releases/` through Caddy from the same read-only Nginx origin on the state host.
+Keep app signing keys off the hosts. Serve downloads without tracking identifiers, download counting or analytics.
 
 Upload and verify all immutable artifacts before activating metadata that advertises a release.
 Website download metadata and the updater feed must identify the same complete published release.

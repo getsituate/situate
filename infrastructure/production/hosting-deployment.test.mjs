@@ -173,6 +173,32 @@ test("the macOS probe requires baked provenance and private HTTPS on the verifie
   );
 });
 
+test("blue-green publication checks the state host and follows the backend producer", async () => {
+  const host = "deploy@state.getsituate.com";
+  const env = {
+    HOSTING_TOPOLOGY: "blue-green",
+    WEBSITE_DEPLOY_HOST: host,
+    SITUATE_RELEASE_SSH_PRIVATE_KEY: "synthetic identity",
+    SITUATE_RELEASE_SSH_KNOWN_HOSTS: "synthetic known hosts",
+  };
+  probeReleaseHost(revision, env, (_, args) => {
+    assert.equal(args.at(-2), host);
+    assert.match(args.at(-1), /\/blue-green-revision && curl/);
+    assert.doesNotMatch(args.at(-1), /image-provenance/);
+    return "204";
+  });
+  const result = await observeHostingProducer({
+    token: "fixture",
+    revision,
+    topology: env.HOSTING_TOPOLOGY,
+    fetchImpl: async (url) => {
+      assert.match(url.pathname, /\/deploy-backend\.yml\/runs$/);
+      return Response.json({ total_count: 0, workflow_runs: [] });
+    },
+  });
+  assert.equal(result.kind, "absent");
+});
+
 test("an app-only main revision can use the previously verified host without a provider call", async () => {
   const { read, requests } = observe();
   assert.deepEqual(await read(), {

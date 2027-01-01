@@ -1,0 +1,43 @@
+[[adr-0043]]
+= ADR-0043: Route traffic between replaceable application hosts
+:lang: en
+
+Status:: Accepted for the target topology. Replaces the volume and DNS handoff in <<adr-0019>> and <<adr-0027>> after migration. Changes placement and restart authority in <<adr-0038>> and <<adr-0040>>.
+Date:: 2026-12-31
+
+== Context
+
+A new proxy rule can require replacing the machine that also serves synchronization.
+The successor cannot mount either protected volume until the predecessor stops.
+Clients with cached addresses can still reach the stopped machine after a DNS change.
+Preparing the image earlier shortens neither dependency.
+
+== Decision
+
+Keep both volumes on a persistent EU state host in separate security domains.
+PostgreSQL, its backup timer and the only publication writer stay there.
+Serve the active website and signed releases from a private read-only origin.
+Validate and reload Nginx independently of replacing an application host.
+Keep publication SSH access separate from public HTTP routing.
+
+Point the public addresses at a Hetzner load balancer. Run the existing public HTTPS proxy, private gateway and backend on replaceable application hosts.
+Accept the original client address only from the configured load balancer, not from client headers.
+Restrict origin and database access to authenticated encrypted connections. Do not copy the publication tree or database to a candidate.
+
+Qualify the new host before admitting it. Keep the predecessor available until the candidate is healthy behind the balancer.
+Withdraw the predecessor from new traffic, drain ordinary requests and verify both address families before retiring it.
+Require the same checks in reverse before routing back. Never reverse a publication or restore an old database as part of a traffic change.
+
+Keep Hetzner inventory, immutable images, serialized delivery, the blocking operation record and <<adr-0020,operator reconciliation>>.
+Rebooting a host grants no authority to join the target set. Only the state host can resume the pinned volumes.
+See <<blue-green-deployment>> for the migration and verification gates and <<adr-0044>> for the overlap contract.
+
+== Alternatives and consequences
+
+A shorter DNS TTL does not release an exclusive volume or invalidate cached answers.
+Replicating the publication directory to each new host would require a second protocol to prove freshness on rollback.
+A private origin keeps the existing atomic publication pointers authoritative, at the cost of an extra network hop.
+
+The load balancer and state host remain allocated between releases. A second application host is needed during a rollout.
+Neither a state host failure nor database maintenance is covered by this decision.
+The initial transfer may require a maintenance window. Production migration and new infrastructure require separate authorization.

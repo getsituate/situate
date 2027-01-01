@@ -15,7 +15,9 @@ import { planPaths } from "./pipeline-plan.mjs";
 
 const path = ".github/workflows/deploy-backend.yml";
 const workflow = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const [, verify, publish] = workflow.split(/^ {2}(?:verify|publish|deploy):$/m);
+const [, verify, publish] = workflow.split(
+  /^ {2}(?:verify|publish|promote|deploy):$/m,
+);
 const source = "a".repeat(40);
 const imageId = `sha256:${"b".repeat(64)}`;
 const image = "ghcr.io/getsituate/situate-backend";
@@ -165,6 +167,34 @@ test("protected main automatically tests, publishes and deploys in one run", () 
     assert.deepEqual(plan.reasons, []);
     assert.ok(plan.lanes.some(({ suites }) => suites.includes("runner-unit")));
   }
+});
+
+test("blue-green delivery uses the verified publisher and cannot run for package setup", () => {
+  const slots = workflow.split("\n  slots:\n")[1].split("\n  verify:\n")[0];
+  const promote = workflow.split("\n  promote:\n")[1].split("\n  deploy:\n")[0];
+  for (const job of [slots, promote]) {
+    assert.match(job, /vars\.HOSTING_TOPOLOGY == 'blue-green'/);
+    assert.match(job, /environment: hosting-production/);
+    assert.doesNotMatch(job, /packages: write/);
+  }
+  assert.match(
+    slots,
+    /github\.event_name == 'push' \|\| inputs\.operation == 'rollout'/,
+  );
+  assert.match(verify, /needs\.slots\.outputs\.image/);
+  assert.match(promote, /needs\.slots\.result == 'success'/);
+  assert.match(
+    promote,
+    /outputs\.replace == 'true' && needs\.verify\.result == 'success' && needs\.publish\.result == 'success'/,
+  );
+  assert.match(
+    promote,
+    /group: hosting-production\s+cancel-in-progress: false/,
+  );
+  assert.match(
+    promote,
+    /BACKEND_RECEIPT_SHA256: \$\{\{ needs\.publish\.outputs\.receipt \}\}/,
+  );
 });
 
 test("initial package creation cannot access or deploy to a host", () => {

@@ -37,7 +37,7 @@ For a transient failure before GitHub publication, use a new `Release macOS` run
 
 If the GitHub Release already completed, dispatch `Publish macOS` with its numeric release ID instead of building again. For an older release without an attestation, select `verify_on_macos` to repeat the native Apple checks instead. A failed Linux verification never triggers this option automatically. If a publish run loses its acknowledgement, check both public manifests. Repeating publication for the same release is safe: the publisher verifies existing bytes and never moves the feed to an older version.
 
-Only one production delivery run may own private qualification or publication at a time. Do not run the legacy local write commands against production while GitHub Actions owns delivery. Older checkpoints and journals are not consumed by hosted runs. An old claim can still matter to the separate hosting cutover runbook; do not remove records merely to retry app delivery.
+Only one production delivery run may own private qualification or publication at a time. Do not run the legacy local write commands against production while GitHub Actions owns delivery. Older checkpoints and journals are not consumed by hosted runs. Preserve unresolved claims for [operator reconciliation](../production/blue-green/README.md#failed-operations-and-return). Do not remove records to retry delivery.
 
 ## Migration history
 

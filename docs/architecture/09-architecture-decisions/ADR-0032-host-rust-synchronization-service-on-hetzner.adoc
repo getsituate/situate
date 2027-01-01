@@ -6,7 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: Accepted; <<adr-0037>> replaces the decision not to back up server copies.
+Status:: Accepted; <<adr-0037>> replaces the decision not to back up server copies. Temporary overlap governed by <<adr-0044>>.
 Date:: 2026-11-25
 
 == Context

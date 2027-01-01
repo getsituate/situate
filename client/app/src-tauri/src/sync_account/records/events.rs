@@ -157,4 +157,4 @@ impl Decoder {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::sync_account) mod tests;

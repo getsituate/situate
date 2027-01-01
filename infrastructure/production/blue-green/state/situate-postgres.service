@@ -1,0 +1,16 @@
+[Unit]
+Description=Situate state host PostgreSQL
+Requires=docker.service
+BindsTo=srv-situate\x2dbackend.mount
+After=docker.service srv-situate\x2dbackend.mount
+Before=situate-backup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/situate-rollout/infrastructure/production/blue-green/state
+ExecStartPre=/usr/bin/python3 -I -c "import sys; sys.path.insert(0, '/usr/local/lib/situate'); from host import runtime; runtime.mounted(open('/etc/situate/backend-volume-id').read().strip())"
+ExecStart=/usr/bin/docker compose -f postgres.yaml up --wait --wait-timeout 90 --pull never --no-build
+ExecStop=/usr/bin/docker compose -f postgres.yaml down --timeout 60
+TimeoutStartSec=120
+TimeoutStopSec=90

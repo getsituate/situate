@@ -30,4 +30,4 @@ A separate privileged listener would require its own control interface and certi
 Reusing the existing TLS proxy avoids both, but makes rollout of the serving image a prerequisite for release qualification.
 
 Verify that the loopback route presents valid TLS, that the public feed and public release routes never serve candidates, and that retiring the view stops serving it.
-See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md[immutable hosting runbook] for rollout.
+See the link:{architecture-repository-root}/infrastructure/production/blue-green/state/README.md#prepare-the-host[private listener configuration].

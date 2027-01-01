@@ -790,6 +790,7 @@ export function suiteInventory(files, host = process.platform) {
     "infrastructure/website/proxy.test.mjs",
     "infrastructure/production/continuous-rollout.test.mjs",
     "infrastructure/production/hosting-deployment.test.mjs",
+    "infrastructure/production/blue-green/deliver.test.mjs",
     "infrastructure/backend/verify-target.test.mjs",
     "infrastructure/production/immutable/continuous-deploy.test.mjs",
     "infrastructure/production/immutable/hosting-inventory.test.mjs",

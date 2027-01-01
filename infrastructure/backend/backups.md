@@ -21,11 +21,11 @@ These units are separate from the website image and local development stack. The
 4. Restrict the host's separate S3 credentials to uploads, multipart abort and object metadata checks under that prefix. Verify the effective bucket policy, including denial of deletion and policy changes. Do not reuse project administration credentials.
 5. On a separate recovery machine, run `age-keygen -o identity` in protected storage and obtain the public recipient with `age-keygen -y identity`. Keep the private identity and a recoverable copy outside the host and bucket. Use a classic X25519 recipient for Ubuntu 24.04's age 1.1. With age 1.4 or newer, add `-pq=false` to the key-generation command for compatibility. Verify the recipient independently before installation. Retain old identities until all corresponding objects have expired.
 
-## Install on the backend host
+## Install on the state host
 
-The reviewed host build includes Python 3 with Boto3, Docker CLI and age. Use AWS CLI v2 only on the administrative machine for bucket setup. Use a local Docker socket and reserve space in `/var/tmp` for one complete encrypted dump. PostgreSQL must allow the container's OS user `postgres` to connect over its Unix socket as database owner `situate` to database `situate` without prompting. Do not publish a database port.
+Install Python 3 with Boto3, Docker CLI and age on the [state host](../production/blue-green/state/README.md). Use AWS CLI v2 only on the administrative machine for bucket setup. Use a local Docker socket and reserve space in `/var/tmp` for one complete encrypted dump. PostgreSQL must allow the container's OS user `postgres` to connect over its Unix socket as database owner `situate` to database `situate` without prompting. Keep the database port bound to host loopback.
 
-Supply the following environment variables via root-owned systemd environment files (mode `0600`, directory `0700`) **after** image creation. Use one literal assignment per line. Keep them out of source control, the VM image and the publication volume.
+Supply the following environment variables via root-owned systemd environment files (mode `0600`, directory `0700`). Use one literal assignment per line. Keep them out of source control, the VM image and the publication volume.
 
 | File                            | Variables                                                                                                                                                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -33,13 +33,11 @@ Supply the following environment variables via root-owned systemd environment fi
 | Same file                       | `BACKUP_LOCATION` (`fsn1`, `nbg1` or `hel1`), `BACKUP_BUCKET`, `BACKUP_ACCESS_KEY_ID`, `BACKUP_SECRET_ACCESS_KEY`                                                  |
 | `/etc/situate/backup-alert.env` | `BACKUP_SLACK_WEBHOOK_URL` (dedicated incoming webhook for operations)                                                                                             |
 
-The immutable build installs the units. Bootstrap and handoff copy the private environment files from the backend volume, add the observed namespace and Compose project, start the first backup on a new host and enable both timers. Check `systemctl list-timers situate-backup.timer situate-backend-health.timer` and `journalctl -u situate-backup.service -n 10`.
+Install `backup.py` under `/usr/local/lib/situate/` and the [service](situate-backup.service), [timer](situate-backup.timer) and [alert unit](situate-backup-alert.service) under `/etc/systemd/system/` as root. Set `BACKUP_COMPOSE_PROJECT=situate-backend`. Reload systemd and verify the database identity before starting the first backup. Check `journalctl -u situate-backup.service -n 10` and `systemctl list-timers situate-backup.timer`. Only the state host runs this timer.
 
-Check the new object with independent read access and rehearse a restore. In an isolated deployment, test an incorrect namespace: the job must fail without uploading and the alert must arrive without database or provider details. Restore the correct configuration. The hourly monitor checks readiness, the 2 GB free-space reserve, 90% usage of account and store quotas, and whether a verified upload finished within 26 hours.
+Check the new object with independent read access and rehearse a restore. In an isolated deployment, test an incorrect namespace: the job must fail without uploading and the alert must arrive without database or provider details. Restore the correct configuration.
 
 A failed run triggers the [Slack alert](situate-backup-alert.service). If the host, timer or network is down, no alert may arrive. Check the newest verified object's age independently each day. Investigate missing backups before the last good copy expires. Check both unit journals and reconcile the bucket before repeating an interrupted upload.
-
-Schedule a host handoff outside the backup window. The backup service and host transfer take the same exclusive lock. An active or failed backup blocks the handoff before publication freezes or the backend shuts down. After HTTPS verification, the host rechecks the frozen publication and reacquires the lock before suspending the backend. A backup that started during verification leaves the backend running and publication frozen for reconciliation. Reconcile any failed upload first. Verify the same store and repeat the first-run checks on the replacement. Never run both timers against the same store.
 
 ## Rehearse recovery
 

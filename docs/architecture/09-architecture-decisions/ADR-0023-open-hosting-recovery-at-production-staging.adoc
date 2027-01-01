@@ -25,4 +25,4 @@ A failed rehearsal stops its run without opening a production recovery record.
 It reports an unverified cleanup separately with the resource label; operators use that label to inspect only the rehearsal inventory.
 Later runs use distinct labels and do not resume or delete another run's resources.
 This avoids unnecessary production recovery, but unresolved test resources can still consume quota and need operator cleanup.
-See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md#recover-an-interrupted-deployment[hosting runbook].
+See the link:{architecture-repository-root}/infrastructure/production/blue-green/README.md#failed-operations-and-return[recovery procedure].
