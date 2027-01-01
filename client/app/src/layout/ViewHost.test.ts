@@ -345,6 +345,14 @@ it("recovers input after the originating tab has closed", async () => {
     "Notes from a closed tab",
   );
   await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+  inventory.conversations = [];
+  await flushPromises();
+  expect(inventory.conversations).toEqual([]);
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "ai_create_conversation"),
+  ).toHaveLength(1);
 });
 
 it("opens a failed recovery when no navigation entry remains", async () => {

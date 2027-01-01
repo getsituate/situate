@@ -93,6 +93,9 @@ pub(super) fn merge_title(
         (remote, &there, remote_history, local, &here),
     ] {
         let mut unchanged = old.clone();
+        if record.legacy_draft == other.legacy_draft {
+            unchanged.legacy_draft.clone_from(&record.legacy_draft);
+        }
         unchanged.revision = record.revision;
         if tree != base && entries == base_history && unchanged == *record {
             return merge_record(changed, other, other.clone());

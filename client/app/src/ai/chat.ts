@@ -624,7 +624,9 @@ export function workspaceConversations(scope: string) {
         session.state;
       let replacement: string | undefined;
       const stored =
-        session.client.snapshot?.draftStored &&
+        (session.client.snapshot
+          ? session.client.snapshot.draftStored
+          : session.recoveredDraft && session.record) &&
         sameInput(
           {
             text: draft,

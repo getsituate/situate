@@ -3248,6 +3248,83 @@ fn enter_development_after_split(transcript: bool) {
 }
 
 #[test]
+fn clearing_the_same_draft_on_both_devices_keeps_a_mode_change_and_its_receipt() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                DEVELOPMENT,
+                "Chat",
+                "Shared".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let metadata = |store: &Storage| {
+        store
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+    };
+    for store in [&local, &remote] {
+        let mut meta = metadata(store);
+        meta.legacy_draft.as_mut().unwrap()["text"] = json!("");
+        store
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap();
+    }
+    let action = crate::conversation_history::HistoryEntry::new(
+        "mode-entry",
+        None,
+        "action",
+        json!({"actionId":"mode","action":{"version":1,"type":"setDevelopmentMode","enabled":true}}),
+    );
+    remote
+        .append_conversation_entries(
+            DEVELOPMENT,
+            metadata(&remote).revision,
+            std::slice::from_ref(&action),
+            Some("mode-entry"),
+        )
+        .unwrap();
+    let mut mode = metadata(&remote);
+    mode.set_active_development(Some(crate::conversation_store::Development {
+        version: Some(2),
+        plugin_id: String::new(),
+        origin_conversation_id: None,
+    }));
+    remote
+        .update_conversation_metadata(&mode, mode.revision)
+        .unwrap();
+    let here = capture(&local);
+    let there = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    base.install(&here.open().unwrap()).unwrap();
+    for (store, ours, theirs) in [(&local, &here, &there), (&remote, &there, &here)] {
+        let change = step(ours, &base, theirs).expect("keep the mode change");
+        assert!(change.complete && change.copy_details().is_none());
+        change.install(store, &ChatTrees::default()).unwrap();
+        let result = metadata(store);
+        assert!(result.active_development().is_some());
+        assert_eq!(result.legacy_draft.as_ref().unwrap()["text"], "");
+        assert_eq!(
+            store
+                .read_conversation_entry(DEVELOPMENT, "mode-entry")
+                .unwrap()
+                .as_ref(),
+            Some(&action)
+        );
+        assert_eq!(capture(store).digest(), there.digest());
+    }
+}
+
+#[test]
 fn reverting_a_draft_does_not_block_an_independent_mode_change() {
     let a = Fixture::new();
     let b = Fixture::new();
