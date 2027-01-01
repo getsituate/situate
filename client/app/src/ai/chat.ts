@@ -581,15 +581,17 @@ export function workspaceConversations(scope: string) {
     ): Promise<string | undefined> {
       const session = owner.sessions.get(id);
       if (!current() || session?.state.ephemeral || session?.deletion) return;
-      // A collapsed archive keeps cached rows until a title lookup confirms removal.
+      // Collapsed archives and failed archive writes can both leave stale rows.
       const cached = owner.state.conversations.findIndex(
         (item) => item.id === id,
       );
       if (cached >= 0) {
-        if (
+        const archive = owner.archiveChanges.get(id);
+        if (archive?.writing) return;
+        if (archive?.failed) owner.archiveChanges.delete(id);
+        else if (
           owner.state.archive.open ||
-          !owner.state.conversations[cached]?.archived ||
-          owner.archiveChanges.has(id)
+          !owner.state.conversations[cached]?.archived
         )
           return;
         owner.state.conversations.splice(cached, 1);

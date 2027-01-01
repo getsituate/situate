@@ -199,9 +199,14 @@ function createWorkspaceUi(workspaceId: string) {
     const refreshed = lastInventory !== conversations;
     lastInventory = conversations;
     session.forgetConversations(deletedConversationIds);
+    const archiveRetries = inventory.archiveRetries;
     const durable = new Set(
       conversations
-        .filter((item) => !item.archived || inventory.state.archive.open)
+        .filter(
+          (item) =>
+            !archiveRetries.has(item.id) &&
+            (!item.archived || inventory.state.archive.open),
+        )
         .map((item) => item.id),
     );
     const layout = session.state.document?.layout;

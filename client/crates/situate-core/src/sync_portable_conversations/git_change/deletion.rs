@@ -139,7 +139,11 @@ pub(super) fn proposed_copy_was_deleted(
     }
     for root in publications {
         if let Some(published) = published_chat(repo, root, &copy)?
-            && reidentify(repo, edited, id, &copy)?.0 == published
+            && stream::git_tree::retains_copy(
+                repo,
+                reidentify(repo, edited, id, &copy)?.0,
+                published,
+            )?
         {
             return Ok(true);
         }

@@ -2731,7 +2731,13 @@ fn a_newly_saved_draft_syncs_with_or_without_a_new_history_entry() {
 
 #[test]
 fn a_third_editor_does_not_restore_a_deleted_draft_fork() {
-    for different in [false, true] {
+    for (different, archive, rename_copy) in [
+        (false, true, false),
+        (false, false, true),
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+    ] {
         let a = Fixture::new();
         let b = Fixture::new();
         let c = Fixture::new();
@@ -2765,6 +2771,12 @@ fn a_third_editor_does_not_restore_a_deleted_draft_fork() {
             .unwrap()
             .install(&publisher, &ChatTrees::default())
             .unwrap();
+        if archive {
+            publisher.set_conversation_archived("draft", true).unwrap();
+        }
+        if rename_copy {
+            rename(&publisher, "draft", "Other title");
+        }
         let published = capture(&publisher);
         let copy = published.identities.wire("draft");
         assert_ne!(copy, "draft");
