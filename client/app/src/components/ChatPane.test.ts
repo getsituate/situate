@@ -1497,6 +1497,23 @@ test("the chat menu blocks a busy switch, then switches modes and restores focus
   expect(document.activeElement).toBe(menu().element);
 });
 
+test("an older development fork offers a return to chat", async () => {
+  const chat = service();
+  chat.state.development = { version: 2 };
+  mocks.chat.mockReturnValue(chat);
+  const wrapper = pane({ conversationId: "a".repeat(64) });
+  await vi.dynamicImportSettled();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="⟦pluginDevelopment.chatActions⟧"]')
+    .trigger("keydown", { key: "ArrowDown" });
+  const item = wrapper
+    .findAll('[role="menuitem"]')
+    .find((item) => item.text() === "⟦pluginDevelopment.switchToChat⟧")!;
+  await item.trigger("click");
+  expect(chat.setDevelopmentMode).toHaveBeenCalledExactlyOnceWith(false);
+});
+
 test("a failed mode switch keeps the draft and reports the error", async () => {
   const chat = service();
   chat.setDevelopmentMode.mockRejectedValueOnce(

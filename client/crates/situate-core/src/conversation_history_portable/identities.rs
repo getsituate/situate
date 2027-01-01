@@ -5,7 +5,6 @@ use serde_json::value::RawValue;
 
 use super::*;
 
-#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     match root.symlink_metadata(ALIASES) {
         Ok(_) => Ok(true),
@@ -14,7 +13,6 @@ pub(crate) fn has_aliases(root: &Dir) -> io::Result<bool> {
     }
 }
 
-#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn for_directory(root: &Dir) -> io::Result<Identities> {
     if !has_aliases(root)? {
         return Ok(Identities::default());
@@ -34,7 +32,16 @@ pub(crate) fn localize(chat: &Dir, identities: &Identities) -> io::Result<()> {
         MAX_METADATA,
         &mut budget,
     )?)?;
+    let portable = metadata.clone();
     reidentify(&mut metadata, |id| identities.physical(id).to_owned())?;
+    if metadata.len() > MAX_LOCAL_METADATA {
+        return Err(invalid());
+    }
+    let mut exported = metadata.clone();
+    reidentify(&mut exported, |id| identities.wire(id).to_owned())?;
+    if exported != portable {
+        return Err(invalid());
+    }
     replace_metadata_bytes(chat, metadata.as_bytes()).map_err(io::Error::other)
 }
 
@@ -51,8 +58,27 @@ pub(crate) struct BranchAlias {
     pub(crate) wire: String,
 }
 
+const MAX_ALIASES: usize = 16_384;
+
 #[derive(Default)]
-pub(crate) struct Identities(BTreeMap<String, String>);
+pub(crate) struct Identities {
+    mapping: BTreeMap<String, String>,
+    #[cfg(any(target_vendor = "apple", windows))]
+    predecessors: BTreeMap<String, String>,
+    count: usize,
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[test]
+fn alias_capacity_counts_retained_records_not_live_chats() {
+    let mut identities = Identities {
+        count: MAX_ALIASES - 1,
+        ..Default::default()
+    };
+    identities.check_capacity().unwrap();
+    identities.count += 1;
+    assert!(identities.check_capacity().is_err());
+}
 
 impl Identities {
     pub(crate) fn read(root: &Dir, ids: &[String]) -> io::Result<Self> {
@@ -88,7 +114,7 @@ impl Identities {
                     .map_err(|_| invalid())?;
             validate_portable_id(&alias.previous)?;
             validate_portable_id(&alias.wire)?;
-            if alias.previous == id || alias.wire == id || aliases.len() >= 16_384 {
+            if alias.previous == id || alias.wire == id || aliases.len() >= MAX_ALIASES {
                 return Err(invalid());
             }
             known.extend([id.to_owned(), alias.previous.clone()]);
@@ -136,20 +162,45 @@ impl Identities {
         if placed.len() != known.len() || !transfers.is_empty() {
             return Err(invalid());
         }
-        Ok(Self(current))
-    }
-
-    pub(crate) fn is_mapped(&self) -> bool {
-        !self.0.is_empty()
-    }
-
-    pub(crate) fn wire<'a>(&'a self, physical: &'a str) -> &'a str {
-        self.0.get(physical).map_or(physical, String::as_str)
+        Ok(Self {
+            mapping: current,
+            count: aliases.len(),
+            #[cfg(any(target_vendor = "apple", windows))]
+            predecessors: aliases
+                .into_iter()
+                .map(|(id, alias)| (id, alias.wire))
+                .collect(),
+        })
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn check_capacity(&self) -> io::Result<()> {
+        if self.count >= MAX_ALIASES {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_mapped(&self) -> bool {
+        self.count != 0
+    }
+
+    pub(crate) fn wire<'a>(&'a self, physical: &'a str) -> &'a str {
+        self.mapping.get(physical).map_or(physical, String::as_str)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn predecessor(&self, wire: &str) -> Option<&str> {
+        self.predecessors.get(wire).map(String::as_str)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn assigned(&self) -> impl Iterator<Item = &String> {
+        self.mapping.values()
+    }
+
     pub(crate) fn physical<'a>(&'a self, wire: &'a str) -> &'a str {
-        self.0
+        self.mapping
             .iter()
             .find_map(|(key, value)| (value == wire).then_some(key.as_str()))
             .unwrap_or(wire)

@@ -83,22 +83,25 @@ it("opens retained changes from the notice without making a sync decision", asyn
         { kind: "conversation", title: "Plants", copy: "chat-copy" },
         { kind: "file", primary: "Beds.md", copy: "Beds (Conflict copy).md" },
         { kind: "savedEdit", copy: "Plans (Conflict copy).md" },
+        { kind: "conversation", title: "", copy: "draft-copy" },
       ],
     },
   });
   expect(wrapper.get(".conflict-notice").text()).toContain(
-    "Conflict copies saved: 4",
+    "Conflict copies saved: 5",
   );
   const actions = wrapper.findAll(".conflict-notice li button");
   expect(actions[0]!.text()).toContain("Garden (conflict copy)");
   expect(actions[1]!.text()).toContain("Plants");
   expect(actions[3]!.text()).toBe("Plans (Conflict copy).md");
+  expect(actions[4]!.text()).toBe("Open the other chat: New chat");
   for (const action of actions) await action.trigger("click");
   expect(wrapper.emitted("navigate")).toEqual([
     [{ kind: "view", viewId: "plugins", contentId: "garden-copy" }],
     [{ kind: "conversation", conversationId: "chat-copy" }],
     [{ kind: "view", viewId: "files", contentId: "Beds (Conflict copy).md" }],
     [{ kind: "view", viewId: "files", contentId: "Plans (Conflict copy).md" }],
+    [{ kind: "conversation", conversationId: "draft-copy" }],
   ]);
   expect(wrapper.find(".conflict-notice").exists()).toBe(true);
   wrapper.unmount();

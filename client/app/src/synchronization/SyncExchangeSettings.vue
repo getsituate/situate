@@ -311,7 +311,11 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
                 })
               "
             >
-              {{ t("syncExchange.chatCopy", { title: entry.title }) }}
+              {{
+                t("syncExchange.chatCopy", {
+                  title: entry.title || t("navigation.newChat"),
+                })
+              }}
             </SituateButton>
             <SituateButton
               v-else

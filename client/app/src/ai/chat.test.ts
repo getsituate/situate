@@ -42,7 +42,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
   },
 }));
-vi.mock("../dictation/runtime", () => ({ ownsDictation: mock.dictation }));
+vi.mock("../dictation/runtime", () => ({
+  ownsDictation: mock.dictation,
+  pendingDictation: vi.fn(),
+}));
 const snapshots = new Map<string, ConversationSnapshot>();
 const subscriptions = new Map<
   string,
@@ -185,6 +188,7 @@ async function native(
       references?: ConversationInput["references"];
       development?: ConversationRecord["development"];
       developmentPaused?: boolean;
+      recoveredDraft?: boolean;
     };
     if (
       Object.keys(initial).some(
@@ -195,6 +199,7 @@ async function native(
             "references",
             "development",
             "developmentPaused",
+            "recoveredDraft",
           ].includes(key),
       )
     )
@@ -271,9 +276,14 @@ async function native(
         attachments: record.runtime?.draftAttachments ?? [],
         references: record.runtime?.draftReferences ?? [],
       });
+      if (action.preserveExpected)
+        setDraft(ensure(scope, "preserved").record, action.expected);
+      if (action.retain || value.draftTooLarge)
+        value.draftTooLarge = action.input.text.length > 65536;
       setDraft(record, action.input);
     }
     if (action.type === "submit") {
+      value.draftTooLarge = false;
       record.messages.push({
         role: "user",
         content: action.input.text,
@@ -322,6 +332,8 @@ async function native(
       for (const run of record.runtime!.runs)
         if (run.state === "running") run.state = "interrupted";
     }
+    if (action.type === "setDevelopmentMode" && !action.enabled)
+      delete record.development;
     if (action.type === "renameTitle") record.title = action.title;
     if (action.type === "retryPersistence") {
       value.phase = "idle";
@@ -1457,6 +1469,126 @@ test("a delayed initial attachment never replaces a locally entered draft", asyn
   await chat.saveDraft();
   expect(ensure().record.draft).toBe("Entered now");
 });
+test("an edit before a synchronized submission survives closing and reopening", async () => {
+  vi.useFakeTimers();
+  const shared = ensure();
+  shared.record.draft = "Shared";
+  shared.draftStored = true;
+  const chat = await ready();
+  chat.state.draft = "Still editing";
+  const submitted = ensure();
+  submitted.record.messages.push({
+    role: "user",
+    content: "Shared",
+    timestamp: 1,
+  });
+  submitted.record.draft = "";
+  submitted.draftStored = false;
+  publish(submitted);
+  await vi.advanceTimersByTimeAsync(301);
+  await saveChatDrafts("scope");
+  closeChats([]);
+  expect(actionCalls("draft")).toHaveLength(1);
+  expect(actionCalls("draft")[0][1].action.retain).toBe(true);
+  const reopened = await ready();
+  expect(reopened.state.draft).toBe("Still editing");
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
+test("an incoming draft before autosave preserves both independent edits", async () => {
+  vi.useFakeTimers();
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "Local edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  await vi.advanceTimersByTimeAsync(301);
+  await saveChatDrafts("scope");
+  expect(chat.state.draft).toBe("Local edit");
+  expect(
+    [...snapshots.values()].map((item) => item.record.draft).sort(),
+  ).toEqual(["Local edit", "Remote edit"]);
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
+test("a failed draft copy cannot overwrite the incoming input", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "Local edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  mock.invoke.mockImplementation((command, args) =>
+    command === "ai_conversation_action" && args.action.preserveExpected
+      ? Promise.reject("storage unavailable")
+      : native(command, args),
+  );
+  await expect(chat.saveDraft()).rejects.toBe("storage unavailable");
+  expect(actionCalls("draft")).toHaveLength(1);
+  expect(remote.record.draft).toBe("Remote edit");
+  expect(chat.state.draft).toBe("Local edit");
+  mock.invoke.mockImplementation(native);
+  await chat.retrySave();
+  const ids = actionCalls("draft").map(([, args]) => args.actionId);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+  expect(
+    [...snapshots.values()].map((item) => item.record.draft).sort(),
+  ).toEqual(["Local edit", "Remote edit"]);
+});
+
+test("reverting to the original draft while saving a conflict keeps the latest edit", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "First edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  let accept!: () => void;
+  mock.invoke.mockImplementationOnce(
+    (command, args) =>
+      new Promise((resolve) => {
+        accept = () => {
+          void native(command, args).then(resolve);
+        };
+      }),
+  );
+  const save = chat.saveDraft();
+  await flushPromises();
+  chat.state.draft = "Shared";
+  accept();
+  await save;
+  expect(chat.state.draft).toBe("Shared");
+  expect(ensure().record.draft).toBe("Shared");
+  expect(ensure("scope", "preserved").record.draft).toBe("Remote edit");
+});
+
+test("retrying a draft write does not preserve the pending local edit as a conflict", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "First edit";
+  let fail!: () => void;
+  mock.invoke.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = () => reject("storage unavailable");
+      }),
+  );
+  const save = chat.saveDraft();
+  await flushPromises();
+  chat.state.draft = "Latest edit";
+  fail();
+  await expect(save).rejects.toBe("storage unavailable");
+  await chat.retrySave();
+  const writes = actionCalls("draft");
+  expect(writes).toHaveLength(3);
+  expect(writes[1][1].actionId).toBe(writes[0][1].actionId);
+  expect(writes[2][1].action.preserveExpected).toBeUndefined();
+  expect(snapshots.size).toBe(1);
+  expect(ensure().record.draft).toBe("Latest edit");
+});
+
 test("typing during a draft action is saved against the newly acknowledged draft, not a stale record", async () => {
   const chat = await ready();
   chat.state.draft = "First";
@@ -1480,6 +1612,7 @@ test("typing during a draft action is saved against the newly acknowledged draft
   accept();
   await save;
   expect(actionCalls("draft")).toHaveLength(2);
+  expect(snapshots.size).toBe(1);
   expect(ensure().record.draft).toBe("Second");
   expect(chat.state.draft).toBe("Second");
 });
@@ -1600,6 +1733,23 @@ test("native plugin results complete a submitted turn without another frontend a
     "submit",
   ]);
 });
+test("a failed native draft save blocks close even when the editor matches memory", async () => {
+  const chat = await ready();
+  const snapshot = ensure();
+  snapshot.record.draft = "Local edit";
+  snapshot.phase = "persistenceFailed";
+  snapshot.error = "native.ai.conversation.saveFailed";
+  publish(snapshot);
+  expect(chat.state.draft).toBe("Local edit");
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "ai.saveTheConversationBeforeClosing",
+  );
+  await chat.retrySave();
+  expect(actionCalls("retryPersistence")).toHaveLength(1);
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+  expect(chat.state.draft).toBe("Local edit");
+});
+
 test("native persistence failures retain observed results and retry only persistence", async () => {
   const chat = await ready();
   const snapshot = ensure();
@@ -2003,6 +2153,103 @@ test("a temporary assignment first sent in chat retains its plugin without enter
   await send;
 });
 
+test("an oversized retained draft stays editable and prevents a silent close", async () => {
+  const chat = await ready();
+  const snapshot = ensure();
+  snapshot.draftTooLarge = true;
+  snapshot.record.draft = "a".repeat(70 * 1024);
+  publish(snapshot);
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "native.ai.conversation.tooLargeToSave",
+  );
+  expect(chat.state.error).toBe("native.ai.conversation.tooLargeToSave");
+  expect(chat.state.draft).toBe(snapshot.record.draft);
+  expect(chat.state.unsaved).toBe(false);
+  snapshot.draftTooLarge = false;
+  snapshot.record.draft = "Short";
+  publish(snapshot);
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+});
+
+test("a recovered draft can be shortened after creation rejects its size", async () => {
+  const chat = await ready();
+  chat.state.draft = "a".repeat(70 * 1024);
+  snapshots.delete(key("scope", "chat"));
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    return native(command, args);
+  });
+  const id = await workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  const recovered = workspaceChat("scope", id);
+  await expect(saveChatDrafts("scope")).rejects.toThrow();
+  recovered.state.draft = "Short";
+  await recovered.retrySave();
+  expect(actionCalls("retryPersistence")).toEqual([]);
+  expect(ensure("scope", id).record.draft).toBe("Short");
+  expect(ensure("scope", id).record.title).toBe("");
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+});
+
+test("an open synchronized draft is not recreated after deletion unless edited", async () => {
+  const initial = ensure();
+  initial.record.draft = "Already saved";
+  initial.draftStored = true;
+  const chat = await ready();
+  expect(chat.state.draft).toBe("Already saved");
+  snapshots.delete(key("scope", "chat"));
+  expect(
+    await workspaceConversations("scope").recoverMissingDraft(
+      "chat",
+      () => true,
+    ),
+  ).toBeUndefined();
+  expect(
+    mock.invoke.mock.calls.some(([name]) => name === "ai_create_conversation"),
+  ).toBe(false);
+});
+
+test("input recovered after a remote deletion survives closing and reopening without sending", async () => {
+  const initial = ensure();
+  initial.record.draft = "Already saved";
+  initial.draftStored = true;
+  const chat = await ready();
+  chat.state.draft = "Notes before deletion";
+  snapshots.delete(key("scope", "chat"));
+  const id = await workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  expect(id).toBeTruthy();
+  await saveChatDrafts("scope");
+  closeChats([]);
+  expect(snapshots.get(key("scope", id!))?.record.draft).toBe(
+    "Notes before deletion",
+  );
+  const reopened = await ready("scope", id);
+  expect(reopened.state.draft).toBe("Notes before deletion");
+  expect(reopened.state.title).not.toContain("Notes before deletion");
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
+test("an older fork can pause existing development but cannot start a new assignment", async () => {
+  const id = "a".repeat(64);
+  ensure("scope", id).record.development = { version: 2 };
+  const chat = await ready("scope", id);
+  await chat.setDevelopmentMode(false);
+  expect(actionCalls("setDevelopmentMode")).toHaveLength(1);
+  expect(chat.state.development).toBeUndefined();
+  await expect(chat.setDevelopmentMode(true)).rejects.toThrow(
+    "pluginDevelopment.modeUnavailable",
+  );
+});
+
 test("a running conversation adopts development mode without opening another chat", async () => {
   const id = "00000000-0000-4000-8000-000000000001";
   const chat = await ready("scope", id);
@@ -2125,6 +2372,54 @@ test("cancelling a shared file picker leaves the saved draft unchanged", async (
   });
   expect(chat.state.draft).toBe("Keep this draft");
   expect(chat.state.attachmentBusy).toBe(false);
+});
+
+test("draft recovery includes images queued while the first paste is pending", async () => {
+  const chat = await ready();
+  const first = deferred<unknown>();
+  const second = deferred<unknown>();
+  const pending = [first, second];
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_attachment_put") return pending.shift()!.promise;
+    if (command === "ai_conversation_action")
+      return Promise.reject("native.ai.conversation.notFound");
+    return native(command, args);
+  });
+  const image = (id: string) => ({
+    id,
+    name: id + ".png",
+    mimeType: "image/png",
+    size: 4,
+  });
+  const paste = (id: string) =>
+    chat.attachPastedImages([
+      new File([new Uint8Array([137, 80, 78, 71])], image(id).name, {
+        type: "image/png",
+      }),
+    ]);
+  const one = paste("first");
+  await flushPromises();
+  snapshots.delete(key("scope", "chat"));
+  const recovery = workspaceConversations("scope").recoverMissingDraft(
+    "chat",
+    () => true,
+  );
+  const two = paste("second");
+  first.resolve(image("first"));
+  await one;
+  await flushPromises();
+  second.resolve(image("second"));
+  await two;
+  const id = await recovery;
+  expect(id).toBeTruthy();
+  await saveChatDrafts("scope");
+  closeChats([]);
+  const reopened = await ready("scope", id);
+  expect(reopened.state.draftAttachments).toEqual([
+    image("first"),
+    image("second"),
+  ]);
+  expect(actionCalls("submit")).toHaveLength(0);
 });
 
 test("an image pasted while the file picker is open joins the saved draft without sending", async () => {
@@ -2350,6 +2645,55 @@ test.each([false, true])(
     await send;
   },
 );
+
+test("stopping a large first message keeps the input until it can be saved", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = workspaceChat("scope", id);
+  const text = "x".repeat(70 * 1024);
+  chat.state.draft = text;
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    const result = await native(command, args);
+    if (command === "ai_create_conversation") chat.abort();
+    return result;
+  });
+  await chat.send();
+  expect(actionCalls("submit")).toHaveLength(0);
+  expect(chat.state.draft).toBe(text);
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "native.ai.conversation.tooLargeToSave",
+  );
+  chat.state.draft = "Short";
+  await saveChatDrafts("scope");
+  expect(ensure("scope", id).record.draft).toBe("Short");
+});
+
+test("a first message can exceed the portable draft size without being truncated or sent twice", async () => {
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = workspaceChat("scope", id);
+  const input = "x".repeat(70 * 1024);
+  chat.state.draft = input;
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (
+      command === "ai_create_conversation" &&
+      args.initial.draft.length > 65536
+    )
+      throw "native.ai.conversation.tooLargeToSave";
+    return native(command, args);
+  });
+  const task = chat.send();
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(1);
+  expect(actionCalls("submit")[0][1].action.input.text).toBe(input);
+  finish("scope", id);
+  await task;
+  expect(ensure("scope", id).record.draft).toBe("");
+  expect(chat.state.unsaved).toBe(false);
+});
 
 test("first submission rejects a creation receipt containing existing execution history", async () => {
   const id = await workspaceConversations("scope").create();

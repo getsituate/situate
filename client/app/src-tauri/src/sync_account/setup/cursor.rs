@@ -24,11 +24,17 @@ use situate_sync_protocol::{Digest, Head, Id, SignedEntry, Transition};
 use crate::sync_account::portable::private_data_root;
 
 const DIRECTORY: &str = "sync-integration-v2";
-const MAX_RECORD: u64 = 8192;
+// At most one bit per target chat, plus the existing owner states. A JSON
+// array needs up to four bytes per bitmap byte.
+const MAX_CHAT_SLOTS: u32 = 1 << 18;
+const MAX_RECORD: u64 = 8192 + (MAX_CHAT_SLOTS as u64 / 8) * 4;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::sync_account::setup) struct Cursor {
+    // A legacy receive has no bitmap, which is not evidence of zero progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) completed_chats: Option<Vec<u8>>,
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,11 +76,12 @@ impl Cursor {
         log: &'a situate_sync_protocol::VerifiedLog,
         matches: impl Fn(OwnerStates) -> bool,
     ) -> impl Iterator<Item = [u8; 20]> + 'a {
+        // A partial target can repeat the integrated digest. The earlier
+        // checkpoint still bounds the publications left to reconcile.
         let known = self
-            .receiving
-            .map(|p| p.target)
+            .integrated
             .into_iter()
-            .chain(self.integrated)
+            .chain(self.receiving.map(|p| p.target))
             .find(|i| matches(i.domains))
             .and_then(|i| log.git_target_for(&i.head.revision));
         // A later publication can supersede the partial target while an owner
@@ -126,10 +133,13 @@ impl Cursor {
     }
 
     pub(super) fn discard_unapplied_resolution(&mut self, local: OwnerStates) -> bool {
-        if self
-            .resolution
-            .is_some_and(|resolution| resolution.before == local && resolution.after != local)
-        {
+        // For a legacy addition even an exact preimage can be the result
+        // of deleting the chat after it was installed but before commit.
+        if self.resolution.is_some_and(|resolution| {
+            resolution.kind != ResolutionKind::ConversationAddition
+                && resolution.before == local
+                && resolution.after != local
+        }) {
             self.resolution = None;
             true
         } else {
@@ -137,10 +147,63 @@ impl Cursor {
         }
     }
 
+    pub(super) fn unknown_chat_progress(&self) -> bool {
+        self.completed_chats.is_none()
+            && self
+                .receiving
+                .is_some_and(|r| r.base.conversations != r.target.domains.conversations)
+    }
+
+    pub(super) fn retry_chat(&mut self, intent: LocalResolution) -> bool {
+        if !matches!(
+            intent.kind,
+            ResolutionKind::ConversationStep | ResolutionKind::ConversationFork(_)
+        ) {
+            return false;
+        }
+        let Some(integrated) = self.integrated else {
+            return false;
+        };
+        // Recompare the single atomic chat change against its signed target.
+        // An unrelated offline edit can invalidate both whole-owner digests.
+        let base = self
+            .receiving
+            .map_or(integrated.domains, |progress| progress.base);
+        if !self.unknown_chat_progress() {
+            self.completed_chats.get_or_insert_default();
+        }
+        self.receiving = Some(Receiving {
+            target: intent.predecessor,
+            base,
+        });
+        self.resolution = None;
+        true
+    }
+
     pub(super) fn finish_receive(&mut self, intent: LocalResolution) {
         self.offered = None;
         self.resolution = None;
         if let Some(base) = intent.partial_base {
+            let target = intent.predecessor.domains.conversations;
+            if base.conversations == target
+                || self.receiving.is_none_or(|old| {
+                    old.target.domains.conversations != target
+                        || old.base.conversations != base.conversations
+                })
+            {
+                self.completed_chats = (base.conversations != target
+                    && intent.kind != ResolutionKind::ConversationAddition)
+                    .then(Vec::new);
+            }
+            if let Some(completed) = &mut self.completed_chats
+                && let Some(index) = intent.received_chat
+            {
+                let byte = index as usize / 8;
+                if completed.len() <= byte {
+                    completed.resize(byte + 1, 0);
+                }
+                completed[byte] |= 1 << (index % 8);
+            }
             self.receiving = Some(Receiving {
                 target: intent.predecessor,
                 base,
@@ -152,6 +215,7 @@ impl Cursor {
 
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
         self.receiving = None;
+        self.completed_chats = None;
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
             self.integrated_at = std::time::SystemTime::now()
@@ -229,6 +293,10 @@ pub(super) struct LocalResolution {
     pub(super) kind: ResolutionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) partial_base: Option<OwnerStates>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) received_chat: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) chat_receipt: Option<Digest>,
 }
 
 impl LocalResolution {
@@ -238,7 +306,9 @@ impl LocalResolution {
             ResolutionKind::Files | ResolutionKind::PluginChoice => false,
             ResolutionKind::FileFastForward => local.files == after.files,
             ResolutionKind::Settings => local.header == after.header,
-            ResolutionKind::ConversationAddition => local.conversations == after.conversations,
+            ResolutionKind::ConversationAddition
+            | ResolutionKind::ConversationStep
+            | ResolutionKind::ConversationFork(_) => local.conversations == after.conversations,
             ResolutionKind::PluginAddition => local.plugins == after.plugins,
             ResolutionKind::DraftRecovery => local.drafts == after.drafts,
         }
@@ -251,6 +321,8 @@ pub(super) enum ResolutionKind {
     #[default]
     Files,
     ConversationAddition,
+    ConversationStep,
+    ConversationFork(Digest),
     Settings,
     PluginAddition,
     PluginChoice,
@@ -259,6 +331,13 @@ pub(super) enum ResolutionKind {
 }
 
 impl ResolutionKind {
+    pub(super) fn conversation(copy: Option<&str>) -> Self {
+        match copy {
+            None => Self::ConversationStep,
+            Some(id) => Self::ConversationFork(Sha256::digest(id.as_bytes()).into()),
+        }
+    }
+
     fn is_files(&self) -> bool {
         *self == Self::Files
     }
@@ -352,7 +431,18 @@ impl Store {
         if digest != self.checksum(body) {
             return Err(invalid());
         }
-        let cursor = serde_json::from_slice(body).map_err(|_| invalid())?;
+        let cursor: Cursor = serde_json::from_slice(body).map_err(|_| invalid())?;
+        if cursor
+            .completed_chats
+            .as_ref()
+            .is_some_and(|v| v.len() > MAX_CHAT_SLOTS as usize / 8)
+            || cursor
+                .resolution
+                .and_then(|r| r.received_chat)
+                .is_some_and(|i| i >= MAX_CHAT_SLOTS)
+        {
+            return Err(invalid());
+        }
         barrier(&self.directory)?;
         Ok(cursor)
     }
@@ -370,6 +460,9 @@ impl Store {
             options().write(true).create_new(true),
         )?;
         let body = serde_json::to_vec(&cursor)?;
+        if body.len() as u64 + 32 > MAX_RECORD {
+            return Err(invalid());
+        }
         file.write_all(&self.checksum(&body))?;
         file.write_all(&body)?;
         let mut batch = SyncBatch::default();
@@ -656,6 +749,74 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_receive_reopens_across_upgrade_and_an_interrupted_fork() {
+        let data = tempfile::tempdir().unwrap();
+        let scope = PinScope {
+            binding: Uuid::new_v4(),
+            service: [1; 32],
+            account: Uuid::new_v4(),
+            device: Uuid::new_v4(),
+            copy: Uuid::new_v4(),
+        };
+        let owners = |value: u8| {
+            serde_json::json!({
+                "files": ([value; 32]), "header": ([value; 32]), "reads": ([value; 32]),
+                "conversations": ([value; 32]), "plugins": ([value; 32]), "drafts": ([value; 32])
+            })
+        };
+        let publication = |value: u8| {
+            serde_json::json!({
+                "head": {"epoch": 1, "revision": ([value; 32]), "inventory": ([value; 32])},
+                "domains": owners(value)
+            })
+        };
+        let old = serde_json::json!({
+            "integrated": publication(201), "offered": null, "integrated_at": 42,
+            "receiving": {"target": publication(202), "base": owners(201)},
+            "resolution": {
+                "predecessor": publication(202), "before": owners(203), "after": owners(204),
+                "kind": "conversationAddition", "partial_base": owners(201)
+            }
+        });
+        let store = Store::acquire(data.path(), scope).unwrap();
+        let mut cursor: Cursor = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&cursor).unwrap(), old);
+        store.save(cursor.clone()).unwrap();
+        drop(store);
+        let reopened = Store::acquire(data.path(), scope).unwrap();
+        assert_eq!(reopened.load().unwrap(), cursor);
+        let kind = ResolutionKind::conversation(Some("copy"));
+        assert!(cursor.unknown_chat_progress());
+        cursor.completed_chats = Some(Vec::new());
+        cursor.resolution.as_mut().unwrap().kind = kind;
+        cursor.resolution.as_mut().unwrap().received_chat = Some(17);
+        cursor.resolution.as_mut().unwrap().chat_receipt = Some(Sha256::digest(b"copy").into());
+        reopened.save(cursor.clone()).unwrap();
+        drop(reopened);
+        let store = Store::acquire(data.path(), scope).unwrap();
+        let saved = store.load().unwrap();
+        assert_eq!(saved, cursor);
+        let intent = saved.resolution.unwrap();
+        assert_eq!(intent.kind, kind);
+        assert!(intent.received_postimage_matches(intent.after));
+        assert!(!intent.received_postimage_matches(intent.before));
+        assert_eq!(saved.integrated_at, Some(42));
+        let mut resumed = saved;
+        resumed.finish_receive(intent);
+        store.save(resumed).unwrap();
+        drop(store);
+        let mut saved = Store::acquire(data.path(), scope).unwrap().load().unwrap();
+        assert_eq!(saved.completed_chats, Some(vec![0, 0, 2]));
+        saved.finish_receive(LocalResolution {
+            partial_base: Some(intent.predecessor.domains),
+            received_chat: None,
+            chat_receipt: None,
+            ..intent
+        });
+        assert!(saved.completed_chats.is_none());
+    }
+
+    #[test]
     fn a_received_owner_postimage_does_not_depend_on_an_unrelated_local_edit() {
         let before = OwnerStates::default();
         let after = OwnerStates {
@@ -674,6 +835,8 @@ mod tests {
             before,
             after,
             kind: ResolutionKind::DraftRecovery,
+            received_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let retained = OwnerStates {
@@ -716,6 +879,8 @@ mod tests {
             before: local,
             after: remote.domains,
             kind: ResolutionKind::PluginChoice,
+            received_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let cursor = Cursor {
@@ -817,6 +982,8 @@ mod tests {
             },
             after: offer.captured.domains,
             kind: ResolutionKind::Files,
+            received_chat: None,
+            chat_receipt: None,
             partial_base: None,
         };
         let store = Store::acquire(data.path(), target).unwrap();
@@ -838,7 +1005,7 @@ mod tests {
         assert!(pending.has_unconfirmed_offer());
         assert!(pending.can_publish_resolution(predecessor, offer.captured.domains));
         assert!(!pending.can_publish_resolution(predecessor, resolution.before));
-        let mut unchanged = pending;
+        let mut unchanged = pending.clone();
         assert!(!unchanged.discard_unapplied_resolution(resolution.after));
         assert!(unchanged.discard_unapplied_resolution(resolution.before));
         assert!(unchanged.resolution.is_none());

@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    conversation_history::portable::{Continuation, history_extension, identities},
+    conversation_history::portable::{Continuation, UpdatePolicy, history_extension, identities},
     durable_storage::{exchange_directory_names, sync_directory},
 };
 
@@ -35,7 +35,8 @@ impl StagedConversations {
         }
         let local = open_records(base, "portable-validation")?;
         let remote = open_records(self, "portable-validation")?;
-        let Some(changes) = history_extension(&local, &remote, limit)? else {
+        let Some(changes) = history_extension(&local, &remote, limit, UpdatePolicy::OneSided)?
+        else {
             return Ok(None);
         };
         if stream::digest(&local, limit)? != before || stream::digest(&remote, limit)? != after {
@@ -70,6 +71,25 @@ impl ConversationChange<'_> {
     }
 }
 
+pub(super) fn chat_stamp(directory: &Dir, id: &str) -> io::Result<impl Eq> {
+    let chat = directory.open_dir_nofollow(id)?;
+    use situate_host::{SyncStorage, SyncStorageHost};
+    Ok((
+        SyncStorage::change_stamp(&chat.try_clone()?.into_std_file())?,
+        file_stamps(&chat)?,
+    ))
+}
+
+pub(super) fn file_stamps(chat: &Dir) -> io::Result<impl Eq + use<>> {
+    use crate::conversation_history::portable::record_stamp;
+    let identity = |name| Ok::<_, io::Error>(record_stamp(chat, name)?.map(|(stamp, _)| stamp));
+    Ok((
+        identity("metadata.json")?.ok_or_else(invalid_bundle)?,
+        identity("history.jsonl")?.ok_or_else(invalid_bundle)?,
+        identity("archive.json")?,
+    ))
+}
+
 impl ConversationContinuation<'_> {
     pub(super) fn install_checked(
         self,
@@ -89,19 +109,7 @@ impl ConversationContinuation<'_> {
         let id = identities.physical(&wire);
         // A non-cooperating editor can save during attachment publication.
         // Bind the checked files to the directory about to be exchanged.
-        let stamp = || {
-            let chat = directory.open_dir_nofollow(id)?;
-            use crate::conversation_history::portable::record_stamp;
-            use situate_host::{SyncStorage, SyncStorageHost};
-            let identity =
-                |name| Ok::<_, io::Error>(record_stamp(&chat, name)?.map(|(stamp, _)| stamp));
-            io::Result::Ok((
-                SyncStorage::change_stamp(&chat.try_clone()?.into_std_file())?,
-                identity("metadata.json")?.ok_or_else(invalid_bundle)?,
-                identity("history.jsonl")?.ok_or_else(invalid_bundle)?,
-                identity("archive.json")?,
-            ))
-        };
+        let stamp = || chat_stamp(&directory, id);
         let checked = stamp()?;
         if digest(destination, self.limit)? != self.before {
             return Err(io::ErrorKind::WouldBlock.into());

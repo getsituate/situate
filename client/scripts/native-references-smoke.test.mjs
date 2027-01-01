@@ -47,6 +47,7 @@ function fixture({
   persistedScope,
   foreignAccepted = false,
   foreignPoisoned = false,
+  unsavedEdit = false,
   rewritten = false,
 } = {}) {
   const calls = [];
@@ -142,10 +143,20 @@ function fixture({
             attachments: [],
             references: record.runtime.draftReferences,
           });
+          if (record.draft !== args.action.input.text) record.revision++;
           record.draft = args.action.input.text;
           record.runtime.draftReferences = clone(args.action.input.references);
           position++;
           return { record: clone(record), generation: "generation", position };
+        }
+        if (command === "ai_conversation_read") {
+          assert.deepEqual(clone(args), {
+            scope: "workspace",
+            conversation: record.id,
+          });
+          const saved = clone(record);
+          if (unsavedEdit) saved.draft = "Unsent reference prompt";
+          return saved;
         }
         if (command === "ai_conversation_snapshot") {
           assert.equal(args.scope, "workspace");
@@ -291,6 +302,11 @@ for (const [name, options, error] of [
     "foreign reference owner poisoning",
     { restart: true, foreignPoisoned: true },
     /stranded the native conversation/,
+  ],
+  [
+    "an edit missing from storage",
+    { restart: true, unsavedEdit: true },
+    /edited draft was not saved/,
   ],
   [
     "load-time rewriting",

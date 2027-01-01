@@ -2,7 +2,7 @@ use super::*;
 use crate::durable_storage::{
     device_store_location, open_storage_dir, open_workspace_marker, sync_directory,
 };
-use cap_fs_ext::MetadataExt;
+use cap_fs_ext::{DirExt, MetadataExt};
 use ring::digest::{Context, SHA256};
 use std::{
     io::{BufRead, BufReader, BufWriter, ErrorKind},
@@ -238,6 +238,177 @@ fn key(parts: &[&[u8]]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+// A copy can be installed and then deleted offline before the receive cursor
+// commits. The portable tree alone then looks exactly like a failed install.
+const COPY_RECEIPT: &str = "received-copy-v1";
+
+// A continuation replaces the directory atomically. Its identity survives
+// the swap and later edits, unlike the metadata and history fingerprints.
+pub(crate) fn update_receipt(dir: &Dir) -> Result<[u8; 32], String> {
+    let marker = Marker::read(dir)?;
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"chat-directory-v1");
+    hash.update(&marker.device.to_le_bytes());
+    hash.update(&marker.inode.to_le_bytes());
+    hash.update(&marker.created.as_nanos().to_le_bytes());
+    hash.finish()
+        .as_ref()
+        .try_into()
+        .map_err(|_| INVALID.into())
+}
+
+fn copy_deletion_name(id: &str) -> Option<String> {
+    let uuid = uuid::Uuid::parse_str(id).ok()?;
+    (uuid.get_version_num() == 8).then(|| format!("deleted-copy-{}", key(&[id.as_bytes()])))
+}
+
+pub(crate) fn deleted_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, String> {
+    let Some(name) = copy_deletion_name(id) else {
+        return Ok(None);
+    };
+    let Some(mut input) = file(dir, &name, false, false)? else {
+        return Ok(None);
+    };
+    let mut record = [0; 64];
+    input.read_exact(&mut record).map_err(|_| INVALID)?;
+    if &record[..32] != ring::digest::digest(&SHA256, id.as_bytes()).as_ref() {
+        return Err(INVALID.into());
+    }
+    Ok(Some(record[32..].try_into().map_err(|_| INVALID)?))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn installed_copy(dir: &Dir, id: &str) -> Result<Option<[u8; 32]>, String> {
+    if copy_deletion_name(id).is_none() {
+        return Ok(None);
+    }
+    let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
+    let Some(mut input) = file(dir, &name, false, false)? else {
+        return Ok(None);
+    };
+    let mut stored = [0; 32];
+    input.read_exact(&mut stored).map_err(|_| INVALID)?;
+    Ok(Some(stored))
+}
+
+fn write_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<(), String> {
+    let mut record = [0; 33];
+    record[..32].copy_from_slice(digest);
+    record[32] = u8::from(observed);
+    if !Storage::replace_in(
+        dir,
+        COPY_RECEIPT,
+        &uuid::Uuid::new_v4().to_string(),
+        &record,
+    )? {
+        return Err(DURABILITY.into());
+    }
+    Ok(())
+}
+
+fn matches_receipt(dir: &Dir, digest: &[u8; 32], observed: bool) -> Result<bool, String> {
+    let Some(mut input) = file(dir, COPY_RECEIPT, false, false)? else {
+        return Ok(false);
+    };
+    let mut record = [0; 33];
+    input.read_exact(&mut record).map_err(|_| INVALID)?;
+    Ok(&record[..32] == digest && record[32] == u8::from(observed))
+}
+
+impl Storage {
+    pub fn watch_received_copy(&self, digest: &[u8; 32]) -> Result<(), String> {
+        if let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? {
+            write_receipt(&dir, digest, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn observed_chat_install(&self, digest: &[u8; 32]) -> Result<bool, String> {
+        let _lock = self.lock_conversation(false)?;
+        if let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)?
+            && matches_receipt(&dir, digest, true)?
+        {
+            return Ok(true);
+        }
+        if let Some(root) = self.conversations_directory(false)? {
+            for entry in root.entries().map_err(|_| STORAGE)? {
+                let entry = entry.map_err(|_| STORAGE)?;
+                if entry.file_type().map_err(|_| STORAGE)?.is_dir() {
+                    let chat = root
+                        .open_dir_nofollow(entry.file_name())
+                        .map_err(|_| STORAGE)?;
+                    if update_receipt(&chat)? == *digest {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn record_installed_copy(&self, source: &Dir, id: &str) -> Result<(), String> {
+        if copy_deletion_name(id).is_none() {
+            return Ok(());
+        }
+        self.record_copy_base(id, || {
+            let ids = portable::identities::for_directory(source).map_err(|_| INVALID)?;
+            portable::stream::copy_digest(source, ids.physical(id), &ids)
+                .map_err(|_| INVALID.into())
+        })
+    }
+
+    pub(super) fn record_copy_base(
+        &self,
+        id: &str,
+        digest: impl FnOnce() -> Result<[u8; 32], String>,
+    ) -> Result<(), String> {
+        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
+            return Ok(());
+        };
+        let name = format!("installed-copy-{}", key(&[id.as_bytes()]));
+        let digest = digest()?;
+        if !Storage::replace_in(&dir, &name, &uuid::Uuid::new_v4().to_string(), &digest)? {
+            return Err(DURABILITY.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_copy_deletion(&self, id: &str) -> Result<(), String> {
+        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
+            return Ok(());
+        };
+        let digest = ring::digest::digest(&SHA256, id.as_bytes());
+        // A second receiver can publish the same deterministic copy long
+        // after the batch cursor and its short-lived receipt have advanced.
+        if let Some(root) = self.conversations_directory(false)? {
+            let identities = portable::identities::for_directory(&root).map_err(|_| INVALID)?;
+            let wire = identities.wire(id);
+            if let Some(name) = copy_deletion_name(wire) {
+                let content =
+                    portable::stream::copy_digest(&root, id, &identities).map_err(|_| INVALID)?;
+                let mut record = [0; 64];
+                record[..32]
+                    .copy_from_slice(ring::digest::digest(&SHA256, wire.as_bytes()).as_ref());
+                record[32..].copy_from_slice(&content);
+                if !Storage::replace_in(&dir, &name, &uuid::Uuid::new_v4().to_string(), &record)? {
+                    return Err(DURABILITY.into());
+                }
+            }
+        }
+        let hash = digest.as_ref().try_into().map_err(|_| INVALID)?;
+        if matches_receipt(&dir, hash, false)? {
+            write_receipt(&dir, hash, true)?;
+        } else if let Some(chat) = self.conversation_dir(id, false)? {
+            let update = update_receipt(&chat)?;
+            if matches_receipt(&dir, &update, false)? {
+                write_receipt(&dir, &update, true)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Runtime {

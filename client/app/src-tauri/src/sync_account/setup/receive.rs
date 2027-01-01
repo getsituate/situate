@@ -33,6 +33,8 @@ pub(super) fn receive_steps(
                 before: local,
                 after,
                 kind: ResolutionKind::$kind,
+                received_chat: None,
+                chat_receipt: None,
                 partial_base: (Some(after) != merged).then_some(OwnerStates {
                     $field: combined.$field,
                     ..base
@@ -43,7 +45,7 @@ pub(super) fn receive_steps(
     [
         step!(
             conversations,
-            ConversationAddition,
+            ConversationStep,
             local.conversations == base.conversations
         ),
         step!(header, Settings, local.header == base.header),

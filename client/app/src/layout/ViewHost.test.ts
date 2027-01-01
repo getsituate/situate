@@ -1,6 +1,22 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
+import { emptyRuntime } from "../ai/queue-runtime";
+import { dictateDraft } from "../dictation/draft";
+import {
+  dictation,
+  refreshDictation,
+  stopDictationListeners,
+} from "../dictation/runtime";
+const events = vi.hoisted(
+  () => new Map<string, (event: { payload: unknown }) => void>(),
+);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name, listener) => {
+    events.set(name, listener);
+    return () => events.delete(name);
+  }),
+}));
 import {
   defineComponent,
   h,
@@ -11,7 +27,12 @@ import {
   type Component,
 } from "vue";
 import ViewHost from "./ViewHost.vue";
-import { closeChats, saveChatDrafts, workspaceConversations } from "../ai/chat";
+import {
+  closeChats,
+  saveChatDrafts,
+  workspaceChat,
+  workspaceConversations,
+} from "../ai/chat";
 import { workspaceUi, retainWorkspaceUi, type WorkspaceUi } from "./runtime";
 import { emptyLayout, reduceLayout, type Pane, type TopicTab } from "./model";
 import { acceptRecoveryState } from "../recovery";
@@ -25,6 +46,7 @@ vi.mock("../diagnostics", () => ({
   diagnosticsFor: diagnostics.resolve,
 }));
 afterEach(() => {
+  stopDictationListeners();
   vi.clearAllMocks();
   retainWorkspaceUi([]);
   closeChats([]);
@@ -189,6 +211,261 @@ it("renders temporary chats with conversation props and preserves the mounted pa
   } finally {
     wrapper.unmount();
   }
+});
+
+it("waits for the dictation result even when the native owner has just finished", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "dictation_snapshot")
+      return { supported: true, model: "ready", busy: false, owner: null };
+  });
+  const inventory = workspaceConversations("workspace");
+  const chat = workspaceChat("workspace", "garden");
+  await dictateDraft(
+    "workspace",
+    "garden",
+    chat.state,
+    () => true,
+    async () => {},
+  );
+  const id = dictation.owner!.id;
+  await refreshDictation();
+  expect(dictation.owner).toBeNull();
+  const recovery = inventory.recoverMissingDraft("garden", () => true);
+  await flushPromises();
+  events.get("dictation-result")!({
+    payload: { id, text: "Plant the seeds." },
+  });
+  const draft = await recovery;
+  expect(draft).toBeTruthy();
+  expect(workspaceChat("workspace", draft).state.draft).toBe(
+    "Plant the seeds.",
+  );
+});
+
+it.each(["collapsed archive", "failed archive"])(
+  "recovers input after sync deletes a chat with a %s",
+  async (scenario) => {
+    const archived = scenario === "collapsed archive";
+    const target = { kind: "conversation", conversationId: "garden" } as const;
+    const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>
+      crypto.randomUUID(),
+    );
+    let deleted = false;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "layout_load")
+        return {
+          revision: "stored",
+          data: { version: 1, pinnedViews: [], layout },
+        };
+      if (command === "ai_conversation_archive") throw "Archive failed";
+      if (command === "ai_conversations")
+        return !deleted &&
+          !!(args as { archived?: boolean }).archived === archived
+          ? [{ id: "garden", title: "Garden", revision: 1, archived }]
+          : [];
+      if (command === "ai_conversation_title") return deleted ? null : "Garden";
+      if (command === "ai_create_conversation") {
+        const { id, title, initial } = args as {
+          id: string;
+          title: string;
+          initial: { draft: string };
+        };
+        return {
+          id,
+          title,
+          version: 2,
+          revision: 0,
+          draft: initial.draft,
+          messages: [],
+          runtime: emptyRuntime(),
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const inventory = workspaceConversations("workspace");
+    await inventory.refresh();
+    await inventory.setArchiveOpen(true);
+    const ui = workspaceUi("workspace");
+    await ui.session.load();
+    expect(inventory.state.conversations[0]?.archived).toBe(archived);
+    await inventory.setArchiveOpen(false);
+    if (!archived) {
+      await expect(inventory.setArchived("garden", true)).rejects.toBe(
+        "Archive failed",
+      );
+      await inventory.refresh();
+      await flushPromises();
+      expect(inventory.archiveRetries.get("garden")).toBe(true);
+    }
+    workspaceChat("workspace", "garden").state.draft = "Before autosave";
+    deleted = true;
+    await inventory.refresh();
+    await flushPromises();
+    const navigation =
+      ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+    const next = navigation.entries[navigation.cursor]!.target;
+    if (next.kind !== "conversation" && next.kind !== "new-conversation")
+      throw new Error("Missing editor");
+    expect(next.conversationId).not.toBe("garden");
+    expect(workspaceChat("workspace", next.conversationId).state.draft).toBe(
+      "Before autosave",
+    );
+    expect(inventory.archiveRetries.size).toBe(0);
+    await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+  },
+);
+
+it("recovers input after the originating tab has closed", async () => {
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "layout_load") return { revision: null, data: null };
+    if (command === "ai_conversation_title") return null;
+    if (command === "ai_create_conversation") {
+      const { id, title, initial } = args as {
+        id: string;
+        title: string;
+        initial: { draft: string };
+      };
+      return {
+        id,
+        title,
+        version: 2,
+        revision: 0,
+        draft: initial.draft,
+        messages: [],
+        runtime: emptyRuntime(),
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  chat.state.draft = "Notes from a closed tab";
+  inventory.conversations = [];
+  await flushPromises();
+  expect(inventory.conversations).toHaveLength(1);
+  const next = inventory.conversations[0]!.id;
+  expect(next).not.toBe("garden");
+  expect(invoke).toHaveBeenCalledWith(
+    "ai_create_conversation",
+    expect.objectContaining({
+      id: next,
+      initial: expect.objectContaining({ recoveredDraft: true }),
+    }),
+  );
+  expect(workspaceChat("workspace", next).state.draft).toBe(
+    "Notes from a closed tab",
+  );
+  await expect(saveChatDrafts("workspace")).resolves.toBeUndefined();
+  inventory.conversations = [];
+  await flushPromises();
+  expect(inventory.conversations).toEqual([]);
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "ai_create_conversation"),
+  ).toHaveLength(1);
+});
+
+it("opens a failed recovery when no navigation entry remains", async () => {
+  diagnostics.resolve.mockReturnValue({ emit: diagnostics.emit });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "layout_load") return { revision: null, data: null };
+    if (command === "ai_conversation_title") return null;
+    if (command === "ai_create_conversation")
+      throw "native.ai.conversation.tooLargeToSave";
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  chat.state.draft = "Needs editing";
+  inventory.conversations = [];
+  await flushPromises();
+  const navigation =
+    ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+  const next = navigation.entries[navigation.cursor]!.target;
+  if (next.kind !== "new-conversation")
+    throw new Error("Missing recovery editor");
+  expect(workspaceChat("workspace", next.conversationId).state).toMatchObject({
+    unsaved: true,
+    draft: "Needs editing",
+  });
+});
+
+it("keeps recovered input in the same pane and blocks close when saving fails", async () => {
+  const target = { kind: "conversation", conversationId: "garden" } as const;
+  const layout = reduceLayout(emptyLayout(), { type: "open", target }, () =>
+    crypto.randomUUID(),
+  );
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "layout_load")
+      return {
+        revision: "retained",
+        data: { version: 1, pinnedViews: [], layout },
+      };
+    if (command === "ai_conversation_title") return null;
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const inventory = workspaceConversations("workspace").state;
+  inventory.conversations = [{ id: "garden", title: "Garden", revision: 1 }];
+  inventory.loaded = true;
+  const ui = workspaceUi("workspace");
+  await ui.session.load();
+  const chat = workspaceChat("workspace", "garden");
+  const files = [
+    { id: "picture", mimeType: "image/gif", size: 20, name: "picture.gif" },
+  ];
+  const references = [
+    {
+      kind: "live",
+      workspaceId: "workspace",
+      path: "garden.md",
+      anchorRevision: "a".repeat(40),
+    },
+  ] as const;
+  chat.state.draft = "Keep this";
+  chat.state.draftAttachments = files;
+  chat.state.draftReferences = [...references];
+  inventory.conversations = [];
+  await flushPromises();
+  const navigation =
+    ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+  const next = navigation.entries[navigation.cursor]!.target;
+  if (next.kind !== "new-conversation")
+    throw new Error("Missing replacement draft");
+  expect(next.conversationId).not.toBe("garden");
+  expect(workspaceChat("workspace", next.conversationId).state).toMatchObject({
+    ephemeral: true,
+    draft: "Keep this",
+    draftAttachments: files,
+    draftReferences: references,
+  });
+  await expect(saveChatDrafts("workspace")).rejects.toThrow(
+    "ai.saveTheConversationBeforeClosing",
+  );
+  expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+    "ai_create_conversation",
+    expect.objectContaining({
+      id: next.conversationId,
+      initial: expect.objectContaining({
+        draft: "Keep this",
+        attachments: files,
+        references,
+      }),
+    }),
+  );
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([name]) => name === "ai_conversation_action"),
+  ).toBe(false);
 });
 
 it("waits for a retained chat lookup, retries a read failure, and never opens a missing chat", async () => {

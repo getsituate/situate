@@ -178,6 +178,13 @@ impl Fixture {
     fn fail_at(&self, point: &'static str, published: bool) {
         *self.fail.lock().unwrap() = Some((point, published));
     }
+    fn take_failure(&self, point: &str) -> Option<bool> {
+        self.fail
+            .lock()
+            .unwrap()
+            .take_if(|(name, _)| *name == point)
+            .map(|(_, published)| published)
+    }
     fn panic_if(&self, point: &str) {
         let panics = {
             let mut expected = self.panic_at.lock().unwrap();
@@ -216,6 +223,7 @@ impl Host for Fixture {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> Result<ConversationMetadata, SaveFailure> {
         self.validate_session()?;
         let events: Vec<Value> = entries
@@ -266,24 +274,14 @@ impl Host for Fixture {
             self.input_save_entered.notify_one();
             self.input_save_gate.acquire().await.unwrap().forget();
         }
-        let fail = {
-            let mut fail = self.fail.lock().unwrap();
-            if fail
-                .as_ref()
-                .is_some_and(|(expected, _)| *expected == point)
-            {
-                fail.take()
-            } else {
-                None
-            }
-        };
-        if let Some((_, published)) = fail {
+        if let Some(published) = self.take_failure(point) {
             if published {
-                self.storage.append_conversation_entries(
+                self.storage.append_conversation_batch(
                     &self.conversation,
                     expected_revision,
                     &entries,
                     selected_entry_id.as_deref(),
+                    clear_draft,
                 )?;
                 let error = if self.lose_readback.swap(false, Ordering::SeqCst) {
                     "readback-failed-after-publication"
@@ -300,11 +298,12 @@ impl Host for Fixture {
             return Err(code.to_owned().into());
         }
         self.panic_if(point);
-        let saved = self.storage.append_conversation_entries(
+        let saved = self.storage.append_conversation_batch(
             &self.conversation,
             expected_revision,
             &entries,
             selected_entry_id.as_deref(),
+            clear_draft,
         )?;
         let checkpoint = events
             .last()
@@ -332,14 +331,36 @@ impl Host for Fixture {
         }
         Ok(saved)
     }
+    async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+        let failure = self.take_failure("copy");
+        if failure != Some(false) {
+            self.storage
+                .preserve_conversation_draft(&self.conversation, draft)?;
+        }
+        if failure.is_some() {
+            return Err("save-failed".into());
+        }
+        Ok(())
+    }
+    async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
+        self.storage.check_conversation_draft_size(metadata)
+    }
     async fn update_metadata(
         &self,
         metadata: ConversationMetadata,
         expected_revision: u64,
     ) -> Result<ConversationMetadata, SaveFailure> {
-        self.storage
-            .update_conversation_metadata(&metadata, expected_revision)
-            .map_err(Into::into)
+        let failure = self.take_failure("draft");
+        if failure == Some(false) {
+            return Err("save-failed".to_owned().into());
+        }
+        let saved = self
+            .storage
+            .update_conversation_metadata(&metadata, expected_revision)?;
+        if failure == Some(true) {
+            return Err("durability-failed".to_owned().into());
+        }
+        Ok(saved)
     }
     async fn entry(&self, entry_id: String) -> Result<Option<HistoryEntry>, String> {
         self.storage
@@ -643,6 +664,152 @@ async fn development_mode_applies_to_the_next_request_and_survives_reopen() {
             .iter()
             .any(|message| message["content"] == "Build a garden plugin")
     );
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
+async fn a_ui_rename_receipt_survives_receiving_a_concurrent_message() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    let local = plugin_development_fixture();
+    let remote = plugin_development_fixture();
+    let id = local.conversation.as_str();
+    let owner = Owner::open(local.clone()).await.unwrap();
+    owner
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"My title"}),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    let receipt = local
+        .storage
+        .find_conversation_action(id, "rename")
+        .unwrap()
+        .unwrap();
+    let message = HistoryEntry::new(
+        "new",
+        None,
+        "message",
+        json!({"message":{"role":"user","timestamp":1,"content":"Continue"}}),
+    );
+    remote
+        .storage
+        .append_conversation_entries(id, 0, &[message], Some("new"))
+        .unwrap();
+    let mut metadata = remote
+        .storage
+        .append_conversation_entries(id, 1, std::slice::from_ref(&receipt), Some("new"))
+        .unwrap();
+    metadata.title = "My title".into();
+    remote
+        .storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    const LIMIT: u64 = 64 << 10;
+    let stage = |host: &Fixture| {
+        let mut bytes = vec![];
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let (here, before) = stage(&local);
+    let (there, after) = stage(&remote);
+    there
+        .plan_live_change(&here, before, after, LIMIT)
+        .unwrap()
+        .expect("retain the action and message")
+        .install(&local.storage)
+        .unwrap();
+    let reopened = Owner::open(local.clone()).await.unwrap();
+    let state = reopened.snapshot().await.unwrap();
+    assert_eq!(state.record.title, "My title");
+    assert_eq!(state.selected_entry_id.as_deref(), Some("new"));
+    assert_eq!(
+        local
+            .storage
+            .read_conversation_entry(id, &receipt.id)
+            .unwrap(),
+        Some(receipt)
+    );
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
+async fn a_rename_and_development_action_preserve_both_durable_branches() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    let local = plugin_development_fixture();
+    let remote = plugin_development_fixture();
+    let left = Owner::open(local.clone()).await.unwrap();
+    let right = Owner::open(remote.clone()).await.unwrap();
+    left.apply(
+        "rename".into(),
+        json!({"version":1,"type":"renameTitle","expected":"Chat","title":"My title"}),
+    )
+    .await
+    .unwrap();
+    right
+        .apply(
+            "mode".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":true}),
+        )
+        .await
+        .unwrap();
+    drop((left, right));
+    let scratch = tempfile::tempdir().unwrap();
+    const LIMIT: u64 = 64 << 10;
+    let stage = |host: &Fixture| {
+        let mut bytes = vec![];
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let (here, before) = stage(&local);
+    let (there, after) = stage(&remote);
+    let fork = there
+        .plan_fork(here, before, after, LIMIT)
+        .unwrap()
+        .expect("retain both actions");
+    let copy = fork.copy_details().0.to_owned();
+    fork.install(&local.storage).unwrap();
+    assert_eq!(
+        local
+            .storage
+            .read_conversation_metadata(&local.conversation)
+            .unwrap()
+            .unwrap()
+            .title,
+        "My title"
+    );
+    assert!(
+        local
+            .storage
+            .read_conversation_metadata(&copy)
+            .unwrap()
+            .unwrap()
+            .active_development()
+            .is_some()
+    );
+    assert_eq!(local.models.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1685,6 +1852,706 @@ fn install_received_turn(host: &Fixture) -> u64 {
         )
         .unwrap()
         .revision
+}
+
+#[tokio::test]
+async fn an_older_hexadecimal_fork_can_pause_existing_development() {
+    let host = Fixture::in_conversation(&"a".repeat(64));
+    let file = host
+        .root
+        .path()
+        .join(".situate/conversations")
+        .join(&host.conversation)
+        .join("metadata.json");
+    let mut metadata: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    metadata["development"] = json!({"version":2});
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let paused = owner
+        .apply(
+            "pause".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":false}),
+        )
+        .await
+        .unwrap();
+    assert!(paused.record.development.is_none());
+    let reopened = Owner::open(host).await.unwrap();
+    assert!(
+        reopened
+            .snapshot()
+            .await
+            .unwrap()
+            .record
+            .development
+            .is_none()
+    );
+}
+
+fn full_draft(reserve: usize) -> (Arc<Fixture>, String) {
+    let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
+    let mut metadata = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    metadata.legacy_draft = Some(json!({"text":"","attachments":[],"references":[]}));
+    let input = "a".repeat(65536 - serde_json::to_vec(&metadata).unwrap().len() - reserve);
+    metadata.legacy_draft.as_mut().unwrap()["text"] = json!(input);
+    host.storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    (host, input)
+}
+
+#[tokio::test]
+async fn retrying_an_already_saved_full_draft_leaves_it_editable() {
+    let (host, input) = full_draft(0);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let before = host.durable();
+    let saved = owner
+        .apply(
+            "retry".into(),
+            json!({"version":1,"type":"retryPersistence"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.record.revision, before.revision);
+    assert_eq!(saved.record.draft, input);
+    owner
+        .apply(
+            "edit".into(),
+            json!({"version":1,"type":"draft","expected":{"text":input},"input":{"text":"Short"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(host.durable().draft, "Short");
+}
+
+#[tokio::test]
+async fn a_rejected_rename_leaves_a_full_draft_editable_and_history_unchanged() {
+    for reserve in [0, 100] {
+        let (host, input) = full_draft(reserve);
+        let owner = Owner::open(host.clone()).await.unwrap();
+        let rename =
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"X".repeat(200)});
+        let history = host
+            .root
+            .path()
+            .join(".situate/conversations")
+            .join(&host.conversation)
+            .join("history.jsonl");
+        let before = std::fs::read(&history).unwrap();
+        assert_eq!(
+            owner
+                .apply("rename".into(), rename.clone())
+                .await
+                .err()
+                .as_deref(),
+            Some("native.ai.conversation.tooLargeToSave")
+        );
+        assert_eq!(std::fs::read(&history).unwrap(), before);
+        let snapshot = owner.snapshot().await.unwrap();
+        assert_eq!(snapshot.record.title, "Chat");
+        assert_eq!(snapshot.record.draft, input);
+        owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":input},"input":{"text":"Short"}})).await.unwrap();
+        owner.apply("rename".into(), rename).await.unwrap();
+        let stored = host.durable();
+        assert_eq!(stored.draft, "Short");
+        assert_eq!(stored.title, "X".repeat(200));
+    }
+}
+
+#[tokio::test]
+async fn a_full_draft_is_retired_in_the_same_checkpoint_as_its_submission() {
+    let (host, input) = full_draft(0);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .submit("send".into(), input.clone(), 10)
+        .await
+        .unwrap();
+    owner.settled().await.unwrap();
+    drop(owner);
+    let reopened = Owner::open(host).await.unwrap().snapshot().await.unwrap();
+    assert!(reopened.record.draft.is_empty());
+    assert_eq!(reopened.record.messages[0]["content"], input);
+}
+
+#[tokio::test]
+async fn a_large_first_input_round_trips_in_history_without_a_metadata_draft() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let text = "a".repeat(70 * 1024);
+    owner
+        .apply(
+            "write".into(),
+            json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":text},"retain":true}),
+        )
+        .await
+        .unwrap();
+    assert!(owner.snapshot().await.unwrap().draft_too_large);
+    owner.submit("send".into(), text.clone(), 10).await.unwrap();
+    assert!(!owner.settled().await.unwrap().draft_too_large);
+    drop(owner);
+    let reopened = Owner::open(host.clone())
+        .await
+        .unwrap()
+        .snapshot()
+        .await
+        .unwrap();
+    assert!(reopened.record.draft.is_empty());
+    assert_eq!(reopened.record.messages[0]["content"], text);
+    situate_core::sync_portable_conversations::capture_stream(
+        &host.storage,
+        std::io::sink(),
+        1 << 22,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn oversized_draft_recovery_keeps_the_input_and_a_portable_chat() {
+    for text in ["a".repeat(70 * 1024), "\"".repeat(34 * 1024)] {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", text.clone()).await.unwrap();
+        assert_eq!(
+            owner.checkpoint_retained_draft().await.unwrap_err(),
+            "native.ai.conversation.tooLargeToSave"
+        );
+        assert!(owner.snapshot().await.unwrap().draft_too_large);
+        assert_eq!(owner.snapshot().await.unwrap().record.draft, text);
+        assert!(host.durable().draft.is_empty());
+        owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":text},"input":{"text":"Short"}})).await.unwrap();
+        assert_eq!(host.durable().draft, "Short");
+        assert!(!owner.checkpoint_retained_draft().await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_first_submission_can_be_shortened_and_reopened() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let large = "a".repeat(70 * 1024);
+    let result=owner.apply("cancel".into(),json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":large},"retain":true})).await.unwrap();
+    assert!(result.draft_too_large);
+    let saved = owner
+        .apply(
+            "shorten".into(),
+            json!({"version":1,"type":"draft","expected":{"text":large},"input":{"text":"Short"}}),
+        )
+        .await
+        .unwrap();
+    assert!(!saved.draft_too_large);
+    drop(owner);
+    assert_eq!(host.durable().draft, "Short");
+}
+
+#[tokio::test]
+async fn repeated_draft_preservation_on_two_devices_produces_one_identity() {
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", "Shared".into()).await.unwrap();
+        owner.checkpoint_retained_draft().await.unwrap();
+        owner.apply("write".into(),json!({"version":1,"type":"draft","expected":{"text":"Shared"},"input":{"text":"Local"},"preserveExpected":true})).await.unwrap();
+        assert_eq!(host.durable().draft, "Local");
+        assert_eq!(
+            host.storage
+                .list_conversations_for_navigation()
+                .unwrap()
+                .len(),
+            2
+        );
+        for _ in 0..2 {
+            host.preserve_draft(json!({"text":"Shared","attachments":[],"references":[]}))
+                .await
+                .unwrap();
+        }
+        let copies = host
+            .storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .filter(|chat| chat.id != "chat")
+            .collect::<Vec<_>>();
+        assert_eq!(copies.len(), 1);
+        ids.push(copies[0].id.clone());
+    }
+    assert_eq!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn a_renamed_draft_copy_does_not_block_the_next_save_or_lose_its_title() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let incoming = json!({"text":"Shared","attachments":[],"references":[]});
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    owner.checkpoint_retained_draft().await.unwrap();
+    let id = host
+        .storage
+        .preserve_conversation_draft("chat", incoming.clone())
+        .unwrap();
+    let mut copy = host
+        .storage
+        .read_conversation_metadata(&id)
+        .unwrap()
+        .unwrap();
+    copy.title = "Keep this title".into();
+    let edited = host
+        .storage
+        .update_conversation_metadata(&copy, copy.revision)
+        .unwrap();
+    owner.apply("write".into(),json!({"version":1,"type":"draft","expected":incoming,"input":{"text":"New local edit"},"preserveExpected":true})).await.unwrap();
+    assert_eq!(host.durable().draft, "New local edit");
+    assert_eq!(
+        host.storage
+            .read_conversation_metadata(&id)
+            .unwrap()
+            .unwrap(),
+        edited
+    );
+    assert_eq!(
+        host.storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_draft_survives_an_edit_to_its_previous_copy() {
+    let host = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(host.root.path(), profile.path())
+            .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let incoming = json!({"text":"Shared","attachments":[],"references":[]});
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    owner.checkpoint_retained_draft().await.unwrap();
+    let preserve = || {
+        host.storage
+            .preserve_conversation_draft("chat", incoming.clone())
+            .unwrap()
+    };
+    let id = preserve();
+    let mut copy = host
+        .storage
+        .read_conversation_metadata(&id)
+        .unwrap()
+        .unwrap();
+    copy.legacy_draft.as_mut().unwrap()["text"] = json!("Edited copy");
+    host.storage
+        .update_conversation_metadata(&copy, copy.revision)
+        .unwrap();
+    owner.apply("write".into(), json!({"version":1,"type":"draft","expected":incoming,"input":{"text":"Local"},"preserveExpected":true})).await.unwrap();
+    assert_eq!(host.durable().draft, "Local");
+    let drafts = || {
+        host.storage
+            .list_conversations_for_navigation()
+            .unwrap()
+            .into_iter()
+            .map(|chat| {
+                host.storage
+                    .read_conversation(&chat.id)
+                    .unwrap()
+                    .unwrap()
+                    .draft
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut saved = drafts();
+    saved.sort();
+    assert_eq!(saved, ["Edited copy", "Local", "Shared"]);
+    let repeated = preserve();
+    assert_eq!(preserve(), repeated);
+    assert_eq!(drafts().len(), 3);
+    host.storage.delete_conversation(&repeated).unwrap();
+    let recovered = preserve();
+    assert_ne!(recovered, repeated);
+    assert_eq!(preserve(), recovered);
+    assert!(host.storage.read_conversation(&repeated).unwrap().is_none());
+    assert_eq!(
+        host.storage
+            .read_conversation(&recovered)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Shared"
+    );
+    assert_eq!(drafts().len(), 3);
+}
+
+#[tokio::test]
+async fn both_drafts_reopen_after_an_incoming_save_over_a_local_memory_edit() {
+    recover_competing_drafts(None).await;
+}
+
+#[tokio::test]
+async fn saving_competing_drafts_blocks_close_until_an_explicit_retry_succeeds() {
+    for point in ["copy", "draft"] {
+        for published in [false, true] {
+            recover_competing_drafts(Some((point, published))).await;
+        }
+    }
+}
+
+async fn recover_competing_drafts(failure: Option<(&'static str, bool)>) {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Local edit".into()).await.unwrap();
+    assert!(host.durable().draft.is_empty());
+    let mut incoming = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    incoming.legacy_draft = Some(json!({"text":"Remote edit","attachments":[],"references":[]}));
+    host.storage
+        .update_conversation_metadata(&incoming, incoming.revision)
+        .unwrap();
+    if let Some((point, published)) = failure {
+        host.fail_at(point, published);
+        assert!(owner.refresh_retained().await.is_err());
+        assert_eq!(
+            owner.quiescence().await.status,
+            Quiescence::PersistenceFailed
+        );
+        assert_eq!(owner.snapshot().await.unwrap().record.draft, "Local edit");
+        host.fail_at(point, false);
+        assert!(owner.retry_persistence().await.is_err());
+        assert_eq!(
+            owner.quiescence().await.status,
+            Quiescence::PersistenceFailed
+        );
+        owner
+            .apply(
+                "retry".into(),
+                json!({"version":1,"type":"retryPersistence"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner.quiescence().await.status, Quiescence::Idle);
+    } else {
+        owner.refresh_retained().await.unwrap();
+    }
+    owner.refresh_retained().await.unwrap();
+    drop(owner);
+    let reopened = Owner::open(host.clone()).await.unwrap();
+    assert_eq!(
+        reopened.snapshot().await.unwrap().record.draft,
+        "Local edit"
+    );
+    let chats = host.storage.list_conversations_for_navigation().unwrap();
+    assert_eq!(chats.len(), 2);
+    let copy = chats.iter().find(|chat| chat.id != "chat").unwrap();
+    assert_eq!(
+        host.storage
+            .read_conversation(&copy.id)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Remote edit"
+    );
+}
+
+#[tokio::test]
+async fn an_incoming_draft_survives_shortening_an_oversized_local_edit() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Shared".into()).await.unwrap();
+    assert!(owner.checkpoint_retained_draft().await.unwrap());
+    let oversized = "a".repeat(70 * 1024);
+    owner.apply("edit".into(),json!({"version":1,"type":"draft","expected":{"text":"Shared"},"input":{"text":oversized}})).await.unwrap();
+    let mut incoming = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    incoming.legacy_draft.as_mut().unwrap()["text"] = json!("Remote edit");
+    host.storage
+        .update_conversation_metadata(&incoming, incoming.revision)
+        .unwrap();
+    owner.refresh_retained().await.unwrap();
+    owner.refresh_retained().await.unwrap();
+    assert!(owner.snapshot().await.unwrap().draft_too_large);
+    owner.apply("shorten".into(),json!({"version":1,"type":"draft","expected":{"text":oversized},"input":{"text":"Local edit"}})).await.unwrap();
+    drop(owner);
+    assert_eq!(host.durable().draft, "Local edit");
+    let other = host
+        .storage
+        .list_conversations_for_navigation()
+        .unwrap()
+        .into_iter()
+        .filter(|chat| chat.id != "chat")
+        .collect::<Vec<_>>();
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        host.storage
+            .read_conversation(&other[0].id)
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Remote edit"
+    );
+}
+
+#[tokio::test]
+async fn editing_a_version_three_draft_preserves_unrecognized_fields_on_reopen() {
+    let host = Fixture::new();
+    let mut metadata = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    assert_eq!(metadata.version, 3);
+    let additional = json!({"selected":["one","two"],"version":2});
+    metadata.legacy_draft = Some(json!({
+        "text":"Before", "attachments":[], "references":[], "otherClient": additional
+    }));
+    host.storage
+        .update_conversation_metadata(&metadata, metadata.revision)
+        .unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner
+        .apply(
+            "edit".into(),
+            json!({
+                "version":1,"type":"draft","expected":{"text":"Before"},"input":{"text":"After"}
+            }),
+        )
+        .await
+        .unwrap();
+    drop(owner);
+    let reopened = Owner::open(host.clone()).await.unwrap();
+    assert_eq!(reopened.snapshot().await.unwrap().record.draft, "After");
+    let stored = host
+        .storage
+        .read_conversation_metadata("chat")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.legacy_draft.unwrap()["otherClient"], additional);
+}
+
+#[tokio::test]
+async fn a_retained_draft_stays_edited_or_empty_after_reopening() {
+    for value in ["Revised", ""] {
+        let host = Fixture::new();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.edit_draft("", "Keep this".into()).await.unwrap();
+        owner.checkpoint_retained_draft().await.unwrap();
+        owner.apply("edit".into(),json!({"version":1,"type":"draft","expected":{"text":"Keep this"},"input":{"text":value}})).await.unwrap();
+        drop(owner);
+        let reopened = Owner::open(host).await.unwrap();
+        assert_eq!(reopened.snapshot().await.unwrap().record.draft, value);
+    }
+}
+
+#[tokio::test]
+async fn a_retained_draft_reopens_before_preserving_a_deleted_chat() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Keep this".into()).await.unwrap();
+    assert!(owner.checkpoint_retained_draft().await.unwrap());
+    assert!(!owner.checkpoint_retained_draft().await.unwrap());
+    drop(owner);
+    let reopened = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "chat");
+    let owner = Owner::open(reopened).await.unwrap();
+    assert_eq!(owner.snapshot().await.unwrap().record.draft, "Keep this");
+    assert_eq!(owner.has_unsent_input(), Some(false));
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+#[tokio::test]
+async fn a_recovered_draft_can_sync_before_and_after_submission() {
+    use situate_core::sync_portable_conversations::{
+        ChatTrees, capture_stream, reconstruct_stream,
+    };
+    const LIMIT: u64 = 1 << 20;
+    let host = Fixture::new();
+    let peer = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let stage = |host: &Fixture| {
+        let mut bytes = Vec::new();
+        capture_stream(&host.storage, &mut bytes, LIMIT).unwrap();
+        let digest = ChatTrees::default()
+            .git_snapshot(&host.storage, LIMIT)
+            .unwrap()
+            .stream_digest()
+            .unwrap();
+        (
+            reconstruct_stream(bytes.as_slice(), scratch.path(), LIMIT).unwrap(),
+            digest,
+        )
+    };
+    let transfer = |host: &Fixture, peer: &Fixture| {
+        let (before, left) = stage(peer);
+        let (after, right) = stage(host);
+        after
+            .plan_live_change(&before, left, right, LIMIT)
+            .unwrap()
+            .expect("receive the next change")
+            .install(&peer.storage)
+            .unwrap();
+    };
+    host.storage
+        .create_conversation_with_draft(
+            "recovered",
+            "",
+            "Keep this".into(),
+            Default::default(),
+            None,
+            false,
+        )
+        .unwrap();
+    transfer(&host, &peer);
+    assert_eq!(
+        peer.storage
+            .read_conversation("recovered")
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Keep this"
+    );
+    let host = Fixture::at_root(Arc::try_unwrap(host).ok().unwrap().root, "recovered");
+    *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.apply("change".into(),json!({"version":1,"type":"draft","expected":{"text":"Keep this"},"input":{"text":"Edited"}})).await.unwrap();
+    owner
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"","title":"Notes"}),
+        )
+        .await
+        .unwrap();
+    transfer(&host, &peer);
+    let received = peer
+        .storage
+        .read_conversation("recovered")
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.draft, "Edited");
+    assert_eq!(received.title, "Notes");
+    let peer = Fixture::at_root(Arc::try_unwrap(peer).ok().unwrap().root, "recovered");
+    let editor = Owner::open(peer.clone()).await.unwrap();
+    owner
+        .submit("submit".into(), "Edited".into(), 1)
+        .await
+        .unwrap();
+    owner.settled().await.unwrap();
+    assert!(host.durable().draft.is_empty());
+    transfer(&host, &peer);
+    let received = peer
+        .storage
+        .read_conversation("recovered")
+        .unwrap()
+        .unwrap();
+    assert!(received.draft.is_empty());
+    assert_eq!(received.messages, host.durable().messages);
+    editor.refresh_retained().await.unwrap();
+    editor.apply("local-edit".into(), json!({"version":1,"type":"draft","expected":{"text":""},"input":{"text":"Still editing"},"retain":true})).await.unwrap();
+    drop(editor);
+    let reopened = Owner::open(peer).await.unwrap();
+    let state = reopened.snapshot().await.unwrap();
+    assert_eq!(state.record.draft, "Still editing");
+    assert_eq!(state.record.messages, received.messages);
+}
+
+#[tokio::test]
+async fn an_unsent_input_needs_the_retained_chat_even_without_a_portable_edit() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let revision = host.durable().revision;
+    assert_eq!(owner.has_unsent_input(), Some(false));
+    let empty = json!({"text":"","attachments":[],"references":[]});
+    let draft = json!({"text":"Keep this","attachments":[],"references":[]});
+    owner
+        .apply(
+            "write".into(),
+            json!({"version":1,"type":"draft","expected":empty,"input":draft}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(host.durable().revision, revision);
+    assert_eq!(owner.has_unsent_input(), Some(true));
+    owner
+        .apply(
+            "clear".into(),
+            json!({"version":1,"type":"draft","expected":draft,"input":empty}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner.has_unsent_input(), Some(false));
+}
+
+#[tokio::test]
+async fn retained_history_refresh_follows_an_origin_relink_without_a_new_revision() {
+    let host = Fixture::in_conversation("00000000-0000-4000-8000-000000000001");
+    let file = host
+        .root
+        .path()
+        .join(".situate/conversations")
+        .join(&host.conversation)
+        .join("metadata.json");
+    let mut metadata: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    metadata["development"] =
+        json!({"version":2,"pluginId":"sample","originConversationId":"origin"});
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "Keep my input".into()).await.unwrap();
+    owner
+        .apply(
+            "rename".into(),
+            json!({"version":1,"type":"renameTitle","expected":"Chat","title":"Notes"}),
+        )
+        .await
+        .unwrap();
+    metadata = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    metadata["development"]["originConversationId"] = json!("preserved");
+    std::fs::write(&file, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    owner.refresh_retained().await.unwrap();
+    let record = owner.snapshot().await.unwrap().record;
+    assert_eq!(record.draft, "Keep my input");
+    assert_eq!(record.title, "Notes");
+    assert_eq!(
+        record
+            .development
+            .unwrap()
+            .origin_conversation_id
+            .as_deref(),
+        Some("preserved")
+    );
+    owner
+        .apply(
+            "pause".into(),
+            json!({"version":1,"type":"setDevelopmentMode","enabled":false}),
+        )
+        .await
+        .unwrap();
+    let stored = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    assert!(stored.active_development().is_none());
+    assert_eq!(
+        stored
+            .development
+            .unwrap()
+            .origin_conversation_id
+            .as_deref(),
+        Some("preserved")
+    );
 }
 
 #[tokio::test]

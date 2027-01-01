@@ -80,6 +80,10 @@ impl<H: Host> Owner<H> {
     }
 
     pub(crate) fn publish(&self, state: &mut State) {
+        state.snapshot.draft_stored = state.metadata.legacy_draft.is_some()
+            && !state.snapshot.draft_too_large
+            && persistence::stored_draft(&state.metadata)
+                .is_ok_and(|stored| stored == actions::draft(&state.snapshot.record));
         self.publish_activity(state);
         state.snapshot.position = state
             .snapshot

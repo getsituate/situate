@@ -406,6 +406,23 @@ async fn deletion_blocks_late_admissions_and_waits_for_an_already_admitted_actio
     assert!(other.ensure_open().is_ok());
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+#[test]
+fn sync_deletion_rejects_live_actions_and_retires_the_owner_only_on_commit() {
+    let lifecycle = Arc::new(ConversationLifecycle::default());
+    let action = lifecycle.admit().unwrap();
+    assert!(lifecycle.begin_sync_removal().is_err());
+    drop(action);
+    let cancel = lifecycle.begin_sync_removal().unwrap();
+    assert!(lifecycle.admit().is_err());
+    drop(cancel);
+    lifecycle.ensure_open().unwrap();
+    let commit = lifecycle.begin_sync_removal().unwrap();
+    commit();
+    assert!(lifecycle.admit().is_err());
+    assert!(lifecycle.ensure_open().is_err());
+}
+
 #[test]
 fn failed_deletion_reopens_admission_for_persistence_recovery_and_retry() {
     let lifecycle = Arc::new(ConversationLifecycle::default());

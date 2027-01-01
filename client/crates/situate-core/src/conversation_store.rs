@@ -588,6 +588,27 @@ mod tests {
         (temp, storage)
     }
     #[test]
+    fn an_oversized_initial_draft_does_not_leave_an_unreadable_directory() {
+        let (_root, storage) = workspace();
+        let result = storage.create_conversation_with_draft(
+            "large",
+            "",
+            "\n".repeat(34 * 1024),
+            Default::default(),
+            None,
+            false,
+        );
+        assert_eq!(result.unwrap_err(), "native.ai.conversation.tooLargeToSave");
+        assert!(
+            storage
+                .list_conversations_for_navigation()
+                .unwrap()
+                .is_empty()
+        );
+        storage.create_conversation("large", "Notes").unwrap();
+    }
+
+    #[test]
     fn creation_listing_drafts_and_metadata_updates_reopen() {
         let (temp, storage) = workspace();
         let record = storage

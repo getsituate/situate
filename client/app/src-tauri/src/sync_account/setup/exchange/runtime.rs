@@ -205,6 +205,17 @@ impl State {
         }
     }
 
+    fn preserve(&mut self, changes: Vec<PreservedChange>) {
+        if !changes.is_empty() {
+            self.status.conflict_notice_id = Some(Uuid::new_v4());
+            for change in changes {
+                if !self.preserved_files.contains(&change) {
+                    self.preserved_files.push(change);
+                }
+            }
+        }
+    }
+
     fn dismiss_conflict_notice(&mut self, id: Uuid) {
         if self.status.conflict_notice_id == Some(id) {
             self.preserved_files.clear();
@@ -339,14 +350,7 @@ impl State {
                 .last_problem
                 .filter(|p| p.phase().waits_for_new_revision());
         }
-        if !outcome.preserved_files.is_empty() {
-            self.status.conflict_notice_id = Some(Uuid::new_v4());
-            for change in outcome.preserved_files {
-                if !self.preserved_files.contains(&change) {
-                    self.preserved_files.push(change);
-                }
-            }
-        }
+        self.preserve(outcome.preserved_files);
         self.status.check_id = check.ticket.or_else(|| {
             (old.phase == Phase::Quiet && outcome.phase == Phase::Quiet)
                 .then_some(old.check_id)
@@ -473,6 +477,30 @@ pub(crate) fn reset_streams(app: &AppHandle) {
 /// A close participant may read the cached observation without doing filesystem or network I/O.
 pub(crate) fn status<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Status> {
     current_task(app, scope)?.status()
+}
+
+pub(crate) fn preserved_draft<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: &str,
+    authorization: &AuthorizationSession,
+    copy: String,
+) {
+    let Some(task) = current_task(app, scope)
+        .filter(|task| task.authorization.identity() == authorization.identity())
+    else {
+        return;
+    };
+    let status = {
+        let Ok(mut state) = task.state.lock() else {
+            return;
+        };
+        state.preserve(vec![PreservedChange::Conversation {
+            copy,
+            title: String::new(),
+        }]);
+        state.status
+    };
+    emit(app, &task, status);
 }
 
 pub(crate) fn ready_for_update<R: Runtime>(
@@ -1482,7 +1510,7 @@ async fn cycle<R: Runtime>(
     if cache.log.as_ref().is_some_and(|cache| {
         cursor
             .as_ref()
-            .is_ok_and(|state| !cache.matches_cursor(*state))
+            .is_ok_and(|state| !cache.matches_cursor(state))
     }) {
         outcome = Outcome::failed(Failure::new("sync_checkpoint", "client_mismatch"));
     }
@@ -2348,6 +2376,23 @@ mod tests {
         assert!(state.begin().is_none());
         assert!(state.request(false, true).unwrap().phase == Phase::ApplyInterrupted);
         assert!(state.begin().is_none());
+    }
+
+    #[test]
+    fn draft_copies_remain_openable_and_dismissible_across_a_pending_check() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let check = state.begin().unwrap();
+        let change = PreservedChange::Conversation {
+            copy: "draft".into(),
+            title: String::new(),
+        };
+        state.preserve(vec![change.clone()]);
+        state.preserve(vec![change.clone()]);
+        let id = state.status.conflict_notice_id.unwrap();
+        state.finish(check, Outcome::new(Phase::Quiet));
+        assert!(state.preserved_files == [change]);
+        state.dismiss_conflict_notice(id);
+        assert!(state.preserved_files.is_empty());
     }
 
     #[test]

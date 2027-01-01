@@ -355,6 +355,18 @@ struct NativeHost {
     state: Arc<Mutex<HostState>>,
 }
 impl NativeHost {
+    async fn check_development_identity(&self) -> Result<(), String> {
+        #[cfg(any(target_vendor = "apple", windows))]
+        {
+            let id = self.conversation.clone();
+            self.with_storage(false, move |storage| {
+                storage.check_development_identity(&id)
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn with_storage<T, F>(&self, save: bool, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -543,12 +555,19 @@ impl Host for NativeHost {
         })
         .await
     }
-    async fn load_after(&self, revision: u64) -> Result<Option<ConversationContext>, String> {
+    async fn load_after(
+        &self,
+        revision: u64,
+        development: Option<situate_core::conversation_store::Development>,
+    ) -> Result<Option<ConversationContext>, String> {
         let conversation = self.conversation.clone();
         self.with_storage(false, move |storage| {
             if storage
                 .read_conversation_metadata(&conversation)?
-                .is_some_and(|metadata| metadata.revision > revision)
+                .is_some_and(|metadata| {
+                    metadata.revision > revision
+                        || (metadata.revision == revision && metadata.development != development)
+                })
             {
                 storage.read_conversation_context(&conversation)
             } else {
@@ -562,6 +581,7 @@ impl Host for NativeHost {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> Result<ConversationMetadata, SaveFailure> {
         let context = self.context.clone();
         let conversation = self.conversation.clone();
@@ -584,11 +604,12 @@ impl Host for NativeHost {
                 run = Some(id.into());
             }
             let saved = state.save_history(&key, run.as_deref(), || {
-                storage.append_conversation_entries(
+                storage.append_conversation_batch(
                     &conversation,
                     expected_revision,
                     &entries,
                     selected_entry_id.as_deref(),
+                    clear_draft,
                 )
             })?;
             if let Some(id) = run.as_deref()
@@ -604,6 +625,30 @@ impl Host for NativeHost {
         })
         .await
         .map_err(SaveFailure::from)
+    }
+    async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+        let source = self.conversation.clone();
+        let copy = self
+            .with_storage(true, move |storage| {
+                storage.preserve_conversation_draft(&source, draft)
+            })
+            .await?;
+        #[cfg(any(target_vendor = "apple", windows))]
+        crate::sync_account::setup::exchange::runtime::preserved_draft(
+            &self.context.app,
+            &self.context.scope,
+            &self.context.authorization,
+            copy,
+        );
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        let _ = copy;
+        Ok(())
+    }
+    async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
+        self.with_storage(false, move |storage| {
+            storage.check_conversation_draft_size(metadata)
+        })
+        .await
     }
     async fn update_metadata(
         &self,
@@ -1420,6 +1465,9 @@ impl Host for NativeHost {
                     return Err("native.ai.tool.unavailable".into());
                 }
             };
+            if matches!(outcome, ToolOutcome::EnterPluginDevelopment) {
+                self.check_development_identity().await?;
+            }
             Ok::<_, String>(outcome)
         }
         .await;
@@ -1637,6 +1685,18 @@ impl ConversationLifecycle {
         }
         Ok(self.actions.retain())
     }
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn begin_sync_removal(self: &Arc<Self>) -> std::io::Result<Box<dyn FnOnce()>> {
+        let deletion = self
+            .delete()
+            .map_err(std::io::Error::other)?
+            .ok_or(std::io::ErrorKind::WouldBlock)?;
+        if self.actions.active.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Box::new(move || deletion.commit()))
+    }
+
     fn delete(self: &Arc<Self>) -> Result<Option<Deletion>, String> {
         let mut status = self.status.lock().map_err(|_| NETWORK_ERROR)?;
         match *status {
@@ -1690,6 +1750,62 @@ struct Entry {
     start: tokio::sync::Mutex<()>,
     lifecycle: Arc<ConversationLifecycle>,
 }
+#[cfg(any(target_vendor = "apple", windows))]
+impl situate_core::sync_portable_conversations::RetainedChat for Entry {
+    fn checkpoint_draft(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let context = &self.host.context;
+            if crate::dictation::active_conversation(
+                &context.app,
+                &context.scope,
+                &self.host.conversation,
+            )? {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let Some(Ok(owner)) = self.owner.get() else {
+                return Ok(false);
+            };
+            let owner = owner.clone();
+            tokio::spawn(async move { owner.checkpoint_retained_draft().await })
+                .await
+                .map_err(std::io::Error::other)?
+                .map_err(|error| match error.as_str() {
+                    "native.ai.conversation.tooLargeToSave" => {
+                        std::io::ErrorKind::FileTooLarge.into()
+                    }
+                    _ => std::io::Error::other(error),
+                })
+        })
+    }
+
+    fn begin_removal(&self) -> std::io::Result<Box<dyn FnOnce()>> {
+        self.lifecycle.begin_sync_removal()
+    }
+
+    fn has_draft(&self) -> std::io::Result<bool> {
+        if self.pending.load(Ordering::SeqCst) != 0 || self.starting.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let context = &self.host.context;
+        if crate::dictation::active_conversation(
+            &context.app,
+            &context.scope,
+            &self.host.conversation,
+        )? {
+            return Ok(true);
+        }
+        match self.owner.get() {
+            Some(Ok(owner)) => owner
+                .has_unsent_input()
+                .ok_or_else(|| std::io::ErrorKind::WouldBlock.into()),
+            _ => Ok(false),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Conversations {
     entries: Mutex<HashMap<OwnerKey, Arc<Entry>>>,
@@ -2066,6 +2182,11 @@ impl Conversations {
                 start: tokio::sync::Mutex::new(()),
                 lifecycle,
             });
+            #[cfg(any(target_vendor = "apple", windows))]
+            host.context
+                .authorization
+                .chat_trees()
+                .watch_retained(&host.conversation, entry.clone());
             let initializing = entry.clone();
             tokio::spawn(async move {
                 if let Some(warmup) = warmup {
@@ -2892,6 +3013,9 @@ pub(crate) async fn ai_conversation_action(
     }
     tokio::spawn(async move {
         let owner = admission.entry.owner().await?;
+        if action["type"] == "setDevelopmentMode" && action["enabled"] == true {
+            admission.entry.host.check_development_identity().await?;
+        }
         let snapshot = owner
             .apply_with_cancel(action_id, action, admission.cancel.clone())
             .await?;

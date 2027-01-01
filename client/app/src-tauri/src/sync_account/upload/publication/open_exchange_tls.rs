@@ -1259,7 +1259,352 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_before_installing_the_first_chat_can_resume_it() {
+    first_chat_upgrade(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_deleting_the_only_chat_does_not_restore_it() {
+    first_chat_upgrade(true).await;
+}
+
+async fn first_chat_upgrade(deleted: bool) {
+    use crate::sync_account::setup::exchange::{
+        INTERRUPT_BEFORE_CHAT_INSTALL, save_legacy_chat_intent,
+    };
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let root = source.root.path().canonicalize().unwrap();
+    let peer = source.copy_with_edits(|_| {});
+    let directory = root.join(".situate/conversations");
+    fs::remove_dir_all(&directory).unwrap();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    let (added, units) = chain.capture(&s, &peer, 20);
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (_, pin) = link_creator(&s, &source, s.prefix.as_ref().unwrap(), &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_| panic!("a receive must not publish"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+
+    for interrupt in [true, false] {
+        let (result, ()) = tokio::join!(
+            async {
+                if interrupt && deleted {
+                    use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+                    INTERRUPT_CHAT_COMMIT.scope((), run()).await
+                } else if interrupt {
+                    INTERRUPT_BEFORE_CHAT_INSTALL.scope((), run()).await
+                } else {
+                    run().await
+                }
+            },
+            async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&added)).await;
+                retained(&mut tls, s.scope, &units, true).await;
+            }
+        );
+        if interrupt {
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            save_legacy_chat_intent(data, pin.scope);
+            if deleted {
+                Storage::open(&root, "reader")
+                    .unwrap()
+                    .delete_conversation("planning")
+                    .unwrap();
+                assert!(directory.is_dir());
+            } else {
+                assert!(!directory.exists());
+            }
+        } else if deleted {
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            assert!(!directory.join("planning").exists());
+            tls.stop().await;
+            return;
+        } else {
+            assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        }
+    }
+    assert!(
+        Storage::open(&root, "reader")
+            .unwrap()
+            .read_conversation_metadata("planning")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        read_integrated(data, pin.scope)
+            .unwrap()
+            .unwrap()
+            .head
+            .revision,
+        [20; 32]
+    );
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_skipped_copy_deletion_reaches_an_unchanged_conversation_baseline() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let root = source.root.path().canonicalize().unwrap();
+    let local = Storage::open(&root, "reader").unwrap();
+    let _device =
+        situate_core::ai_storage::ConversationDevice::prepare(&root, source.data.path()).unwrap();
+    local.create_conversation("notes", "Notes").unwrap();
+    let peer = source.copy_with_edits(|_| {});
+    let remote = Storage::open(&peer.root.path().canonicalize().unwrap(), "writer").unwrap();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    remote.delete_conversation("planning").unwrap();
+    remote.delete_conversation("notes").unwrap();
+    let (removed, units) = chain.capture(&s, &peer, 20);
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (_, pin) = link_creator(&s, &source, s.prefix.as_ref().unwrap(), &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_| panic!("a receive must not publish"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+
+    local.set_conversation_archived("planning", true).unwrap();
+    local.set_conversation_archived("notes", true).unwrap();
+    for index in 0..3 {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&removed)).await;
+            retained(&mut tls, s.scope, &units, true).await;
+        });
+        if index < 2 {
+            assert!(matches!(
+                result.unwrap(),
+                Exchange::ConversationForked { .. }
+            ));
+        } else {
+            assert!(matches!(result.unwrap(), Exchange::Integrated));
+        }
+    }
+    let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
+    assert_eq!(baseline.head.revision, [20; 32]);
+    let publisher = source.copy_with_edits(|_| {});
+    let (copy, copy_units) = chain.capture(&s, &publisher, 30);
+    let published =
+        Storage::open(&publisher.root.path().canonicalize().unwrap(), "writer").unwrap();
+    published.delete_conversation("planning").unwrap();
+    published.delete_conversation("notes").unwrap();
+    let (deleted, deleted_units) = chain.capture(&s, &publisher, 40);
+    let later = publisher.copy_with_edits(|store| {
+        store
+            .create_text("Notes.md", "An unrelated change")
+            .unwrap();
+    });
+    let (head, latest) = chain.capture(&s, &later, 50);
+    for remaining in [1, 0] {
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&removed, &copy, &deleted, &head]).await;
+            let mut missing = Vec::new();
+            if remaining == 1 {
+                missing.extend_from_slice(&copy_units[..copy_units.len() - 1]);
+                missing.extend_from_slice(&deleted_units[..deleted_units.len() - 1]);
+            }
+            missing.extend(latest.clone());
+            retained(&mut tls, s.scope, &missing, true).await;
+        });
+        let outcome = result.unwrap();
+        assert_eq!(
+            local.list_conversations_for_navigation().unwrap().len(),
+            remaining
+        );
+        assert!(matches!(outcome, Exchange::ConversationIntegrated));
+    }
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn an_authenticated_later_publication_continues_a_partial_receive() {
+    partial_receive(Interruption::AfterChats).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_successor_removes_a_chat_installed_during_a_partial_receive() {
+    partial_receive(Interruption::BetweenChats).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_local_continuation_during_a_partial_receive_survives_the_successor() {
+    partial_receive(Interruption::ContinueLocally).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_deleted_conflict_copy_stays_deleted_while_receiving_the_next_chat() {
+    partial_receive(Interruption::DeleteCopy).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn deleting_a_copy_offline_after_an_interrupted_install_does_not_restore_it() {
+    partial_receive(Interruption::BeforeCommit).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn editing_a_copy_offline_after_an_interrupted_install_keeps_the_edit() {
+    partial_receive(Interruption::RenameBeforeCommit).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_deleted_title_fork_does_not_block_recovery() {
+    partial_receive(Interruption::DeleteTitleFork).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn an_interrupted_removal_survives_an_unrelated_offline_edit() {
+    partial_receive(Interruption::RemoveChat).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn an_interrupted_single_owner_removal_survives_an_unrelated_edit() {
+    partial_receive(Interruption::SingleRemoval).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn deleting_an_updated_chat_before_commit_does_not_restore_it() {
+    partial_receive(Interruption::DeleteUpdate).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_retained_draft_keeps_its_physical_chat_after_an_incoming_deletion() {
+    partial_receive(Interruption::RetainedDraft).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_an_ambiguous_receive_keeps_the_deletion_and_unresolved_intent() {
+    partial_receive(Interruption::LegacyDeleteUpdate).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_deleting_an_interrupted_addition_does_not_restore_it() {
+    for edit_file in [true, false] {
+        partial_receive(Interruption::LegacyDeleteAddition { edit_file }).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_before_installing_a_continuation_can_resume_it() {
+    partial_receive(Interruption::LegacyBeforeContinuation).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_a_confirmed_partial_receive_does_not_restore_a_deleted_chat() {
+    partial_receive(Interruption::LegacyPartial).await;
+}
+
+enum Interruption {
+    LegacyPartial,
+    LegacyBeforeContinuation,
+    LegacyDeleteAddition { edit_file: bool },
+    LegacyDeleteUpdate,
+    RetainedDraft,
+    SingleRemoval,
+    DeleteUpdate,
+    DeleteTitleFork,
+    RemoveChat,
+    RenameBeforeCommit,
+    BeforeCommit,
+    DeleteCopy,
+    AfterChats,
+    BetweenChats,
+    ContinueLocally,
+}
+
+async fn partial_receive(interruption: Interruption) {
+    let title_fork = matches!(interruption, Interruption::DeleteTitleFork);
+    let draft = matches!(interruption, Interruption::RetainedDraft);
+    let single = draft || matches!(interruption, Interruption::SingleRemoval);
+    let legacy_addition = matches!(interruption, Interruption::LegacyDeleteAddition { .. });
+    let legacy = legacy_addition || matches!(interruption, Interruption::LegacyDeleteUpdate);
+    let delete_update = matches!(
+        interruption,
+        Interruption::LegacyDeleteUpdate | Interruption::DeleteUpdate
+    );
+    let removal = single || matches!(interruption, Interruption::RemoveChat);
+    let rename_copy = matches!(interruption, Interruption::RenameBeforeCommit);
+    let before_commit = rename_copy || matches!(interruption, Interruption::BeforeCommit);
+    let delete_copy = before_commit || matches!(interruption, Interruption::DeleteCopy);
+    let interrupt_chats = matches!(
+        interruption,
+        Interruption::BetweenChats | Interruption::ContinueLocally
+    );
+    let continue_locally = matches!(interruption, Interruption::ContinueLocally);
     use situate_core::plugins::{self, device_activation::DeviceActivation, runtime, sources};
     let mut s = Scenario::new(false);
     let source = Source::new();
@@ -1271,6 +1616,10 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     runtime::set_enabled(&root, "sample", true, listing.revision.as_deref()).unwrap();
     runtime::prepare(&root).unwrap();
 
+    Storage::open(&root, "writer")
+        .unwrap()
+        .create_conversation("retired", "Old conversation")
+        .unwrap();
     let peer = source.copy_with_edits(|store| {
         store
             .create_text("First.md", "Before the interruption")
@@ -1323,7 +1672,36 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
             .append_conversation_entries("planning", chat.revision, &[entry], Some(id))
             .unwrap();
     };
-    append(&peer_root, "first", None);
+    if removal {
+        Storage::open(&peer_root, "writer")
+            .unwrap()
+            .delete_conversation("retired")
+            .unwrap();
+    } else if !title_fork {
+        append(&peer_root, "first", None);
+    }
+    if delete_copy || title_fork || delete_update {
+        let storage = Storage::open(&peer_root, "writer").unwrap();
+        let mut chat = storage
+            .read_conversation_metadata("retired")
+            .unwrap()
+            .unwrap();
+        chat.title = "Renamed".into();
+        storage
+            .update_conversation_metadata(&chat, chat.revision)
+            .unwrap();
+    }
+    if matches!(interruption, Interruption::LegacyPartial) {
+        let storage = Storage::open(&peer_root, "writer").unwrap();
+        storage.create_conversation("added", "First").unwrap();
+        storage.create_conversation("second", "Second").unwrap();
+    }
+    if interrupt_chats || legacy_addition {
+        Storage::open(&peer_root, "writer")
+            .unwrap()
+            .create_conversation("ephemeral", "Short lived")
+            .unwrap();
+    }
     let later = peer.copy_with_edits(|store| {
         store
             .create_text("Later.md", "Published during receipt")
@@ -1331,14 +1709,29 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     });
     let mut chain = GitChain::new(&s);
     let (first, original) = chain.capture(&s, &source, 10);
-    let (middle, middle_units) = chain.capture(&s, &peer, 20);
-    append(
-        &later.root.path().canonicalize().unwrap(),
-        "second",
-        Some("first"),
-    );
-    Storage::open(&later.root.path().canonicalize().unwrap(), "writer")
-        .unwrap()
+    let (middle, middle_units) = if single {
+        let only = source.copy_with_edits(|_| {});
+        Storage::open(&only.root.path().canonicalize().unwrap(), "writer")
+            .unwrap()
+            .delete_conversation("retired")
+            .unwrap();
+        chain.capture(&s, &only, 20)
+    } else {
+        chain.capture(&s, &peer, 20)
+    };
+    if !removal && !title_fork {
+        append(
+            &later.root.path().canonicalize().unwrap(),
+            "second",
+            Some("first"),
+        );
+    }
+    let writer = Storage::open(&later.root.path().canonicalize().unwrap(), "writer").unwrap();
+    writer.delete_conversation("retired").unwrap();
+    if interrupt_chats {
+        writer.delete_conversation("ephemeral").unwrap();
+    }
+    writer
         .create_conversation("another", "New on the peer")
         .unwrap();
     let (latest, latest_units) = chain.capture(&s, &later, 30);
@@ -1378,6 +1771,338 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
     let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
     assert_eq!(baseline.head.revision, [10; 32]);
+    if draft {
+        struct OpenDraft {
+            path: std::path::PathBuf,
+            oversized: std::sync::atomic::AtomicBool,
+        }
+        impl situate_core::sync_portable_conversations::RetainedChat for OpenDraft {
+            fn checkpoint_draft(
+                &self,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>,
+            > {
+                Box::pin(async move {
+                    if self.oversized.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
+                    }
+                    let local = Storage::open(&self.path, "reader").unwrap();
+                    let mut metadata = local
+                        .read_conversation_metadata("retired")
+                        .unwrap()
+                        .unwrap();
+                    if metadata.legacy_draft.is_some() {
+                        return Ok(false);
+                    }
+                    metadata.legacy_draft =
+                        Some(serde_json::json!({"text":"Unsent","attachments":[],"references":[]}));
+                    local
+                        .update_conversation_metadata(&metadata, metadata.revision)
+                        .unwrap();
+                    Ok(true)
+                })
+            }
+            fn has_draft(&self) -> std::io::Result<bool> {
+                Ok(true)
+            }
+        }
+        let owner = Arc::new(OpenDraft {
+            path: root.to_path_buf(),
+            oversized: std::sync::atomic::AtomicBool::new(true),
+        });
+        source
+            .authorization
+            .chat_trees()
+            .watch_retained("retired", owner.clone());
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::PendingMutation));
+        assert_eq!(
+            read_integrated(data, pin.scope)
+                .unwrap()
+                .unwrap()
+                .head
+                .revision,
+            baseline.head.revision
+        );
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(
+            local
+                .read_conversation("retired")
+                .unwrap()
+                .unwrap()
+                .draft
+                .is_empty()
+        );
+        owner
+            .oversized
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::PendingMutation));
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(
+            matches!(result.unwrap(), Exchange::ConversationForked {id, ..} if id == "retired")
+        );
+        let local = Storage::open(&root, "reader").unwrap();
+        assert_eq!(
+            local.read_conversation("retired").unwrap().unwrap().draft,
+            "Unsent"
+        );
+        let mut chat = local
+            .read_conversation_metadata("retired")
+            .unwrap()
+            .unwrap();
+        chat.title = "My retained conversation".into();
+        local
+            .update_conversation_metadata(&chat, chat.revision)
+            .unwrap();
+        drop(owner);
+        tls.stop().await;
+        return;
+    }
+    if matches!(interruption, Interruption::LegacyBeforeContinuation) {
+        use crate::sync_account::setup::exchange::{
+            INTERRUPT_BEFORE_CHAT_INSTALL, save_legacy_chat_intent,
+        };
+        let local = Storage::open(&root, "reader").unwrap();
+        let (result, ()) = tokio::join!(INTERRUPT_BEFORE_CHAT_INSTALL.scope((), run()), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        assert!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .is_none()
+        );
+        save_legacy_chat_intent(data, pin.scope);
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        assert_eq!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("first")
+        );
+        tls.stop().await;
+        return;
+    }
+    if removal || title_fork || delete_update || legacy_addition {
+        use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+        let local = Storage::open(&root, "reader").unwrap();
+        let _runtime = situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
+        if title_fork {
+            let mut chat = local
+                .read_conversation_metadata("retired")
+                .unwrap()
+                .unwrap();
+            chat.title = "Local title".into();
+            local
+                .update_conversation_metadata(&chat, chat.revision)
+                .unwrap();
+        }
+        let (result, ()) = tokio::join!(INTERRUPT_CHAT_COMMIT.scope((), run()), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        if let Interruption::LegacyDeleteAddition { edit_file } = interruption {
+            assert!(local.read_conversation("ephemeral").unwrap().is_some());
+            crate::sync_account::setup::exchange::save_legacy_chat_intent(data, pin.scope);
+            local.delete_conversation("ephemeral").unwrap();
+            if edit_file {
+                let (_, files) = source.authorization.file_context();
+                crate::files::test_editor_store(&files, |store| {
+                    store.create_text("Offline.md", "Offline change").unwrap();
+                });
+            }
+        } else if delete_update {
+            assert_eq!(
+                local
+                    .read_conversation_metadata("planning")
+                    .unwrap()
+                    .unwrap()
+                    .selected_entry_id
+                    .as_deref(),
+                Some("first")
+            );
+            if legacy {
+                crate::sync_account::setup::exchange::save_legacy_chat_intent(data, pin.scope);
+            }
+            local.delete_conversation("planning").unwrap();
+        } else if title_fork {
+            let copy = local
+                .list_conversations_for_navigation()
+                .unwrap()
+                .into_iter()
+                .find(|chat| chat.title == "Renamed")
+                .unwrap();
+            local.delete_conversation(&copy.id).unwrap();
+        } else {
+            assert!(local.read_conversation("retired").unwrap().is_none());
+        }
+        if !delete_update && !legacy_addition {
+            append(&root, "offline", None);
+        }
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        if legacy {
+            let missing = if legacy_addition {
+                "ephemeral"
+            } else {
+                "planning"
+            };
+            assert!(local.read_conversation(missing).unwrap().is_none());
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+            assert_eq!(
+                local.list_conversations_for_navigation().unwrap().len(),
+                if legacy_addition { 2 } else { 1 }
+            );
+            tls.stop().await;
+            return;
+        }
+        assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        if delete_update {
+            let (result, ()) = tokio::join!(run(), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&middle)).await;
+                retained(&mut tls, s.scope, &middle_units, true).await;
+            });
+            assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+            assert_eq!(
+                local
+                    .read_conversation_metadata("retired")
+                    .unwrap()
+                    .unwrap()
+                    .title,
+                "Renamed"
+            );
+            assert!(local.read_conversation("planning").unwrap().is_none());
+            assert_eq!(local.list_conversations_for_navigation().unwrap().len(), 1);
+            tls.stop().await;
+            return;
+        }
+        assert_eq!(
+            local
+                .read_conversation_metadata("planning")
+                .unwrap()
+                .unwrap()
+                .selected_entry_id
+                .as_deref(),
+            Some("offline")
+        );
+        assert_eq!(
+            local.read_conversation("retired").unwrap().is_some(),
+            title_fork
+        );
+        tls.stop().await;
+        return;
+    }
+    if delete_copy {
+        let local = Storage::open(&root, "reader").unwrap();
+        local.delete_conversation("planning").unwrap();
+        local.delete_conversation("retired").unwrap();
+        let _runtime = situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
+        let mut removed = None;
+        if before_commit {
+            use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+            let ids = || {
+                local
+                    .list_conversations_for_navigation()
+                    .unwrap()
+                    .into_iter()
+                    .map(|chat| chat.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let before = ids();
+            let (result, ()) = tokio::join!(INTERRUPT_CHAT_COMMIT.scope((), run()), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&middle)).await;
+                retained(&mut tls, s.scope, &middle_units, true).await;
+            });
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            let id = ids().difference(&before).next().unwrap().clone();
+            drop(_runtime);
+            let reopened =
+                situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap();
+            if rename_copy {
+                let mut metadata = local.read_conversation_metadata(&id).unwrap().unwrap();
+                metadata.title = "Offline title".into();
+                local
+                    .update_conversation_metadata(&metadata, metadata.revision)
+                    .unwrap();
+            } else {
+                local.delete_conversation(&id).unwrap();
+            }
+            local.create_conversation("offline", "Offline").unwrap();
+            drop(reopened);
+            removed = Some(id);
+        }
+        let _resumed = before_commit
+            .then(|| situate_core::ai_storage::ConversationDevice::prepare(&root, data).unwrap());
+        for index in 0..2 {
+            let (result, ()) = tokio::join!(run(), async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&middle)).await;
+                retained(&mut tls, s.scope, &middle_units, true).await;
+            });
+            let result = result.unwrap();
+            if before_commit && index == 0 {
+                if rename_copy {
+                    assert!(
+                        matches!(result, Exchange::ConversationForked {id, title} if Some(&id) == removed.as_ref() && title == "Offline title")
+                    );
+                } else {
+                    assert!(matches!(result, Exchange::ConversationIntegrated));
+                }
+                continue;
+            }
+            let Exchange::ConversationForked { id, .. } = result else {
+                panic!("expected a preserved edit")
+            };
+            if let Some(first) = removed.as_deref() {
+                assert_ne!(first, id);
+                assert_eq!(
+                    local.read_conversation(first).unwrap().is_some(),
+                    rename_copy
+                );
+                assert!(local.read_conversation(&id).unwrap().is_some());
+                tls.stop().await;
+                return;
+            } else {
+                local.delete_conversation(&id).unwrap();
+                removed = Some(id);
+            }
+        }
+        panic!("missing second copy");
+    }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&middle)).await;
@@ -1385,6 +2110,76 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
     });
     assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
     assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    if matches!(interruption, Interruption::LegacyPartial) {
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(local.read_conversation("added").unwrap().is_some());
+        crate::sync_account::setup::exchange::save_legacy_chat_progress(data, pin.scope);
+        local.delete_conversation("added").unwrap();
+        let (result, ()) = tokio::join!(run(), async {
+            s.identify(&mut tls).await;
+            s.send_log(&mut tls, Some(&middle)).await;
+            retained(&mut tls, s.scope, &middle_units, true).await;
+        });
+        assert!(local.read_conversation("added").unwrap().is_none());
+        assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+        assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+        tls.stop().await;
+        return;
+    }
+    if interrupt_chats {
+        let local = Storage::open(&root, "reader").unwrap();
+        assert!(local.read_conversation("ephemeral").unwrap().is_some());
+        if continue_locally {
+            let entry = situate_core::conversation_history::HistoryEntry::new(
+                "local",
+                None,
+                "message",
+                json!({"message":{"role":"user","timestamp":1,"content":"Keep this"}}),
+            );
+            local
+                .append_conversation_entries("ephemeral", 0, &[entry], Some("local"))
+                .unwrap();
+        }
+        let mut copied = false;
+        for _ in 0..6 {
+            let (result, ()) = tokio::join!(run(), async {
+                s.identify(&mut tls).await;
+                send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
+                retained(&mut tls, s.scope, &latest_units, true).await;
+            });
+            match result.unwrap() {
+                Exchange::ConversationIntegrated => (),
+                Exchange::ConversationForked { id, .. } if continue_locally => {
+                    assert_eq!(id, "ephemeral");
+                    assert!(!copied);
+                    copied = true;
+                }
+                Exchange::SettingsIntegrated => break,
+                _ => panic!("expected conversations before settings"),
+            }
+        }
+        assert_eq!(copied, continue_locally);
+        if continue_locally {
+            assert_eq!(
+                local
+                    .read_conversation("ephemeral")
+                    .unwrap()
+                    .unwrap()
+                    .messages[0]["content"],
+                "Keep this"
+            );
+        } else {
+            assert!(local.read_conversation("ephemeral").unwrap().is_none());
+        }
+        assert!(local.read_conversation("another").unwrap().is_some());
+        assert!(local.read_conversation("retired").unwrap().is_none());
+        assert_eq!(
+            fs::read(root.join(APPEARANCE)).unwrap(),
+            incoming_appearance
+        );
+        tls.stop().await;
+        return;
+    }
     let (result, ()) = tokio::join!(run(), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&middle)).await;
@@ -1407,7 +2202,8 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         .create_conversation("local-chat", "Local notes")
         .unwrap();
     storage.set_conversation_archived("planning", true).unwrap();
-    for _ in 0..2 {
+    assert!(storage.read_conversation("retired").unwrap().is_some());
+    for _ in 0..3 {
         let (result, ()) = tokio::join!(run(), async {
             s.identify(&mut tls).await;
             send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
@@ -1417,6 +2213,7 @@ async fn an_authenticated_later_publication_continues_a_partial_receive() {
         assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
     }
     assert!(storage.read_conversation("another").unwrap().is_some());
+    assert!(storage.read_conversation("retired").unwrap().is_none());
     assert!(
         storage
             .list_conversations_for_navigation()

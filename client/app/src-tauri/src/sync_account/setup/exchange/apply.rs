@@ -87,11 +87,11 @@ impl Checkpoint<'_> {
     }
 
     fn integrate(&self, incoming: Integrated) -> Result<Cursor, ExchangeError> {
-        let mut next = self.old;
+        let mut next = self.old.clone();
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
-        self.cursor.save(next)?;
+        self.cursor.save(next.clone())?;
         Ok(next)
     }
 }
@@ -121,15 +121,36 @@ pub(super) fn install_portable(
     install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<(), ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
+        if let Some(digest) = resolution.chat_receipt {
+            Storage::open(root, id)
+                .map_err(std::io::Error::other)?
+                .watch_received_copy(&digest)
+                .map_err(std::io::Error::other)?;
+        }
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
+        #[cfg(test)]
+        if super::INTERRUPT_BEFORE_CHAT_INSTALL
+            .try_with(|_| ())
+            .is_ok()
+        {
+            return Err(ExchangeError::ApplyInterrupted);
+        }
         install(root, id)?;
+        #[cfg(test)]
+        if super::INTERRUPT_CHAT_COMMIT.try_with(|_| ()).is_ok() {
+            return Err(ExchangeError::ApplyInterrupted);
+        }
         #[cfg(sync_smoke)]
-        if resolution.kind == ResolutionKind::ConversationAddition
-            && resolution.partial_base.is_some()
+        if matches!(
+            resolution.kind,
+            ResolutionKind::ConversationAddition
+                | ResolutionKind::ConversationStep
+                | ResolutionKind::ConversationFork(_)
+        ) && resolution.partial_base.is_some()
         {
             crate::native_smoke::sync::before_receive_commit();
         }
@@ -149,7 +170,7 @@ pub(super) fn install_fast_forward(
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
         plan.apply(store).map_err(apply_error)?;
         checkpoint.finish_receive(store, resolution)
@@ -167,10 +188,58 @@ impl Checkpoint<'_> {
         {
             self.retain(store)?;
         }
-        let mut next = self.old;
+        let mut next = self.old.clone();
         next.finish_receive(resolution);
         Ok(self.cursor.save(next)?)
     }
+}
+
+fn conversation_result(
+    storage: &Storage,
+    kind: ResolutionKind,
+) -> Result<super::Exchange, ExchangeError> {
+    if matches!(
+        kind,
+        ResolutionKind::ConversationAddition | ResolutionKind::ConversationStep
+    ) {
+        return Ok(super::Exchange::ConversationIntegrated);
+    }
+    let Some(copy) = storage
+        .list_conversations_for_navigation()
+        .map_err(std::io::Error::other)?
+        .into_iter()
+        .find(|chat| ResolutionKind::conversation(Some(&chat.id)) == kind)
+    else {
+        // The installed alias survives deletion of the physical chat named by the notice.
+        return Ok(super::Exchange::ConversationIntegrated);
+    };
+    Ok(super::Exchange::ConversationForked {
+        id: copy.id,
+        title: copy.title,
+    })
+}
+
+#[test]
+fn resuming_an_installed_fork_identifies_the_copy_without_storing_its_title() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".situate")).unwrap();
+    let storage = Storage::open(&dir.path().canonicalize().unwrap(), "receiver").unwrap();
+    storage.create_conversation("original", "Original").unwrap();
+    storage.create_conversation("preserved", "My edit").unwrap();
+    storage
+        .set_conversation_archived("preserved", true)
+        .unwrap();
+    let kind = ResolutionKind::conversation(Some("preserved"));
+    let saved = serde_json::to_string(&kind).unwrap();
+    assert!(!saved.contains("My edit"));
+    let reopened = serde_json::from_str(&saved).unwrap();
+    assert!(matches!(conversation_result(&storage, reopened).unwrap(),
+        super::Exchange::ConversationForked { id, title } if id == "preserved" && title == "My edit"));
+    let previous = serde_json::from_str(r#""conversationAddition""#).unwrap();
+    assert!(matches!(
+        conversation_result(&storage, previous).unwrap(),
+        super::Exchange::ConversationIntegrated
+    ));
 }
 
 pub(super) fn resume_portable(
@@ -182,14 +251,16 @@ pub(super) fn resume_portable(
 ) -> Result<super::Exchange, ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, store| {
         let result = match resolution.kind {
-            ResolutionKind::ConversationAddition => {
+            ResolutionKind::ConversationAddition
+            | ResolutionKind::ConversationStep
+            | ResolutionKind::ConversationFork(_) => {
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
                 confirm_conversation_addition(
                     &storage,
                     capture.snapshot.records.conversations.stream_digest()?,
                     MAX_STAGED_BYTES,
                 )?;
-                super::Exchange::ConversationIntegrated
+                conversation_result(&storage, resolution.kind)?
             }
             ResolutionKind::Settings => {
                 confirm_settings(root, &capture.snapshot.records.header)?;
@@ -227,11 +298,11 @@ pub(super) fn resolve_locally(
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
-            ..checkpoint.old
+            ..checkpoint.old.clone()
         })?;
         match plan.apply(store) {
             Err(ApplyError::Stale) => {
-                checkpoint.cursor.save(checkpoint.old)?;
+                checkpoint.cursor.save(checkpoint.old.clone())?;
                 Err(ExchangeError::Apply(ApplyError::Stale))
             }
             result => result.map_err(apply_error),
@@ -247,11 +318,14 @@ fn with_current<T>(
     action: impl FnOnce(&Path, &str, &mut ContentStore) -> Result<T, ExchangeError>,
 ) -> Result<T, ExchangeError> {
     let Checkpoint {
-        cursor, old, pin, ..
+        cursor,
+        ref old,
+        pin,
+        ..
     } = *checkpoint;
     let stamp = session
         .workspaces
-        .sync_capture_stamp(session.window, session.authorization, session.quit_pending)
+        .checkpoint_stamp(session.window, session.authorization, session.quit_pending)
         .map_err(capture_error)?;
     if stamp.files != capture.stamp.files {
         return Err(capture_error(PrepareError::SourceChanged));
@@ -276,7 +350,7 @@ fn with_current<T>(
                 {
                     return Err(capture_error(PrepareError::SourceChanged));
                 }
-                if cursor.load()? != old
+                if &cursor.load()? != old
                     || MutationJournal::open(binding.data(), binding.id())?
                         .pending()?
                         .is_some()

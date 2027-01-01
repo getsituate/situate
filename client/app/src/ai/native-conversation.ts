@@ -19,7 +19,13 @@ export interface ConversationInput {
   references: ContentReference[];
 }
 export type ConversationAction = { version: 1 } & (
-  | { type: "draft"; expected: ConversationInput; input: ConversationInput }
+  | {
+      type: "draft";
+      expected: ConversationInput;
+      input: ConversationInput;
+      retain?: boolean;
+      preserveExpected?: boolean;
+    }
   | { type: "submit"; input: ConversationInput; timestamp: number }
   | {
       type: "enqueue";
@@ -66,6 +72,8 @@ export interface ConversationSnapshot {
   messageOffset?: number;
   eventOffset?: number;
   hasHistory?: boolean;
+  draftTooLarge?: boolean;
+  draftStored?: boolean;
   phase: "idle" | "running" | "persistenceFailed" | "interrupted";
   error: string | null;
   taskActive: boolean;
@@ -133,6 +141,10 @@ export function readSnapshot(
       typeof snapshot.activityComment !== "string") ||
     (snapshot.questionBusy !== undefined &&
       typeof snapshot.questionBusy !== "boolean") ||
+    (snapshot.draftStored !== undefined &&
+      typeof snapshot.draftStored !== "boolean") ||
+    (snapshot.draftTooLarge !== undefined &&
+      typeof snapshot.draftTooLarge !== "boolean") ||
     (snapshot.hasHistory !== undefined &&
       typeof snapshot.hasHistory !== "boolean") ||
     [snapshot.messageOffset, snapshot.eventOffset].some(
@@ -392,6 +404,15 @@ export class NativeConversation {
           "chatQuestion.busy",
           "chat.titleInvalid",
         ].includes(String(key)) &&
+        !(
+          key === "pluginDevelopment.modeUnavailable" &&
+          action.type === "setDevelopmentMode"
+        ) &&
+        !(
+          key === "native.ai.conversation.tooLargeToSave" &&
+          (action.type === "renameTitle" ||
+            action.type === "setDevelopmentMode")
+        ) &&
         !(
           action.type === "notifyPluginAvailable" &&
           key === "native.ai.tool.unavailable"

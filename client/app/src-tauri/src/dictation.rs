@@ -38,6 +38,11 @@ impl State {
         self.owner = Some(owner);
         Ok(())
     }
+    fn target(&self, scope: &str, conversation: &str) -> Option<&Owner> {
+        self.owner
+            .as_ref()
+            .filter(|owner| owner.scope == scope && owner.conversation == conversation)
+    }
     fn authorized(&self, window: &str, id: Option<&str>) -> bool {
         self.owner
             .as_ref()
@@ -131,6 +136,21 @@ pub(crate) fn setup(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn active_conversation(
+    app: &tauri::AppHandle,
+    scope: &str,
+    conversation: &str,
+) -> std::io::Result<bool> {
+    Ok(app
+        .state::<Dictation>()
+        .0
+        .try_lock()
+        .map_err(|_| std::io::ErrorKind::WouldBlock)?
+        .target(scope, conversation)
+        .is_some())
+}
+
 pub(crate) fn active(app: &tauri::AppHandle, scope: &str) -> bool {
     app.state::<Dictation>()
         .0
@@ -187,9 +207,7 @@ async fn discard_target(
         .0
         .lock()
         .map_err(|_| "dictation.failed")?
-        .owner
-        .as_ref()
-        .filter(|owner| owner.scope == scope && owner.conversation == conversation)
+        .target(scope, conversation)
         .map(|owner| owner.id.clone());
     let Some(id) = id else {
         return Ok(());
@@ -391,7 +409,12 @@ mod tests {
         assert!(state.authorized("first", Some("current")));
         assert!(!state.authorized("second", Some("current")));
         assert!(!state.authorized("first", Some("old")));
-        state.owner.as_mut().unwrap().phase = "transcribing".into();
+        for phase in ["permission", "recording", "transcribing"] {
+            state.owner.as_mut().unwrap().phase = phase.into();
+            assert!(state.target("workspace", "chat").is_some());
+            assert!(state.target("workspace", "other").is_none());
+            assert!(state.target("other", "chat").is_none());
+        }
         assert!(state.reserve(owner("first", "other")).is_err());
         state.owner = None;
         state.reserve(owner("second", "next")).unwrap();

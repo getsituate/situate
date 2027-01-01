@@ -58,8 +58,42 @@ function createWorkspaceUi(workspaceId: string) {
     new Map<string, ViewAvailability & { title?: string }>(),
   );
   let current = true;
+  function revealRecovery(id: string) {
+    const layout = session.state.document?.layout;
+    if (!current || !layout || !inventory.isLocalDraft(id)) return;
+    if (
+      layout.tabs.some((tab) =>
+        tab.panes.some((pane) => {
+          const target = currentEntry(pane.navigation).target;
+          return (
+            target.kind === "new-conversation" && target.conversationId === id
+          );
+        }),
+      )
+    )
+      return;
+    const target = { kind: "new-conversation", conversationId: id } as const;
+    const tab = layout.tabs.find((tab) => tab.id === layout.activeTabId);
+    const pane = tab?.panes.find((pane) => pane.id === tab.activePaneId);
+    if (
+      pane &&
+      currentEntry(pane.navigation).target.kind !== "empty" &&
+      session.dispatch({ type: "new-tab", target })
+    )
+      return;
+    if (
+      pane &&
+      currentEntry(pane.navigation).target.kind === "new-conversation"
+    )
+      return;
+    session.dispatch({ type: "open", target });
+  }
   async function loadTitle(conversation: string): Promise<void> {
-    const pending = { status: "loading" } as const;
+    const previous = retainedTitles.get(conversation);
+    const pending =
+      previous?.status === "ready"
+        ? { ...previous }
+        : ({ status: "loading" } as const);
     retainedTitles.set(conversation, pending);
     const live = () => current && retainedTitles.get(conversation) === pending;
     try {
@@ -70,6 +104,23 @@ function createWorkspaceUi(workspaceId: string) {
       if (!live()) return;
       if (title !== null && typeof title !== "string")
         throw new Error("native.ai.conversation.versionInvalid");
+      if (title === null) {
+        const draft = await inventory.recoverMissingDraft(
+          conversation,
+          live,
+          revealRecovery,
+        );
+        if (!live()) return;
+        if (draft) {
+          session.mapTargets((target) =>
+            (target.kind === "conversation" ||
+              target.kind === "new-conversation") &&
+            target.conversationId === conversation
+              ? { kind: "new-conversation", conversationId: draft }
+              : target,
+          );
+        }
+      }
       retainedTitles.set(
         conversation,
         title === null ? { status: "missing" } : { status: "ready", title },
@@ -140,12 +191,24 @@ function createWorkspaceUi(workspaceId: string) {
   let previous = new Set<string>();
   const abandoned = new Set<string>();
   const dictationDetours = new Set<string>();
+  let lastInventory = inventory.state.conversations;
   const chatEffects = effectScope(true);
   chatEffects.run(() => watchEffect(syncChats));
   function syncChats() {
     const { conversations, deletedConversationIds } = inventory.state;
+    const refreshed = lastInventory !== conversations;
+    lastInventory = conversations;
     session.forgetConversations(deletedConversationIds);
-    const durable = new Set(conversations.map((item) => item.id));
+    const archiveRetries = inventory.archiveRetries;
+    const durable = new Set(
+      conversations
+        .filter(
+          (item) =>
+            !archiveRetries.has(item.id) &&
+            (!item.archived || inventory.state.archive.open),
+        )
+        .map((item) => item.id),
+    );
     const layout = session.state.document?.layout;
     const retained = new Set(
       layout?.tabs.flatMap((tab) =>
@@ -161,6 +224,7 @@ function createWorkspaceUi(workspaceId: string) {
         }),
       ),
     );
+    for (const id of inventory.draftsOutsidePage(durable)) retained.add(id);
     for (const id of retainedTitles.keys())
       if (!retained.has(id) || deletedConversationIds.has(id))
         retainedTitles.delete(id);
@@ -168,8 +232,8 @@ function createWorkspaceUi(workspaceId: string) {
       for (const id of retained) {
         if (deletedConversationIds.has(id)) continue;
         const lookup = retainedTitles.get(id);
+        if (!durable.has(id) && (!lookup || refreshed)) void loadTitle(id);
         if (lookup?.status === "ready") durable.add(id);
-        else if (!lookup && !durable.has(id)) void loadTitle(id);
       }
     }
     const currentIds = new Set(

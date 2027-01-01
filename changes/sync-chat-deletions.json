@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-chat-deletions",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-chat-deletions",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Sync continues after you delete a conversation",
+          "paragraphs": [
+            "Deleting a conversation on one device no longer blocks sync on another. If you continued the conversation on the other device, Situate keeps that version as a separate conversation.",
+            "Changes to conversation titles and development mode also sync without a new message."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-chat-deletions",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Die Synchronisierung läuft weiter, wenn du ein Gespräch löschst",
+          "paragraphs": [
+            "Wenn du ein Gespräch auf einem Gerät löschst, blockiert das die Synchronisierung auf einem anderen Gerät nicht mehr. Hast du dort weitergeschrieben, behält Situate diese Version als eigenes Gespräch.",
+            "Änderungen am Gesprächstitel und am Entwicklungsmodus werden auch ohne neue Nachricht synchronisiert."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -901,13 +901,31 @@ mod tests {
             revision: u64,
             entries: Vec<situate_core::conversation_history::HistoryEntry>,
             selected: Option<String>,
+            clear_draft: bool,
         ) -> Result<
             situate_core::conversation_history::ConversationMetadata,
             situate_agent::SaveFailure,
         > {
             self.storage
-                .append_conversation_entries("setup", revision, &entries, selected.as_deref())
+                .append_conversation_batch(
+                    "setup",
+                    revision,
+                    &entries,
+                    selected.as_deref(),
+                    clear_draft,
+                )
                 .map_err(Into::into)
+        }
+        async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+            self.storage
+                .preserve_conversation_draft("setup", draft)
+                .map(|_| ())
+        }
+        async fn check_draft_size(
+            &self,
+            metadata: situate_core::conversation_history::ConversationMetadata,
+        ) -> Result<(), String> {
+            self.storage.check_conversation_draft_size(metadata)
         }
         async fn update_metadata(
             &self,
