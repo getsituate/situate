@@ -1682,6 +1682,23 @@ test("native plugin results complete a submitted turn without another frontend a
     "submit",
   ]);
 });
+test("a failed native draft save blocks close even when the editor matches memory", async () => {
+  const chat = await ready();
+  const snapshot = ensure();
+  snapshot.record.draft = "Local edit";
+  snapshot.phase = "persistenceFailed";
+  snapshot.error = "native.ai.conversation.saveFailed";
+  publish(snapshot);
+  expect(chat.state.draft).toBe("Local edit");
+  await expect(saveChatDrafts("scope")).rejects.toThrow(
+    "ai.saveTheConversationBeforeClosing",
+  );
+  await chat.retrySave();
+  expect(actionCalls("retryPersistence")).toHaveLength(1);
+  await expect(saveChatDrafts("scope")).resolves.toBeUndefined();
+  expect(chat.state.draft).toBe("Local edit");
+});
+
 test("native persistence failures retain observed results and retry only persistence", async () => {
   const chat = await ready();
   const snapshot = ensure();

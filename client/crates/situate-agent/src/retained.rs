@@ -59,6 +59,7 @@ pub(super) async fn load_state<H: Host>(
         },
         cancel: CancellationToken::new(),
         pending: None,
+        resume_after_draft: None,
         deferred: None,
         cleanup_required: false,
         title_epoch: 0,
@@ -153,6 +154,18 @@ impl<H: Host> Owner<H> {
         Ok(true)
     }
 
+    pub(super) async fn save_competing_drafts(&self, state: &mut State) -> Result<(), String> {
+        let incoming = state
+            .metadata
+            .legacy_draft
+            .clone()
+            .ok_or("native.ai.conversation.versionInvalid")?;
+        self.host.preserve_draft(incoming).await?;
+        let local = actions::draft(&state.snapshot.record);
+        self.save_retained_input(state, &local).await?;
+        Ok(())
+    }
+
     /// Update the existing subscription after another writer installs a newer
     /// history. Reading past runs does not resume them or write recovery records.
     pub async fn refresh_retained(&self) -> Result<(), String> {
@@ -191,22 +204,22 @@ impl<H: Host> Owner<H> {
                     Quiescence::Idle => {
                         let draft = actions::draft(&state.snapshot.record);
                         let base = persistence::stored_draft(&state.metadata)?;
+                        let mut result = Ok(());
                         if state.snapshot.draft_too_large || draft != base {
                             fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
                             let incoming = actions::draft(&fresh.snapshot.record);
-                            if incoming != base && incoming != draft && incoming != Input::default()
-                            {
-                                // Adopting this revision would let a later local edit
-                                // replace an incoming draft the editor never saw.
-                                self.host
-                                    .preserve_draft(persistence::updated_draft(
-                                        &fresh.metadata,
-                                        &incoming,
-                                    )?)
-                                    .await?;
-                                self.save_retained_input(&mut fresh, &draft).await?;
-                            }
+                            let competing = incoming != base
+                                && incoming != draft
+                                && incoming != Input::default();
                             actions::set_draft(&mut fresh.snapshot.record, draft);
+                            if competing {
+                                result = self.save_competing_drafts(&mut fresh).await;
+                                if let Err(error) = &result {
+                                    state.resume_after_draft = Some(fresh.snapshot.phase);
+                                    fresh.snapshot.phase = Phase::PersistenceFailed;
+                                    fresh.snapshot.error = Some(error.clone());
+                                }
+                            }
                         }
                         let mut accepted = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, receipt) in receipts(&fresh.snapshot.record) {
@@ -220,7 +233,7 @@ impl<H: Host> Owner<H> {
                         state.input_entry_ids = fresh.input_entry_ids;
                         state.resolved_inputs.clear();
                         self.publish(&mut state);
-                        return Ok(());
+                        return result;
                     }
                 }
             }

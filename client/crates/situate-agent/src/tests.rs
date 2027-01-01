@@ -178,6 +178,13 @@ impl Fixture {
     fn fail_at(&self, point: &'static str, published: bool) {
         *self.fail.lock().unwrap() = Some((point, published));
     }
+    fn take_failure(&self, point: &str) -> Option<bool> {
+        self.fail
+            .lock()
+            .unwrap()
+            .take_if(|(name, _)| *name == point)
+            .map(|(_, published)| published)
+    }
     fn panic_if(&self, point: &str) {
         let panics = {
             let mut expected = self.panic_at.lock().unwrap();
@@ -267,18 +274,7 @@ impl Host for Fixture {
             self.input_save_entered.notify_one();
             self.input_save_gate.acquire().await.unwrap().forget();
         }
-        let fail = {
-            let mut fail = self.fail.lock().unwrap();
-            if fail
-                .as_ref()
-                .is_some_and(|(expected, _)| *expected == point)
-            {
-                fail.take()
-            } else {
-                None
-            }
-        };
-        if let Some((_, published)) = fail {
+        if let Some(published) = self.take_failure(point) {
             if published {
                 self.storage.append_conversation_batch(
                     &self.conversation,
@@ -336,9 +332,15 @@ impl Host for Fixture {
         Ok(saved)
     }
     async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
-        self.storage
-            .preserve_conversation_draft(&self.conversation, draft)
-            .map(|_| ())
+        let failure = self.take_failure("copy");
+        if failure != Some(false) {
+            self.storage
+                .preserve_conversation_draft(&self.conversation, draft)?;
+        }
+        if failure.is_some() {
+            return Err("save-failed".into());
+        }
+        Ok(())
     }
     async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
         self.storage.check_conversation_draft_size(metadata)
@@ -348,9 +350,17 @@ impl Host for Fixture {
         metadata: ConversationMetadata,
         expected_revision: u64,
     ) -> Result<ConversationMetadata, SaveFailure> {
-        self.storage
-            .update_conversation_metadata(&metadata, expected_revision)
-            .map_err(Into::into)
+        let failure = self.take_failure("draft");
+        if failure == Some(false) {
+            return Err("save-failed".to_owned().into());
+        }
+        let saved = self
+            .storage
+            .update_conversation_metadata(&metadata, expected_revision)?;
+        if failure == Some(true) {
+            return Err("durability-failed".to_owned().into());
+        }
+        Ok(saved)
     }
     async fn entry(&self, entry_id: String) -> Result<Option<HistoryEntry>, String> {
         self.storage
@@ -2184,6 +2194,19 @@ async fn a_repeated_draft_survives_an_edit_to_its_previous_copy() {
 
 #[tokio::test]
 async fn both_drafts_reopen_after_an_incoming_save_over_a_local_memory_edit() {
+    recover_competing_drafts(None).await;
+}
+
+#[tokio::test]
+async fn saving_competing_drafts_blocks_close_until_an_explicit_retry_succeeds() {
+    for point in ["copy", "draft"] {
+        for published in [false, true] {
+            recover_competing_drafts(Some((point, published))).await;
+        }
+    }
+}
+
+async fn recover_competing_drafts(failure: Option<(&'static str, bool)>) {
     let host = Fixture::new();
     let owner = Owner::open(host.clone()).await.unwrap();
     owner.edit_draft("", "Local edit".into()).await.unwrap();
@@ -2197,7 +2220,31 @@ async fn both_drafts_reopen_after_an_incoming_save_over_a_local_memory_edit() {
     host.storage
         .update_conversation_metadata(&incoming, incoming.revision)
         .unwrap();
-    owner.refresh_retained().await.unwrap();
+    if let Some((point, published)) = failure {
+        host.fail_at(point, published);
+        assert!(owner.refresh_retained().await.is_err());
+        assert_eq!(
+            owner.quiescence().await.status,
+            Quiescence::PersistenceFailed
+        );
+        assert_eq!(owner.snapshot().await.unwrap().record.draft, "Local edit");
+        host.fail_at(point, false);
+        assert!(owner.retry_persistence().await.is_err());
+        assert_eq!(
+            owner.quiescence().await.status,
+            Quiescence::PersistenceFailed
+        );
+        owner
+            .apply(
+                "retry".into(),
+                json!({"version":1,"type":"retryPersistence"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner.quiescence().await.status, Quiescence::Idle);
+    } else {
+        owner.refresh_retained().await.unwrap();
+    }
     owner.refresh_retained().await.unwrap();
     drop(owner);
     let reopened = Owner::open(host.clone()).await.unwrap();

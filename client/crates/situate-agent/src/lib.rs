@@ -141,6 +141,7 @@ struct State {
     snapshot: Snapshot,
     cancel: CancellationToken,
     pending: Option<ConversationRecord>,
+    resume_after_draft: Option<Phase>,
     deferred: Option<ConversationRecord>,
     cleanup_required: bool,
     title_epoch: u64,
@@ -619,6 +620,14 @@ impl<H: Host> Owner<H> {
             return Err("native.ai.response.finishFirst".into());
         }
         if state.snapshot.phase != Phase::PersistenceFailed {
+            return Ok(state.snapshot.clone());
+        }
+        if let Some(phase) = state.resume_after_draft {
+            self.save_competing_drafts(&mut state).await?;
+            state.resume_after_draft = None;
+            state.snapshot.phase = phase;
+            state.snapshot.error = None;
+            self.publish(&mut state);
             return Ok(state.snapshot.clone());
         }
         let exact = state
