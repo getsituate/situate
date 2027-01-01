@@ -21,7 +21,6 @@ const env = {
   GITHUB_SERVER_URL: "https://github.com",
   GITHUB_RUN_ATTEMPT: "1",
   GITHUB_EVENT_NAME: "push",
-  HOSTING_TOPOLOGY: "blue-green",
   BACKEND_ACTION: "rollout",
   SELECTED_BASE: previous,
   REPLACE_APP: "true",
@@ -147,20 +146,41 @@ test("busy publishers never open an operation; only a confirmed operation can pr
   assert.equal(operations, 2);
 });
 
-test("rejects implicit adoption, mismatched selection, setup and unprotected runs before writing", async () => {
-  assert.throws(() => selection(env, { ready: false }), /migration revision/);
-  assert.equal(
-    selection({ ...env, BLUE_GREEN_MIGRATION_REVISION: sha }, { ready: false })
-      .base,
-    "migration",
+test("only a manual rollout can requalify a reconciled deployment", async () => {
+  const record = { ready: false, recoveryId: 93 };
+  const recovery = { ...env, GITHUB_EVENT_NAME: "workflow_dispatch" };
+  assert.throws(() => selection(env, record), /manual rollout/);
+  assert.throws(() => selection(recovery, { ready: false }), /manual rollout/);
+  assert.deepEqual(selection(recovery, record), {
+    needed: true,
+    replace: true,
+    base: "inactive-93",
+  });
+  const run = runner();
+  run.gate.check = async () => record;
+  await deliver("plan", recovery, run);
+  assert.ok(run.outputs.includes("base=inactive-93"));
+  assert.ok(run.outputs.includes("replace=true"));
+  await assert.rejects(
+    deliver("promote", { ...recovery, SELECTED_BASE: "inactive-92" }, run),
+    /selection changed/,
   );
+  await deliver("promote", { ...recovery, SELECTED_BASE: "inactive-93" }, run);
+  assert.deepEqual(run.calls, [
+    ["plan", undefined],
+    "begin",
+    ["promote", "true"],
+    "success",
+  ]);
+});
+
+test("rejects mismatched selection and unprotected runs before writing", async () => {
   for (const change of [
     { SELECTED_BASE: sha },
     { REPLACE_APP: "false" },
     { GITHUB_REF_PROTECTED: "false" },
     { GITHUB_RUN_ATTEMPT: "2" },
-    { HOSTING_TOPOLOGY: "" },
-    { BACKEND_ACTION: "prepare-package" },
+    { BACKEND_ACTION: "invalid" },
   ]) {
     const run = runner();
     await assert.rejects(deliver("promote", { ...env, ...change }, run));
@@ -168,7 +188,7 @@ test("rejects implicit adoption, mismatched selection, setup and unprotected run
   }
 });
 
-test("blue-green and legacy deployments cannot authorize each other's publishers", async () => {
+test("only a trusted blue-green operation authorizes publication or recovery", async () => {
   const creator = { login: "github-actions[bot]" };
   const environment = "hosting-production-operation";
   const record = {
@@ -190,20 +210,13 @@ test("blue-green and legacy deployments cannot authorize each other's publishers
           : [record],
       ),
   };
-  assert.equal((await hostingReadiness(input)).ready, false);
-  await assert.rejects(deploymentGate(input).check(), /legacy workflow/);
-  assert.equal(
-    (await hostingReadiness({ ...input, topology: "blue-green" })).ready,
-    true,
-  );
-  record.task = "deploy";
-  assert.equal(
-    (await hostingReadiness({ ...input, topology: "blue-green" })).ready,
-    false,
-  );
+  assert.equal((await hostingReadiness(input)).ready, true);
+  record.task = "unrelated";
+  await assert.rejects(hostingReadiness(input), /no trusted success/);
+  await assert.rejects(deploymentGate(input).check(), /No trusted/);
 });
 
-test("slot digest includes runtime sources, not the legacy host or test files", () => {
+test("slot digest distinguishes app changes from origin rules and tests", () => {
   const tree = (name, version) => (_, args) => {
     const includes = args.some((p) => name === p || name.startsWith(p + "/"));
     const compose = "infrastructure/production/blue-green/app/compose.yaml";
@@ -216,7 +229,12 @@ test("slot digest includes runtime sources, not the legacy host or test files", 
   for (const [file, full, app] of [
     ["infrastructure/production/docker/nginx.conf", true, false],
     ["services/backend/src/http.rs", true, true],
-    ["infrastructure/production/immutable/bake.sh", false, false],
+    ["infrastructure/production/blue-green/state/README.md", false, false],
+    [
+      "infrastructure/production/immutable/qualification-nginx.conf",
+      true,
+      false,
+    ],
     ["infrastructure/production/blue-green/app/test_proxies.py", false, false],
     ["infrastructure/production/blue-green/app/Caddyfile", true, true],
   ]) {

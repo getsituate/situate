@@ -1,6 +1,6 @@
 [Unit]
 Description=Back up the Situate backend database
-After=docker.service network-online.target situate-recover.service
+After=docker.service network-online.target situate-postgres.service
 Wants=network-online.target
 OnFailure=situate-backup-alert.service
 

@@ -375,8 +375,8 @@ test("sync wire code is a shared service and native client build input", () => {
 test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
   for (const file of [
     ".github/workflows/deploy-backend.yml",
-    "infrastructure/backend/host/compose.yaml",
-    "infrastructure/backend/host/rollout.py",
+    "infrastructure/backend/hosted_smoke.py",
+    "infrastructure/backend/host/sync.caddy",
     "services/backend/src/catalog.sql",
   ]) {
     const plan = planPaths([file]);
@@ -384,8 +384,8 @@ test("sync preflight changes verify rollout evidence without building or releasi
     assert.equal(plan.appImpact, false, file);
   }
   for (const file of [
-    "infrastructure/backend/verify-target.mjs",
-    "infrastructure/backend/verify-target.test.mjs",
+    "infrastructure/production/blue-green/deliver.mjs",
+    "infrastructure/production/blue-green/deliver.test.mjs",
   ]) {
     assert.ok(suites(planPaths([file])).includes("design-unit"), file);
   }

@@ -1,19 +1,10 @@
 # Synchronization backend deployment
 
-[Deploy backend](../../.github/workflows/deploy-backend.yml) qualifies a candidate image against the serving image before changing traffic. Use the [blue-green operations guide](../production/blue-green/README.md) for migration, workflow inputs and recovery. Public access to `https://sync.getsituate.com` allows sign-in requests independently of client feature settings. Use synthetic workspaces for qualification.
-
-## Create the public package before the first installation
-
-GitHub creates container packages as private. If `ghcr.io/getsituate/situate-backend` does not exist, create it before migration so both application hosts can pull it without registry credentials.
-
-1. Restrict `backend-image-publication` to the branch `main` only. Leave `BACKEND_VOLUME_ID` and `BACKEND_DEPLOY_ENABLED` unset.
-2. Set repository variable `BACKEND_PACKAGE_SETUP_SHA` to the full current protected `main` commit. Dispatch **Deploy backend** on `main` with `prepare-package`. This runs the normal image checks and publisher without contacting the application hosts.
-3. Remove `BACKEND_PACKAGE_SETUP_SHA` after the run. Check the [publication receipt](../../services/backend/README.md#publishing-the-image) and all package versions before [making the package public](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). GitHub does not allow reversing this change.
-4. Verify an anonymous pull of the recorded digest with an empty Docker configuration.
+[Deploy backend](../../.github/workflows/deploy-backend.yml) qualifies a candidate image against the serving image before changing traffic. Use the [blue-green operations guide](../production/blue-green/README.md) for workflow inputs and recovery. Public access to `https://sync.getsituate.com` allows sign-in requests independently of client feature settings. Use synthetic workspaces for qualification.
 
 ## Deploy and test
 
-Restrict `backend-image-publication` and `hosting-production` to protected `main`. Check [GHCR access](../../services/backend/README.md#publishing-the-image) and the [application host settings](../production/blue-green/app/README.md#provision-once) on both slots. Keep the database password and code key stable across deployments. Use a distinct probe key per host.
+Restrict `backend-image-publication` and `hosting-production` to protected `main`. Check [GHCR access](../../services/backend/README.md#publishing-the-image) and the [application host settings](../production/blue-green/app/README.md#provision-once) on both slots. Verify that both hosts can pull the published digest anonymously. Keep the database password and code key stable across deployments. Use a distinct probe key per host.
 
 Verify the namespace from `public.service_state` on the [state host](../production/blue-green/state/README.md) against the approved inventory. The 64 lowercase hexadecimal digits identify the store for both application hosts and [client builds](../../client/README.md#sync-pilot). A changed namespace is not an image update.
 

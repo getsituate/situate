@@ -14,14 +14,19 @@ image::{architecture-diagrams-root}/blue-green.svg["A stable load balancer route
 
 <<adr-0043>> separates public traffic from ownership of the two protected volumes.
 Blue and green describe roles. Start with two prequalified application VMs and alternate their roles. Retire the old application stack, not its VM, so a return can use the same verified host keys. Both VMs incur charges while allocated.
-This topology requires a separately approved migration. It covers planned application changes, not loss of the state host.
+Application rollouts do not cover loss of the state host.
 The link:{architecture-repository-root}/infrastructure/production/blue-green/README.md[blue-green operations guide] describes setup, activation and the evidence required before resuming publication.
 
-==== Migration
+==== Rollout authority
 
-Before changing DNS, rehearse the migration with isolated storage and qualify the two images against one database under <<adr-0044>>.
-During the approved maintenance window, freeze publication and stop the existing writer before assigning the volumes to the state host.
-Verify data identity, backup ownership, TLS and publication digests. Point public DNS at the load balancer and publisher SSH at the state host.
+The link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[Deploy backend workflow] on protected `main` handles application switches and origin reloads.
+Public DNS points to the balancer. Publishers connect to the state host over SSH.
+Before opening the operation record, the controller acquires both the website and release locks.
+It holds them through promotion, verification and recording the revision on the state host.
+
+An unresolved operation blocks rollout and publication (<<adr-0020>>, <<adr-0024>>).
+After an operator independently restores and verifies a single serving target and marks the failed operation inactive, only a manual dispatch on current protected `main` can requalify it.
+A missing journal never authorizes automatic activation. Publication requires a matching successful operation.
 
 ==== Promotion and recovery
 

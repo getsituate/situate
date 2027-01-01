@@ -6,7 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted
+Status:: accepted; see <<blue-green-deployment>> for the checks and locks that precede the production record under <<adr-0043>>.
 Date:: 2026-11-20
 
 == Context

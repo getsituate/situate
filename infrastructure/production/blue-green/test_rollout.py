@@ -180,7 +180,7 @@ class Cutover(unittest.TestCase):
 
 class Publication(unittest.TestCase):
     def test_only_a_settled_promotion_can_update_the_release_marker(self):
-        env = dict(HOSTING_TOPOLOGY='blue-green', BACKEND_ACTION='rollout', GITHUB_SHA='a' * 40,
+        env = dict(BACKEND_ACTION='rollout', GITHUB_SHA='a' * 40,
                    BACKEND_VOLUME_ID='11', HCLOUD_TOKEN='synthetic', HOSTING_OPERATOR_KEY='key',
                    BLUE_GREEN_TARGET='inventory', REPLACE_APP='false', RELOAD_ORIGIN='true',
                    SELECTED_BINDING='bound')

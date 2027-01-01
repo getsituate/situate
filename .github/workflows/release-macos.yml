@@ -11,9 +11,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  HOSTING_TOPOLOGY: ${{ vars.HOSTING_TOPOLOGY }}
-
 jobs:
   plan:
     if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main'

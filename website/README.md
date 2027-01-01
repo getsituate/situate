@@ -97,7 +97,7 @@ The unmodified SDK, performance extension and their notices are vendored in `ven
 
 ## Deployment
 
-The `/product.html` redirect requires the Nginx configuration in `infrastructure/production/docker/nginx.conf`. Activate the server image before switching the static files. Nginx serves the original page while it exists and redirects to `/` once it is absent.
+The `/product.html` redirect requires the Nginx configuration in `infrastructure/production/docker/nginx.conf`. Wait for [Deploy backend](../infrastructure/production/blue-green/README.md#workflow-inputs) to reload the origin before switching the static files. Nginx serves the original page while it exists and redirects to `/` once it is absent.
 
 See [production deployment](../infrastructure/production/README.md#production-services-and-traffic-activation) for website publication and SSH configuration. The [former public preview](../infrastructure/website/README.md) is retired and redirects to production.
 

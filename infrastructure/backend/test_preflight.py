@@ -1,12 +1,10 @@
 import copy
 import json
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
 import unittest
+from unittest.mock import patch
 
-from preflight import Refusal, check, predecessor_hash, sha256
+import deploy
+from preflight import Refusal, parse_json, publication_matches_review, sha256
 
 
 PACKAGE = "ghcr.io/getsituate/situate-backend"
@@ -26,26 +24,13 @@ def encode(value):
     return json.dumps(value).encode("utf-8")
 
 
-def seal(publication, evidence):
+def seal(publication, review):
     receipt = encode(publication)
-    evidence["review"]["receipt_sha256"] = sha256(receipt)
+    review["receipt_sha256"] = sha256(receipt)
     return receipt
 
 
 def inputs(*, manifest_config=None, index=False, package=PACKAGE):
-    target = {
-        "project_id": "synthetic-rehearsal",
-        "server_id": "1001",
-        "host_key_sha256": digest("f"),
-        "platform": "linux/amd64",
-        "compose_project": "backend-rehearsal",
-        "compose_service": "backend",
-        "volume_id": "1002",
-        "storage_mount": "/mnt/sync-rehearsal",
-        "pg_system_id": "1003",
-        "database_oid": "1004",
-        "ingress_scope_sha256": digest("2"),
-    }
     image_id = digest("a")
     manifest = {
         "schemaVersion": 2,
@@ -68,94 +53,43 @@ def inputs(*, manifest_config=None, index=False, package=PACKAGE):
     }
     schema_format = {"version": 1, "fingerprint": "e" * 64}
     db_format = {"postgres_version_num": 180002, "schema": schema_format}
-    current_runtime = {"image_ref": image("c"), "image_id": digest("b"), "container_id": "3" * 64}
-    fence = {"observation_id": "lease-1", "journal_generation": "gen-2"}
-    previous_identity = {"image_ref": image("d"), "image_id": digest("d")}
-    previous = {"target": target.copy(), **previous_identity, **copy.deepcopy(db_format),
-                "container_id": "4" * 64, "journal_generation": "gen-1"}
-
-    def observed(*binding, **extra):
-        return {"fence": fence.copy(), **{key: target[key] for key in binding}, **extra}
-
-    evidence = {
-        "action": "rollout",
-        "review": {
-            **{key: publication[key] for key in ("image_ref", "source_sha", "run")},
-            "qualification": {"image_ref": publication["image_ref"], "image_id": image_id,
-                              **copy.deepcopy(db_format), "catalog_fingerprint": schema_format["fingerprint"]},
-        },
-        "target": target,
-        "fence": fence,
-        "live": {
-            "host": observed("project_id", "server_id", "host_key_sha256", "platform"),
-            "container": observed("compose_project", "compose_service", **current_runtime),
-            "store": observed("volume_id", "storage_mount", "pg_system_id", "database_oid",
-                              container_id=current_runtime["container_id"],
-                              **copy.deepcopy(db_format), catalog_fingerprint=schema_format["fingerprint"]),
-            "ingress": observed("ingress_scope_sha256", container_id=current_runtime["container_id"]),
-            "journal": observed(operation="settled", previous_sha256=predecessor_hash(previous),
-                                older_image_refs=[image("f")]),
-        },
-        "current": {"target": target.copy(), **current_runtime, **copy.deepcopy(db_format),
-                    "journal_generation": "gen-2"},
-        "previous": previous,
+    review = {
+        **{key: publication[key] for key in ("image_ref", "source_sha", "run")},
+        "qualification": {"image_ref": publication["image_ref"], "image_id": image_id,
+                          **db_format, "catalog_fingerprint": schema_format["fingerprint"]},
     }
-    return seal(publication, evidence), raw_manifest, evidence
+    return seal(publication, review), raw_manifest, review
 
 
 class PreflightTests(unittest.TestCase):
     def test_refuses_publications_from_the_legacy_repository(self):
-        receipt, manifest, evidence = inputs(package=LEGACY_PACKAGE)
+        receipt, manifest, review = inputs(package=LEGACY_PACKAGE)
         with self.assertRaisesRegex(Refusal, "image repository is not allowed"):
-            check(receipt, manifest, evidence)
+            publication_matches_review(receipt, manifest, review)
 
-    def test_repository_rename_does_not_make_an_already_used_digest_new(self):
-        receipt, manifest, evidence = inputs()
-        alias = f"{LEGACY_PACKAGE}@{sha256(manifest)}"
-        journal = evidence["live"]["journal"]
-        journal["older_image_refs"] = [alias]
-        with self.assertRaisesRegex(Refusal, "An older deployment"):
-            check(receipt, manifest, evidence)
-        journal["older_image_refs"] = []
-        evidence["current"]["image_ref"] = alias
-        evidence["live"]["container"]["image_ref"] = alias
-        with self.assertRaisesRegex(Refusal, "already running"):
-            check(receipt, manifest, evidence)
-
-    def test_accepts_matching_rollout_without_mutating_inputs(self):
+    def test_accepts_matching_publication_without_mutating_inputs(self):
         original = inputs()
         supplied = copy.deepcopy(original)
-        check(*supplied)
+        publication_matches_review(*supplied)
         self.assertEqual(original, supplied)
 
-    def test_refuses_rollback_and_reuse_of_predecessor_as_rollout(self):
-        receipt, manifest, evidence = inputs()
-        previous = evidence["previous"]
-        previous.update({k: evidence["review"]["qualification"][k] for k in ("image_ref", "image_id")})
-        evidence["live"]["journal"]["previous_sha256"] = predecessor_hash(previous)
-        with self.assertRaisesRegex(Refusal, "previous deployment is not eligible"):
-            check(receipt, manifest, evidence)
-        evidence["action"] = "rollback"
-        with self.assertRaisesRegex(Refusal, "Expected rollout"):
-            check(receipt, manifest, evidence)
-
     def test_receipt_pin_is_over_exact_original_bytes(self):
-        receipt, manifest, evidence = inputs()
+        receipt, manifest, review = inputs()
         for replacement in (receipt + b"\n", encode({**json.loads(receipt), "image_id": digest("7")})):
             with self.assertRaisesRegex(Refusal, "receipt bytes"):
-                check(replacement, manifest, evidence)
-        del evidence["review"]["receipt_sha256"]
+                publication_matches_review(replacement, manifest, review)
+        del review["receipt_sha256"]
         with self.assertRaisesRegex(Refusal, "Invalid fields in review"):
-            check(receipt, manifest, evidence)
+            publication_matches_review(receipt, manifest, review)
 
     def test_binds_manifest_bytes_and_config_to_tested_image(self):
-        receipt, manifest, evidence = inputs()
+        receipt, manifest, review = inputs()
         with self.assertRaisesRegex(Refusal, "Raw manifest bytes"):
-            check(receipt, manifest + b"\n", evidence)
+            publication_matches_review(receipt, manifest + b"\n", review)
         with self.assertRaisesRegex(Refusal, "Manifest config digest"):
-            check(*inputs(manifest_config=digest("7")))
+            publication_matches_review(*inputs(manifest_config=digest("7")))
         with self.assertRaisesRegex(Refusal, "single image manifest"):
-            check(*inputs(index=True))
+            publication_matches_review(*inputs(index=True))
 
     def test_rejects_mutable_foreign_inconsistent_or_unreviewed_publication(self):
         cases = (
@@ -166,145 +100,50 @@ class PreflightTests(unittest.TestCase):
         )
         for key, value in cases:
             with self.subTest(key=key):
-                receipt, manifest, evidence = inputs()
+                receipt, manifest, review = inputs()
                 publication = {**json.loads(receipt), key: value}
                 with self.assertRaisesRegex(Refusal, "publication|Publication"):
-                    check(seal(publication, evidence), manifest, evidence)
+                    publication_matches_review(seal(publication, review), manifest, review)
         for key, value in (("source_sha", "2" * 40), ("image_ref", image("2")),
                            ("run", "https://github.com/getsituate/situate/actions/runs/43/attempts/1")):
             with self.subTest(unreviewed=key):
-                receipt, manifest, evidence = inputs()
-                evidence["review"][key] = value
+                receipt, manifest, review = inputs()
+                review[key] = value
                 with self.assertRaisesRegex(Refusal, "reviewed digest, source and run"):
-                    check(receipt, manifest, evidence)
+                    publication_matches_review(receipt, manifest, review)
 
-    def test_refuses_cross_target_host_compose_store_ingress_and_history(self):
-        for section in ("host", "container", "store", "ingress"):
-            for key in inputs()[2]["target"].keys() & inputs()[2]["live"][section].keys():
-                with self.subTest(section=section, key=key):
-                    receipt, manifest, evidence = inputs()
-                    evidence["live"][section][key] = "different"
-                    with self.assertRaisesRegex(Refusal, "Live target"):
-                        check(receipt, manifest, evidence)
-        for section in ("current", "previous"):
-            with self.subTest(section=section):
-                receipt, manifest, evidence = inputs()
-                evidence[section]["target"]["database_oid"] = "1234"
-                with self.assertRaisesRegex(Refusal, f"binding does not match in {section}"):
-                    check(receipt, manifest, evidence)
+    def test_refuses_duplicate_invalid_and_oversized_json(self):
+        for data in (b'{"id":1,"id":2}', b'\xff', b'{}' + b' ' * 65536):
+            with self.assertRaises(Refusal):
+                parse_json(data)
 
-    def test_refuses_stale_or_mixed_fence_and_journal_generation(self):
-        for section in inputs()[2]["live"]:
-            for key in ("observation_id", "journal_generation"):
-                with self.subTest(section=section, key=key):
-                    receipt, manifest, evidence = inputs()
-                    evidence["live"][section]["fence"][key] = "different"
-                    with self.assertRaisesRegex(Refusal, "share the deployment fence"):
-                        check(receipt, manifest, evidence)
-        receipt, manifest, evidence = inputs()
-        evidence["current"]["journal_generation"] = "gen-1"
-        with self.assertRaisesRegex(Refusal, "observed journal generation"):
-            check(receipt, manifest, evidence)
+    def test_verified_image_binds_run_receipt_manifest_and_store_qualification(self):
+        receipt, manifest, review = inputs()
+        qualified = review["qualification"]
+        store = {key: qualified[key] for key in ("postgres_version_num", "schema", "catalog_fingerprint")}
+        env = dict(GITHUB_RUN_ID="42", GITHUB_SHA=SOURCE, GITHUB_ACTOR="synthetic", GH_TOKEN="synthetic",
+                   BACKEND_IMAGE=review["image_ref"], BACKEND_IMAGE_ID=qualified["image_id"],
+                   BACKEND_RECEIPT_SHA256=review["receipt_sha256"], BACKEND_FORMAT=json.dumps(store))
+        with patch.object(deploy, "publication", return_value=receipt) as publication, \
+                patch.object(deploy, "execute", return_value=manifest):
+            self.assertEqual(deploy.verified_image(env), (review, receipt, manifest))
+            publication.assert_called_once_with("42")
+            for changes in (dict(GITHUB_RUN_ID="43"), dict(BACKEND_RECEIPT_SHA256=digest("f")),
+                            dict(BACKEND_IMAGE_ID=digest("b")),
+                            dict(BACKEND_FORMAT=json.dumps(dict(store, unexpected=True))),
+                            dict(BACKEND_FORMAT=json.dumps(dict(store, catalog_fingerprint="0" * 64)))):
+                with self.subTest(changes=changes), self.assertRaises(Refusal):
+                    deploy.verified_image(dict(env, **changes))
 
-    def test_refuses_wrong_container_or_runtime_image(self):
-        for section in ("store", "ingress"):
-            with self.subTest(section=section):
-                receipt, manifest, evidence = inputs()
-                evidence["live"][section]["container_id"] = "4" * 64
-                with self.assertRaisesRegex(Refusal, "bind to the running container"):
-                    check(receipt, manifest, evidence)
-        for key in ("container_id", "image_id", "image_ref"):
-            with self.subTest(key=key):
-                receipt, manifest, evidence = inputs()
-                evidence["current"][key] = {"container_id": "4" * 64, "image_id": digest("4"),
-                                            "image_ref": image("4")}[key]
-                with self.assertRaisesRegex(Refusal, "does not match the settled deployment"):
-                    check(receipt, manifest, evidence)
-
-    def test_refuses_pending_unknown_or_unreported_operation(self):
-        for operation in ("pending", "failed-readiness", "unknown", None, False):
-            with self.subTest(operation=operation):
-                receipt, manifest, evidence = inputs()
-                evidence["live"]["journal"]["operation"] = operation
-                with self.assertRaisesRegex(Refusal, "unresolved operation"):
-                    check(receipt, manifest, evidence)
-        receipt, manifest, evidence = inputs()
-        del evidence["live"]["journal"]["operation"]
-        with self.assertRaisesRegex(Refusal, "Invalid fields in journal observation"):
-            check(receipt, manifest, evidence)
-
-    def test_requires_exact_digest_postgres_and_catalog_qualification(self):
-        for key, value, reason in (
-            ("image_ref", image("1"), "reviewed manifest"), ("image_id", digest("1"), "tested image ID"),
-            ("postgres_version_num", 180003, "live PostgreSQL version"),
-            ("schema", {"version": 2, "fingerprint": "e" * 64}, "live PostgreSQL version"),
-            ("catalog_fingerprint", "1" * 64, "Catalog does not match"),
-        ):
-            with self.subTest(key=key):
-                receipt, manifest, evidence = inputs()
-                evidence["review"]["qualification"][key] = value
-                with self.assertRaisesRegex(Refusal, reason):
-                    check(receipt, manifest, evidence)
-        receipt, manifest, evidence = inputs()
-        del evidence["review"]["qualification"]
-        with self.assertRaisesRegex(Refusal, "Invalid fields in review"):
-            check(receipt, manifest, evidence)
-
-    def test_refuses_store_drift(self):
-        for key, value, reason in (
-            ("postgres_version_num", 180003, "settled deployment"),
-            ("schema", {"version": 2, "fingerprint": "e" * 64}, "settled deployment"),
-            ("catalog_fingerprint", "1" * 64, "Catalog does not match"),
-        ):
-            with self.subTest(key=key):
-                receipt, manifest, evidence = inputs()
-                evidence["live"]["store"][key] = value
-                with self.assertRaisesRegex(Refusal, reason):
-                    check(receipt, manifest, evidence)
-
-    def test_refuses_older_record_substituted_for_journal_predecessor(self):
-        receipt, manifest, evidence = inputs()
-        older = {**evidence["previous"], "journal_generation": "gen-0"}
-        immediate = {**evidence["previous"], "image_ref": image("5"), "image_id": digest("5")}
-        journal = evidence["live"]["journal"]
-        journal["older_image_refs"].append(older["image_ref"])
-        journal["previous_sha256"] = predecessor_hash(immediate)
-        evidence["previous"] = older
-        with self.assertRaisesRegex(Refusal, "predecessor does not match the fenced journal"):
-            check(receipt, manifest, evidence)
-
-    def test_accepts_rollout_without_a_predecessor(self):
-        receipt, manifest, evidence = inputs()
-        evidence["previous"] = None
-        evidence["live"]["journal"]["previous_sha256"] = None
-        check(receipt, manifest, evidence)
-
-    def test_cli_with_workflow_record_and_duplicate_or_invalid_local_input(self):
-        receipt_bytes, manifest_bytes, evidence = inputs()
-        with tempfile.TemporaryDirectory() as directory:
-            receipt = Path(directory) / "sync-image-provenance.json"
-            manifest = Path(directory) / "manifest.json"
-            observed = Path(directory) / "preflight-input.json"
-            receipt.write_bytes(receipt_bytes)
-            manifest.write_bytes(manifest_bytes)
-            observed.write_bytes(encode(evidence))
-            command = [sys.executable, "-B", str(Path(__file__).with_name("preflight.py")),
-                       receipt, manifest, observed]
-            result = subprocess.run(command, capture_output=True, text=True, check=True)
-            self.assertEqual(result.stdout.strip(), "Offline input checks passed.")
-            self.assertEqual(result.stderr, "")
-            for payload, reason in ((b'{"action":"rollout","action":"rollback"}', "Duplicate field"),
-                                    (b"\xff", "Invalid UTF-8 JSON"),
-                                    (b" " * (64 * 1024 + 1), "exceeds 64 KiB"),
-                                    (b'"unrecognized-evidence"', "Invalid fields")):
-                with self.subTest(reason=reason):
-                    observed.write_bytes(payload)
-                    result = subprocess.run(command, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(reason, result.stderr)
-                    self.assertNotIn("unrecognized-evidence", result.stderr)
-                    self.assertEqual(result.stdout, "")
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_requires_exactly_one_main_branch_policy(self):
+        environment = dict(name="hosting-production", id=1,
+                           deployment_branch_policy=dict(protected_branches=False, custom_branch_policies=True))
+        for count, kind, name in [(1, "branch", "main"), (2, "branch", "main"), (1, "tag", "main"),
+                                  (1, "branch", "other")]:
+            policies = dict(total_count=count, branch_policies=[dict(type=kind, name=name)])
+            with patch.object(deploy, "execute", side_effect=[encode(environment), encode(policies)]):
+                if (count, kind, name) == (1, "branch", "main"):
+                    deploy.main_only("hosting-production")
+                else:
+                    with self.assertRaises(Refusal):
+                        deploy.main_only("hosting-production")

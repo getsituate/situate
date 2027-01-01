@@ -24,9 +24,9 @@ Activation copies new bytes into a content-addressed directory and atomically ch
 The [website workflow](../../../.github/workflows/deploy-website.yml) checks hosting readiness before building the latest `main` and again before publication. It sends the checked tree to `situate-website@state.getsituate.com`, not to the public load balancer.
 
 1. Restrict the `website-production` environment to protected `main`. On the state host, verify the dedicated `situate-website` account, [forced SSH command](website-ssh.sh) and [sudo policy](website.sudoers). The key must grant access only to the website receiver.
-2. Enroll a dedicated Ed25519 public key. For first enrollment, pass the public key without its comment on standard input to `sudo python3 /usr/local/lib/situate/website_content.py install-key`. Do not replace an existing key during a deployment.
+2. For a new receiver, pass a dedicated Ed25519 public key without its comment on standard input to `sudo python3 /usr/local/lib/situate/website_content.py install-key`. Do not replace an existing key during a deployment.
 3. In `website-production`, set the secret `WEBSITE_CONTENT_SSH_KEY` to the matching private key and the variable `WEBSITE_CONTENT_KNOWN_HOSTS` to the independently verified SSH host entry for `state.getsituate.com`.
-4. Review the build and the optional repository variable `SITUATE_POSTHOG_TOKEN`, which also affects macOS builds. Leave it unset to disable analytics. After [hosting activation](../blue-green/README.md#workflow-inputs), set the repository variable `WEBSITE_DEPLOY_ENABLED=true`.
+4. Review the build and the optional repository variable `SITUATE_POSTHOG_TOKEN`, which also affects macOS builds. Leave it unset to disable analytics. Require a successful [hosting operation](../blue-green/README.md#workflow-inputs) matching the desired inputs before publication.
 
 The receiver uses the existing volume and holds the state lock through HTTPS
 verification. A confirmed mismatch restores the previous website pointer.

@@ -3,7 +3,7 @@
 
 Status:: accepted
 Date:: 2026-11-20
-Implementation:: Workflow and offline verification; live delivery remains to be verified.
+Implementation:: In <<blue-green-deployment>>, delivery checks the successful rollout against the desired inputs and the revision on the state host. Live delivery remains to be verified.
 
 == Context
 

@@ -2,11 +2,11 @@
 
 [Blue-green hosting](blue-green/README.md) separates public traffic from storage. A Hetzner load balancer routes requests to the application hosts. The state host owns the publication and PostgreSQL volumes. Application updates move traffic, not data.
 
-The [migration](blue-green/README.md#before-switching-production) requires separate approval. Keep the DNS zone and both volumes protected from deletion. Manage registration, DNS, firewall rules and publisher access separately from deployments.
+Keep the DNS zone and both volumes protected from deletion. Manage registration, DNS, firewall rules and publisher access separately from deployments.
 
 ## DNS records
 
-After migration, point the apex A and AAAA records at the load balancer and `state.getsituate.com` at the state host for publisher SSH. Application rollouts change neither record. Hetzner maintains NS and SOA. Manage these records in the `getsituate.com` zone. Names are relative to the zone; `@` denotes the apex.
+Point the apex A and AAAA records at the load balancer and `state.getsituate.com` at the state host for publisher SSH. Application rollouts change neither record. Hetzner maintains NS and SOA. Manage these records in the `getsituate.com` zone. Names are relative to the zone; `@` denotes the apex.
 
 | Name                  | Type  | Target or purpose                                               | TTL (seconds) |
 | --------------------- | ----- | --------------------------------------------------------------- | ------------: |

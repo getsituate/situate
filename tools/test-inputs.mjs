@@ -399,7 +399,6 @@ const rules = {
     onboarding.test(file) ||
     capabilityCatalog.test(file) ||
     productionInfrastructure.test(file) ||
-    file.startsWith("infrastructure/backend/verify-target.") ||
     file === "client/workshop/src/ai/assets/providers/LICENSE.txt",
   "design-website-unit": (file) =>
     guideBuildInput(file) ||
@@ -407,6 +406,8 @@ const rules = {
     /^(?:website\/|infrastructure\/website\/|infrastructure\/production\/deploy(?:\.test)?\.mjs$)/.test(
       file,
     ) ||
+    file === "infrastructure/production/docker/nginx.conf" ||
+    file === "infrastructure/production/blue-green/state/compose.yaml" ||
     /^client\/package(?:-lock)?\.json$/.test(file),
   "design-contracts": (file) =>
     design.test(file) || requirements(file) || isPlainDocumentation(file),

@@ -2,21 +2,12 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const hosting = "infrastructure/production";
-const immutable = `${hosting}/immutable`;
-const scripts = ["bake", "state", "verify-boot", "website-ssh"].map(
-  (name) => `${immutable}/${name}.sh`,
-);
-const tests = [
-  "infrastructure/backend/verify-target.test.mjs",
-  `${hosting}/blue-green/deliver.test.mjs`,
-  ...["continuous-rollout", "hosting-deployment"].map(
-    (name) => `${hosting}/${name}.test.mjs`,
-  ),
-  ...["continuous-deploy", "enrollment", "hosting-inventory", "probe"].map(
-    (name) => `${immutable}/${name}.test.mjs`,
-  ),
-];
 const blueGreen = `${hosting}/blue-green`;
+const shared = `${hosting}/immutable`;
+const tests = [
+  `${hosting}/hosting-deployment.test.mjs`,
+  `${blueGreen}/deliver.test.mjs`,
+];
 const images = ["compose", "postgres"].flatMap((name) =>
   [
     ...readFileSync(`${blueGreen}/state/${name}.yaml`, "utf8").matchAll(
@@ -30,7 +21,7 @@ const commands = [
   ...(process.env.GITHUB_ACTIONS === "true"
     ? images.map((image) => ["docker", "pull", image])
     : []),
-  ...[immutable, blueGreen, `${blueGreen}/app`, `${blueGreen}/state`].map(
+  ...[shared, blueGreen, `${blueGreen}/app`, `${blueGreen}/state`].map(
     (directory) => [
       "python3",
       "-B",
@@ -47,13 +38,12 @@ const commands = [
     "--env-file",
     "/dev/null",
     "-f",
-    "infrastructure/backend/host/compose.yaml",
+    `${blueGreen}/app/compose.yaml`,
     "config",
     "--no-interpolate",
     "--quiet",
   ],
-  ["docker", "compose", "-f", `${immutable}/compose.yaml`, "config", "--quiet"],
-  ["shellcheck", ...scripts],
+  ["shellcheck", `${shared}/state.sh`, `${shared}/website-ssh.sh`],
 ];
 if (process.argv.length !== 2)
   throw new Error("Usage: node tools/hosting-checks.mjs");
