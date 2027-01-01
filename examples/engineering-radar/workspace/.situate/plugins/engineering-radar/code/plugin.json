@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 3,
+  "kind": "tool",
+  "id": "engineering-radar",
+  "name": "Engineering Radar",
+  "description": "Prepare Alex’s workday with a morning plan, draft replies, code reviews and meeting briefs.",
+  "platforms": ["macos"],
+  "deviceSetup": false,
+  "dependencies": [
+    "github",
+    "jira",
+    "slack",
+    "work-email",
+    "work-calendar",
+    "engineering-handbook"
+  ],
+  "serviceEntry": "service.js",
+  "uiEntry": "ui.js",
+  "exports": ["prepareMorning", "saveDay", "checkBoard", "refreshBoard"]
+}

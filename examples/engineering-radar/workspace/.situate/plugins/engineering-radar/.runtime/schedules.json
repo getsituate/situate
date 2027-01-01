@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "data": {
+    "morning-refresh": {
+      "definition": {
+        "id": "morning-refresh",
+        "title": "Refresh Engineering Radar",
+        "description": "Prepare the day’s plan and meeting briefs from my accounts, the Engineering Handbook and my notes.",
+        "rule": {
+          "kind": "weekly",
+          "time": "08:30",
+          "weekdays": [1, 2, 3, 4, 5]
+        },
+        "catchUp": "latest",
+        "action": { "kind": "export", "name": "refreshBoard", "args": {} }
+      },
+      "rule": {
+        "kind": "weekly",
+        "time": "08:30",
+        "weekdays": [1, 2, 3, 4, 5]
+      },
+      "paused": true,
+      "selected": {},
+      "epoch": "00000000-0000-4000-8000-000000000001"
+    }
+  }
+}

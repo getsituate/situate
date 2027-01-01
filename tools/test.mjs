@@ -148,6 +148,7 @@ export function affectedProjects(files) {
       affected.add("design");
     } else if (file.startsWith(".pi/")) affected.add("pi");
     else if (
+      file.startsWith("examples/engineering-radar/") ||
       file.startsWith("website/") ||
       file.startsWith("infrastructure/website/") ||
       file.startsWith("infrastructure/production/")
@@ -780,6 +781,7 @@ export function suiteInventory(files, host = process.platform) {
   );
 
   nodeTests("design-unit", "design", "unit", [
+    ...matching(/^examples\/engineering-radar\/[^/]+\.test\.mjs$/),
     "design/brand/bend/bend.test.cjs",
     "design/brand/bend/performance.test.cjs",
     "design/brand/bend/mini/mini.test.cjs",

@@ -1,0 +1,34 @@
+[
+  {
+    "id": "daily",
+    "title": "Daily standup",
+    "start": "09:00",
+    "end": "09:15",
+    "people": ["Sarah Chen", "Mina Ortiz", "Eli Park"],
+    "agenda": "Check progress on the sprint goal and flag dependencies."
+  },
+  {
+    "id": "architecture",
+    "title": "Architecture sync",
+    "start": "11:30",
+    "end": "12:00",
+    "people": ["Eli Park", "Ben Walsh"],
+    "agenda": "Agree on the sign-in migration and decide who can approve removing the old route."
+  },
+  {
+    "id": "refinement",
+    "title": "Sprint refinement",
+    "start": "14:30",
+    "end": "15:30",
+    "people": ["Sarah Chen", "Mina Ortiz", "Nora Reed"],
+    "agenda": "Agree on evidence for closing the checkout work before Friday’s demo."
+  },
+  {
+    "id": "one-on-one",
+    "title": "1:1 with Jordan",
+    "start": "16:00",
+    "end": "16:30",
+    "people": ["Jordan Lee"],
+    "agenda": "Talk through this week’s progress and the next step toward owning a release."
+  }
+]
