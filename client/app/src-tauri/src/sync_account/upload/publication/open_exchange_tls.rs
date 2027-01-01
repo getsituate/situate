@@ -1259,6 +1259,121 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_before_installing_the_first_chat_can_resume_it() {
+    first_chat_upgrade(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn upgrading_after_deleting_the_only_chat_does_not_restore_it() {
+    first_chat_upgrade(true).await;
+}
+
+async fn first_chat_upgrade(deleted: bool) {
+    use crate::sync_account::setup::exchange::{
+        INTERRUPT_BEFORE_CHAT_INSTALL, save_legacy_chat_intent,
+    };
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let root = source.root.path().canonicalize().unwrap();
+    let peer = source.copy_with_edits(|_| {});
+    let directory = root.join(".situate/conversations");
+    fs::remove_dir_all(&directory).unwrap();
+    let mut chain = GitChain::new(&s);
+    let (first, original) = chain.capture(&s, &source, 10);
+    let (added, units) = chain.capture(&s, &peer, 20);
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (_, pin) = link_creator(&s, &source, s.prefix.as_ref().unwrap(), &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_| panic!("a receive must not publish"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+
+    for interrupt in [true, false] {
+        let (result, ()) = tokio::join!(
+            async {
+                if interrupt && deleted {
+                    use crate::sync_account::setup::exchange::INTERRUPT_CHAT_COMMIT;
+                    INTERRUPT_CHAT_COMMIT.scope((), run()).await
+                } else if interrupt {
+                    INTERRUPT_BEFORE_CHAT_INSTALL.scope((), run()).await
+                } else {
+                    run().await
+                }
+            },
+            async {
+                s.identify(&mut tls).await;
+                s.send_log(&mut tls, Some(&added)).await;
+                retained(&mut tls, s.scope, &units, true).await;
+            }
+        );
+        if interrupt {
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            save_legacy_chat_intent(data, pin.scope);
+            if deleted {
+                Storage::open(&root, "reader")
+                    .unwrap()
+                    .delete_conversation("planning")
+                    .unwrap();
+                assert!(directory.is_dir());
+            } else {
+                assert!(!directory.exists());
+            }
+        } else if deleted {
+            assert!(matches!(result, Err(ExchangeError::ApplyInterrupted)));
+            assert!(!directory.join("planning").exists());
+            tls.stop().await;
+            return;
+        } else {
+            assert!(matches!(result.unwrap(), Exchange::ConversationIntegrated));
+        }
+    }
+    assert!(
+        Storage::open(&root, "reader")
+            .unwrap()
+            .read_conversation_metadata("planning")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        read_integrated(data, pin.scope)
+            .unwrap()
+            .unwrap()
+            .head
+            .revision,
+        [20; 32]
+    );
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn a_skipped_copy_deletion_reaches_an_unchanged_conversation_baseline() {
     let mut s = Scenario::new(false);
     let source = Source::new();

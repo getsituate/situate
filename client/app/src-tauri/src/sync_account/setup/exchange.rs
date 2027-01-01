@@ -652,9 +652,20 @@ async fn exchange_bound(
             MAX_STAGED_BYTES,
         )?)
     };
+    // Installing the first chat creates its directory. Deleting the last
+    // chat leaves that directory in place, so an uninitialized tree rules
+    // out both a previous installation and a later offline deletion.
+    let uninitialized = capture
+        .snapshot
+        .records
+        .conversations
+        .snapshot()
+        .is_some_and(|chats| !chats.initialized());
+    if uninitialized && state.unknown_chat_progress() {
+        state.completed_chats = Some(Vec::new());
+    }
     // Older clients used the same intent for additions and continuations.
-    // Retry only when the signed target reproduces the recorded result
-    // by updating a chat that still exists.
+    // Retry only if the signed target reproduces the recorded result.
     if let Some(intent) = state.resolution
         && intent.kind == ResolutionKind::ConversationAddition
         && local.conversations == intent.before.conversations
@@ -670,7 +681,7 @@ async fn exchange_bound(
                 .conversations,
             (intent.predecessor != incoming).then_some(intent.predecessor),
         )?
-        && step.updates_existing_chat()
+        && (step.updates_existing_chat() || (uninitialized && step.adds_chat()))
         && step.after == intent.after.conversations
     {
         state.resolution = None;

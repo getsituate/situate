@@ -48,6 +48,7 @@ pub struct ChatSnapshot {
     retained: Retained,
     objects: Arc<tempfile::TempDir>,
     backing: Option<Arc<(GitHistoryReader, Dir)>>,
+    initialized: bool,
     pub(crate) tree: Oid,
     pub(crate) verified: Arc<VerifiedChats>,
     pub(crate) identities: Arc<identities::Identities>,
@@ -468,6 +469,7 @@ impl ChatTrees {
             retained: self.retained.clone(),
             objects,
             backing,
+            initialized: root.is_some(),
             tree,
             verified: Arc::new(verified),
             identities: Arc::new(identities),
@@ -516,6 +518,10 @@ impl ChatSnapshot {
     pub(crate) fn has_draft(&self, wire: &str) -> io::Result<bool> {
         self.retained_chat(wire)?
             .map_or(Ok(false), |chat| chat.has_draft())
+    }
+
+    pub fn initialized(&self) -> bool {
+        self.initialized
     }
 
     pub fn digest(&self) -> [u8; 32] {
