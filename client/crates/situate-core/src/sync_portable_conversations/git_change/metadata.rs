@@ -63,7 +63,7 @@ pub(super) fn merge_title(
             } else {
                 remote
             };
-            return with_archive(repo, source, archived, None).map(Some);
+            return with_archive(repo, source, archived, None);
         }
     }
     let merge_record =
@@ -84,7 +84,6 @@ pub(super) fn merge_title(
                 archived,
                 (merged != *other).then_some(merged),
             )
-            .map(Some)
         };
     let base_history = history(base)?;
     // An edit reverted to the base still advances the revision. Keep the
@@ -100,7 +99,7 @@ pub(super) fn merge_title(
         }
     }
     if rename_only(&there, &here) && stream::git_tree::only_renames_since(repo, remote, local)? {
-        return with_archive(repo, local, archived, None).map(Some);
+        return with_archive(repo, local, archived, None);
     }
     for (tree, rename, continued, other) in [
         (local, &here, remote, &there),
@@ -149,7 +148,7 @@ pub(super) fn merge_title(
             merged.title.clone_from(&rename.title);
             merged.title_input.clone_from(&rename.title_input);
             if joined == continued {
-                return with_archive(repo, continued, archived, None).map(Some);
+                return with_archive(repo, continued, archived, None);
             }
             return merge_record(joined, other, merged);
         }
@@ -190,7 +189,7 @@ fn with_archive(
     transcript: Oid,
     archived: Oid,
     metadata: Option<ConversationMetadata>,
-) -> io::Result<Oid> {
+) -> io::Result<Option<Oid>> {
     let source = repo.find_tree(transcript).map_err(io::Error::other)?;
     let archive = repo.find_tree(archived).map_err(io::Error::other)?;
     let mut next = repo.treebuilder(Some(&source)).map_err(io::Error::other)?;
@@ -201,11 +200,13 @@ fn with_archive(
         next.remove("archive.json").map_err(io::Error::other)?;
     }
     if let Some(merged) = metadata {
-        let blob = repo
-            .blob(&serde_json::to_vec(&merged)?)
-            .map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(&merged)?;
+        if bytes.len() > crate::conversation_history::portable::MAX_METADATA {
+            return Ok(None);
+        }
+        let blob = repo.blob(&bytes).map_err(io::Error::other)?;
         next.insert("metadata.json", blob, 0o100644)
             .map_err(io::Error::other)?;
     }
-    next.write().map_err(io::Error::other)
+    next.write().map(Some).map_err(io::Error::other)
 }

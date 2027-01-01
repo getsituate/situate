@@ -1183,6 +1183,84 @@ fn an_already_published_copy_does_not_duplicate_the_same_local_edit() {
 }
 
 #[test]
+fn an_offline_continuation_advances_the_copy_of_the_published_turn() {
+    for another in [false, true] {
+        advance_published_copy(another);
+    }
+}
+
+fn advance_published_copy(another: bool) {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+    }
+    let writer = ChatTrees::default();
+    let peer = ChatTrees::default();
+    let base = writer.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    remote.delete_conversation(DEVELOPMENT).unwrap();
+    append_messages(&local, ["published".into()]);
+    let published = writer.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let preserve = step(&capture(&remote), &base, &published).unwrap();
+    let copy = preserve.copy_details().unwrap().0.to_owned();
+    preserve.install(&remote, &peer).unwrap();
+    let prior = if another {
+        append_messages(&local, ["later".into()]);
+        let later = writer.git_snapshot(&local, STREAM_LIMIT).unwrap();
+        step(&capture(&remote), &published, &later)
+            .unwrap()
+            .install(&remote, &peer)
+            .unwrap();
+        later
+    } else {
+        published.clone()
+    };
+    let target = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let repo = target.open().unwrap();
+    published.install(&repo).unwrap();
+    prior.install(&repo).unwrap();
+    append_messages(&local, ["offline".into()]);
+    for index in 0..3 {
+        let change = capture(&local)
+            .plan_batch(
+                repo.path(),
+                (prior.tree, [prior.tree, published.tree].into_iter()),
+                (target.tree, &target.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .expect("advance the published copy");
+        let done = change.complete;
+        assert!(done || index < 2);
+        change.install(&local, &writer).unwrap();
+        if done {
+            break;
+        }
+    }
+    let updated = capture(&local);
+    assert_eq!(updated.identities.wire(DEVELOPMENT), copy);
+    assert_eq!(
+        local
+            .read_conversation_metadata(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+            .selected_entry_id
+            .as_deref(),
+        Some("offline")
+    );
+    assert_eq!(local.list_conversations_for_navigation().unwrap().len(), 2);
+    direct(&target, &updated)
+        .unwrap()
+        .install(&remote, &peer)
+        .unwrap();
+    assert_eq!(capture(&remote).digest(), updated.digest());
+}
+
+#[test]
 fn a_published_copy_can_advance_before_the_original_editor_syncs() {
     receive_published_copy(false, false);
 }
@@ -2874,6 +2952,66 @@ fn with_older_alias(a: &Fixture) -> Storage {
     )
     .unwrap();
     local
+}
+
+#[test]
+fn an_oversized_merge_keeps_the_valid_title_and_draft_in_separate_chats() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    let limit = 1 << 20;
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                DEVELOPMENT,
+                "Short",
+                "Small".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, limit).unwrap();
+    right.git_snapshot(&remote, limit).unwrap();
+    let mut meta = local
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    let input = "a".repeat(65520 - serde_json::to_vec(&meta).unwrap().len());
+    meta.legacy_draft.as_mut().unwrap()["text"] = json!(input);
+    local
+        .update_conversation_metadata(&meta, meta.revision)
+        .unwrap();
+    let title = "Longer title ".repeat(10).trim().to_owned();
+    rename(&remote, DEVELOPMENT, &title);
+    let edited = left.git_snapshot(&local, limit).unwrap();
+    let renamed = right.git_snapshot(&remote, limit).unwrap();
+    for (store, here, there) in [(&local, &edited, &renamed), (&remote, &renamed, &edited)] {
+        let change = here
+            .plan_independent_tree(
+                there.open().unwrap().path(),
+                base.tree,
+                (there.tree, &there.verified),
+                &std::env::temp_dir(),
+                limit,
+            )
+            .unwrap()
+            .expect("retain the two valid versions");
+        let copy = change.copy_details().unwrap().0.to_owned();
+        change.install(store, &ChatTrees::default()).unwrap();
+        let mut records =
+            [DEVELOPMENT, copy.as_str()].map(|id| store.read_conversation(id).unwrap().unwrap());
+        records.sort_by_key(|r| r.draft.len());
+        assert_eq!(records[0].title, title);
+        assert_eq!(records[0].draft, "Small");
+        assert_eq!(records[1].title, "Short");
+        assert_eq!(records[1].draft, input);
+        ChatTrees::default().git_snapshot(store, limit).unwrap();
+    }
 }
 
 #[test]

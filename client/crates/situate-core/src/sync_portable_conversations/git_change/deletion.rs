@@ -243,14 +243,21 @@ pub(super) fn copy_sources(
     }
     // A published copy only needs a common source if we independently
     // preserved or deleted a version that the signed base does not contain.
+    let continued = |id: &str, current: Oid| {
+        target.get_name(id).is_none()
+            && prior
+                .and_then(|tree| tree.get_name(id))
+                .is_some_and(|old| old.id() != current)
+    };
     let counterpart = local.is_some_and(|tree| {
         tree.iter().any(|entry| {
             entry.name().is_ok_and(|id| {
-                may_have_tree_source(id)
-                    && prior.is_none_or(|tree| tree.get_name(id).is_none())
-                    && target
-                        .get_name(id)
-                        .is_none_or(|other| other.id() != entry.id())
+                continued(id, entry.id())
+                    || may_have_tree_source(id)
+                        && prior.is_none_or(|tree| tree.get_name(id).is_none())
+                        && target
+                            .get_name(id)
+                            .is_none_or(|other| other.id() != entry.id())
             })
         })
     });
@@ -279,7 +286,9 @@ pub(super) fn copy_sources(
         previous = Some(tree.id());
         for entry in tree.iter() {
             let id = entry.name().map_err(|_| invalid_bundle())?;
-            if local.is_some_and(|tree| tree.get_name(id).is_some())
+            if local
+                .and_then(|tree| tree.get_name(id))
+                .is_some_and(|here| !continued(id, here.id()))
                 || target.get_name(id).is_some()
             {
                 continue;
@@ -305,6 +314,14 @@ pub(super) fn equivalent_copies(
     publications: impl Iterator<Item = Oid>,
 ) -> io::Result<Option<(String, String)>> {
     let mut here = None;
+    if let Some(current) = local.and_then(|tree| tree.get_name(id))
+        && prior
+            .and_then(|tree| tree.get_name(id))
+            .is_some_and(|base| base.id() == original)
+        && stream::git_tree::retains_copy(repo, original, current.id())?
+    {
+        here = Some(id.to_owned());
+    }
     let mut there = None;
     let mut last = None;
     for version in std::iter::once(Ok(Some(original)))
