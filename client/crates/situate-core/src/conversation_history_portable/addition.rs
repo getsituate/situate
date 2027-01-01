@@ -139,7 +139,11 @@ pub(crate) fn history_extension(
                 } else {
                     one_sided && extends_rename(&mut old, &mut next, &before, &after)?
                 };
-                if !extends || !preserves_work(base, incoming, &id)? {
+                // With a verified prefix, only sibling rename receipts can
+                // extend the history without advancing the selected tip.
+                let detached_renames =
+                    prefix && before.selected_entry_id == after.selected_entry_id;
+                if !extends || !preserves_work(base, incoming, &id, detached_renames)? {
                     return Ok(None);
                 }
             }
@@ -318,7 +322,12 @@ pub(super) fn extends_selected_tip(
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bool> {
+fn preserves_work(
+    base: &Storage,
+    incoming: &Storage,
+    id: &str,
+    detached_renames: bool,
+) -> io::Result<bool> {
     let runtime = |storage: &Storage| {
         storage
             .read_conversation(id)
@@ -327,7 +336,9 @@ fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bo
             .ok_or_else(invalid)
     };
     let before = runtime(base)?;
-    if !before.pending.is_empty() {
+    if !before.pending.is_empty()
+        && (!detached_renames || before.pending != runtime(incoming)?.pending)
+    {
         return Ok(false);
     }
     let mut running = before.runs.iter().filter(|run| run.state == "running");

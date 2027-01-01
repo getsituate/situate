@@ -233,20 +233,7 @@ fn append_image_to(remote: &Storage, id: &str, tip: &str) -> String {
     image.id
 }
 
-#[test]
-fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
-    let a = Fixture::new();
-    let b = Fixture::new();
-    let local = a.storage();
-    let remote = b.storage();
-    for store in [&local, &remote] {
-        development_chat(store);
-        append_messages(store, ["start".into()]);
-    }
-    let left = ChatTrees::default();
-    let right = ChatTrees::default();
-    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
-    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+fn rename_garden(local: &Storage) -> crate::conversation_history::HistoryEntry {
     let action = crate::conversation_history::HistoryEntry::new(
         "rename-entry",
         Some("start".into()),
@@ -261,7 +248,82 @@ fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
             Some("rename-entry"),
         )
         .unwrap();
-    rename(&local, DEVELOPMENT, "My garden");
+    rename(local, DEVELOPMENT, "My garden");
+    action
+}
+
+#[test]
+fn the_author_of_a_queued_follow_up_can_receive_a_merged_rename() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let author = a.storage();
+    let editor = b.storage();
+    for store in [&author, &editor] {
+        development_chat(store);
+        append_messages(store, ["start".into()]);
+    }
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&author, STREAM_LIMIT).unwrap();
+    let queued = crate::conversation_history::HistoryEntry::new(
+        "queued",
+        Some("start".into()),
+        "message",
+        json!({
+            "message":{"role":"user","timestamp":2,"content":"Wait"},
+            "input":{"id":"input","kind":"followUp","state":"waiting","timestamp":2,
+                     "attachments":[],"references":[]}
+        }),
+    );
+    author
+        .append_conversation_entries(DEVELOPMENT, 1, &[queued], Some("queued"))
+        .unwrap();
+    let pending = || {
+        author
+            .read_conversation(DEVELOPMENT)
+            .unwrap()
+            .unwrap()
+            .runtime
+            .unwrap()
+            .pending
+    };
+    let original = pending();
+    assert_eq!(original.len(), 1);
+    let continued = peer.git_snapshot(&author, STREAM_LIMIT).unwrap();
+    rename_garden(&editor);
+    step(&capture(&editor), &base, &continued)
+        .expect("merge the rename with the queued input")
+        .install(&editor, &ChatTrees::default())
+        .unwrap();
+    let merged = capture(&editor);
+    continued.install(&merged.open().unwrap()).unwrap();
+    let receipt = step(&continued, &continued, &merged).expect("receive the merged rename");
+    assert!(receipt.complete && receipt.copy_details().is_none());
+    receipt.install(&author, &ChatTrees::default()).unwrap();
+    let record = author
+        .read_conversation_metadata(DEVELOPMENT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.title, "My garden");
+    assert_eq!(record.selected_entry_id.as_deref(), Some("queued"));
+    assert_eq!(pending(), original);
+    assert_eq!(capture(&author).digest(), merged.digest());
+}
+
+#[test]
+fn a_persisted_rename_action_merges_with_a_continuation_in_both_directions() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        development_chat(store);
+        append_messages(store, ["start".into()]);
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let action = rename_garden(&local);
     append_messages(&remote, ["one".into()]);
     append_image(&remote, "two");
     let renamed_branch = reconstruct_stream(
