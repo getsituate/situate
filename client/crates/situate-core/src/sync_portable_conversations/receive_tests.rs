@@ -1553,13 +1553,23 @@ fn skipping_a_copys_entire_lifetime_does_not_recreate_it_from_the_original() {
 
 #[test]
 fn a_skipped_publication_of_a_copy_still_delivers_its_deletion() {
-    for (edited, advanced) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (edited, advanced, skip_first) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
         let a = Fixture::new();
         let b = Fixture::new();
         let c = Fixture::new();
         let local = a.storage();
         let publisher = b.storage();
         let writer = c.storage();
+        let profile = tempfile::tempdir().unwrap();
+        let _device =
+            crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
         let peer = ChatTrees::default();
         let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
         rename(&writer, "retained", "Preserved");
@@ -1594,7 +1604,9 @@ fn a_skipped_publication_of_a_copy_still_delivers_its_deletion() {
                 repo.path(),
                 (
                     edit.tree,
-                    [latest.tree, published.tree, edit.tree, base.tree].into_iter(),
+                    [latest.tree, published.tree, edit.tree, base.tree]
+                        .into_iter()
+                        .filter(|tree| !skip_first || *tree != published.tree),
                 ),
                 (removed.tree, &removed.verified),
                 &std::env::temp_dir(),
@@ -2714,6 +2726,93 @@ fn a_newly_saved_draft_syncs_with_or_without_a_new_history_entry() {
             "Shortened"
         );
         assert_eq!(capture(&local).digest(), incoming.digest());
+    }
+}
+
+#[test]
+fn a_third_editor_does_not_restore_a_deleted_draft_fork() {
+    for different in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let c = Fixture::new();
+        let writer = a.storage();
+        let publisher = b.storage();
+        let local = c.storage();
+        let peer = ChatTrees::default();
+        for store in [&writer, &publisher, &local] {
+            store
+                .create_conversation_with_draft(
+                    "draft",
+                    "",
+                    "Base".into(),
+                    Default::default(),
+                    None,
+                    false,
+                )
+                .unwrap();
+        }
+        let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        let input = if different { "Other" } else { "Local" };
+        for (store, text) in [(&writer, "Remote"), (&publisher, "Local"), (&local, input)] {
+            let mut meta = store.read_conversation_metadata("draft").unwrap().unwrap();
+            meta.legacy_draft.as_mut().unwrap()["text"] = json!(text);
+            store
+                .update_conversation_metadata(&meta, meta.revision)
+                .unwrap();
+        }
+        let edit = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+        step(&capture(&publisher), &base, &edit)
+            .unwrap()
+            .install(&publisher, &ChatTrees::default())
+            .unwrap();
+        let published = capture(&publisher);
+        let copy = published.identities.wire("draft");
+        assert_ne!(copy, "draft");
+        publisher.delete_conversation("draft").unwrap();
+        let removed = capture(&publisher);
+        let repo = removed.open().unwrap();
+        for tree in [&base, &edit, &published] {
+            tree.install(&repo).unwrap();
+        }
+        let next = capture(&local)
+            .plan_batch(
+                repo.path(),
+                (
+                    base.tree,
+                    [published.tree, edit.tree, base.tree].into_iter(),
+                ),
+                (removed.tree, &removed.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.copy_details().is_some(), different);
+        next.install(&local, &ChatTrees::default()).unwrap();
+        let result = capture(&local);
+        assert!(!result.verified.contains(copy));
+        assert_eq!(
+            local
+                .read_conversation(result.identities.physical("draft"))
+                .unwrap()
+                .unwrap()
+                .draft,
+            "Remote"
+        );
+        if different {
+            assert_eq!(
+                local.read_conversation("draft").unwrap().unwrap().draft,
+                input
+            );
+        } else {
+            assert!(local.read_conversation("draft").unwrap().unwrap().revision > 1);
+            direct(&removed, &result)
+                .unwrap()
+                .install(&publisher, &ChatTrees::default())
+                .unwrap();
+            assert_eq!(capture(&publisher).digest(), result.digest());
+        }
     }
 }
 

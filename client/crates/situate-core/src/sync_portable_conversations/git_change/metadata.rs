@@ -41,6 +41,7 @@ pub(super) fn merge_title(
     local: Oid,
     remote: Oid,
     archived: Oid,
+    local_copy_deleted: bool,
 ) -> io::Result<Option<Oid>> {
     let old = read(repo, base)?;
     let here = read(repo, local)?;
@@ -85,6 +86,9 @@ pub(super) fn merge_title(
                 (merged != *other).then_some(merged),
             )
         };
+    if local_copy_deleted {
+        return merge_record(remote, &there, there.clone());
+    }
     let base_history = history(base)?;
     // An edit reverted to the base still advances the revision. Keep the
     // other side's changes, but never install them under an older revision.

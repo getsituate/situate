@@ -430,7 +430,8 @@ pub(super) fn preserved_continuation(
         }
         if let Some(archived) =
             merge_archive(repo, original, installed, next).map_err(io::Error::other)?
-            && let Some(merged) = metadata::merge_title(repo, original, installed, next, archived)?
+            && let Some(merged) =
+                metadata::merge_title(repo, original, installed, next, archived, false)?
         {
             return Ok(Some((copy, installed, merged, title)));
         }

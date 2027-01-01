@@ -840,6 +840,10 @@ fn next_chat(
                 ))
             };
             if effective_record(base)? == effective_record(survivor)?
+                || (skipped.contains_key(id)
+                    && snapshot
+                        .installed_copy(id)?
+                        .is_some_and(|digest| snapshot.verified.chat_digest(id) == Some(digest)))
                 || (remote.is_none()
                     && skipped_count > 0
                     && deletion::proposed_copy_was_deleted(
@@ -966,7 +970,18 @@ fn next_chat(
                     else {
                         return Ok(None);
                     };
-                    if let Some(merged) = metadata::merge_title(repo, base, here, there, next)? {
+                    let superseded = skipped_count > 0
+                        && metadata::different_inputs(repo, here, there)?
+                        && deletion::proposed_copy_was_deleted(
+                            repo,
+                            id,
+                            here,
+                            right.as_ref(),
+                            publications.clone().take(skipped_count),
+                        )?;
+                    if let Some(merged) =
+                        metadata::merge_title(repo, base, here, there, next, superseded)?
+                    {
                         one_sided = true;
                         Some(merged)
                     } else {
