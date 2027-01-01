@@ -1538,6 +1538,57 @@ test("a failed draft copy cannot overwrite the incoming input", async () => {
   ).toEqual(["Local edit", "Remote edit"]);
 });
 
+test("reverting to the original draft while saving a conflict keeps the latest edit", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "First edit";
+  const remote = ensure();
+  remote.record.draft = "Remote edit";
+  publish(remote);
+  let accept!: () => void;
+  mock.invoke.mockImplementationOnce(
+    (command, args) =>
+      new Promise((resolve) => {
+        accept = () => {
+          void native(command, args).then(resolve);
+        };
+      }),
+  );
+  const save = chat.saveDraft();
+  await flushPromises();
+  chat.state.draft = "Shared";
+  accept();
+  await save;
+  expect(chat.state.draft).toBe("Shared");
+  expect(ensure().record.draft).toBe("Shared");
+  expect(ensure("scope", "preserved").record.draft).toBe("Remote edit");
+});
+
+test("retrying a draft write does not preserve the pending local edit as a conflict", async () => {
+  ensure().record.draft = "Shared";
+  const chat = await ready();
+  chat.state.draft = "First edit";
+  let fail!: () => void;
+  mock.invoke.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = () => reject("storage unavailable");
+      }),
+  );
+  const save = chat.saveDraft();
+  await flushPromises();
+  chat.state.draft = "Latest edit";
+  fail();
+  await expect(save).rejects.toBe("storage unavailable");
+  await chat.retrySave();
+  const writes = actionCalls("draft");
+  expect(writes).toHaveLength(3);
+  expect(writes[1][1].actionId).toBe(writes[0][1].actionId);
+  expect(writes[2][1].action.preserveExpected).toBeUndefined();
+  expect(snapshots.size).toBe(1);
+  expect(ensure().record.draft).toBe("Latest edit");
+});
+
 test("typing during a draft action is saved against the newly acknowledged draft, not a stale record", async () => {
   const chat = await ready();
   chat.state.draft = "First";

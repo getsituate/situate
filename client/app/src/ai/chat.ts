@@ -129,7 +129,7 @@ interface Session {
   runtime: ConversationRuntime;
   client: NativeConversation;
   draftBase: ConversationInput;
-  writingDraft?: ConversationInput;
+  writingDraft?: { input: ConversationInput; version: number };
   retainInitialDraft?: boolean;
   recoveredDraft?: boolean;
   draftVersion: number;
@@ -959,6 +959,8 @@ export function workspaceChat(
     const local = input();
     const replaceDraft =
       !current.optimisticSubmit &&
+      (!current.writingDraft ||
+        current.writingDraft.version === current.draftVersion) &&
       (sameInput(local, current.draftBase) ||
         (current.submissionInput !== undefined &&
           current.submissionVersion === current.draftVersion &&
@@ -968,7 +970,7 @@ export function workspaceChat(
       !current.record ||
       replaceDraft ||
       sameInput(local, incoming) ||
-      (current.writingDraft && sameInput(current.writingDraft, incoming))
+      (current.writingDraft && sameInput(current.writingDraft.input, incoming))
     ) {
       current.draftBase = incoming;
     }
@@ -1386,7 +1388,7 @@ export function workspaceChat(
       );
     const retain =
       current.retainInitialDraft || (changedDuringEdit && !preserveExpected);
-    current.writingDraft = value;
+    current.writingDraft = { input: value, version: current.draftVersion };
     try {
       await current.client.action({
         version: 1,
@@ -1398,7 +1400,7 @@ export function workspaceChat(
       });
       current.retainInitialDraft = false;
     } finally {
-      current.writingDraft = undefined;
+      if (!current.client.hasUncertainAction) current.writingDraft = undefined;
     }
   }
   async function saveDraft(): Promise<void> {
@@ -2325,6 +2327,7 @@ export function workspaceChat(
       )
         await current.client.retry();
       if (current.client.snapshot) project(current.client.snapshot);
+      current.writingDraft = undefined;
       await saveDraft();
     },
     async abortAndWait() {
