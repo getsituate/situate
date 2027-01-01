@@ -533,6 +533,10 @@ impl Storage {
 
     pub(crate) fn confirm_conversation_creation(&self, id: &str) -> Result<(), String> {
         let _lock = self.lock_conversation(false)?;
+        self.confirm_creation_unlocked(id)
+    }
+
+    fn confirm_creation_unlocked(&self, id: &str) -> Result<(), String> {
         let root = self.conversations_directory(false)?.ok_or(CONFLICT)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         if metadata(&dir, id)?.is_none() {
@@ -670,8 +674,9 @@ impl Storage {
         let mut portable = draft.clone();
         references(&mut portable, &self.scope, true)?;
         #[cfg(any(target_vendor = "apple", windows))]
+        let lock = self.lock_conversation(false)?;
+        #[cfg(any(target_vendor = "apple", windows))]
         let ids = {
-            let _lock = self.lock_conversation(false)?;
             let dir = self.conversations_directory(false)?.ok_or(CONFLICT)?;
             portable::identities::for_directory(&dir).map_err(|_| INVALID)?
         };
@@ -699,28 +704,31 @@ impl Storage {
                     wire = copy_id(wire.as_bytes());
                     continue;
                 }
-                let mut initial = ConversationMetadata::new(&wire, "");
-                initial.legacy_draft = Some(portable.clone());
-                let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
-                let digest =
-                    portable::stream::initial_copy_digest(&wire, &metadata).map_err(|_| INVALID)?;
                 copy.id = ids.physical(&wire).to_owned();
-                let Some(existing) = self.read_conversation_metadata(&copy.id)? else {
-                    self.record_copy_base(&wire, || Ok(digest))?;
+                if ids.wire(&copy.id) != wire {
+                    wire = copy_id(wire.as_bytes());
+                    continue;
+                }
+                let Some(existing) = self.read_conversation_metadata_unlocked(&copy.id)? else {
+                    self.record_copy_base(&wire, || {
+                        let mut initial = ConversationMetadata::new(&wire, "");
+                        initial.legacy_draft = Some(portable.clone());
+                        let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
+                        portable::stream::initial_copy_digest(&wire, &metadata)
+                            .map_err(|_| INVALID.into())
+                    })?;
                     break copy.id.clone();
                 };
-                if existing != copy && !self.has_copy_base(&wire, digest)? {
-                    return Err(CONFLICT.into());
-                }
-                if existing.legacy_draft == copy.legacy_draft {
-                    self.confirm_conversation_creation(&copy.id)?;
+                // The first received version may already have a different title or input.
+                if existing.legacy_draft.as_ref() == Some(&portable) {
+                    self.confirm_creation_unlocked(&copy.id)?;
                     return Ok(copy.id);
                 }
-                // A receipt proves creation, not that the input is still there.
-                // Follow the same sequence on retries and on other devices.
                 wire = copy_id(wire.as_bytes());
             }
         };
+        #[cfg(any(target_vendor = "apple", windows))]
+        drop(lock);
         if let Err(error) = self.create_conversation_metadata(&copy) {
             if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {
                 return Err(error);

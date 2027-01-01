@@ -361,14 +361,6 @@ impl Storage {
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
-    pub(super) fn has_copy_base(&self, id: &str, digest: [u8; 32]) -> Result<bool, String> {
-        let Some(dir) = ConversationDevice::directory(&self.location, &self.dir)? else {
-            return Ok(false);
-        };
-        Ok(installed_copy(&dir, id)? == Some(digest))
-    }
-
-    #[cfg(any(target_vendor = "apple", windows))]
     pub(super) fn record_copy_base(
         &self,
         id: &str,

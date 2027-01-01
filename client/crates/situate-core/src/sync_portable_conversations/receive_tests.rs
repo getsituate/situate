@@ -2501,6 +2501,54 @@ fn receiving_an_offline_edit_after_deletion_does_not_visit_older_publications() 
 }
 
 #[test]
+fn a_copy_changed_before_its_first_publication_does_not_block_repeated_preservation() {
+    for changed_input in [false, true] {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        let profile = tempfile::tempdir().unwrap();
+        let _device =
+            crate::ai_storage::ConversationDevice::prepare(a.root.path(), profile.path()).unwrap();
+        let local = a.storage();
+        let remote = b.storage();
+        let peer = ChatTrees::default();
+        let base = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        let draft = json!({"text":"Shared","attachments":[],"references":[]});
+        let id = remote
+            .preserve_conversation_draft("retained", draft.clone())
+            .unwrap();
+        let mut copy = remote.read_conversation_metadata(&id).unwrap().unwrap();
+        copy.title = "My copy".into();
+        if changed_input {
+            copy.legacy_draft.as_mut().unwrap()["text"] = json!("Edited");
+        }
+        let edited = remote
+            .update_conversation_metadata(&copy, copy.revision)
+            .unwrap();
+        let published = peer.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+        step(&capture(&local), &base, &published)
+            .unwrap()
+            .install(&local, &ChatTrees::default())
+            .unwrap();
+        let preserve = || {
+            local
+                .preserve_conversation_draft("retained", draft.clone())
+                .unwrap()
+        };
+        let saved = preserve();
+        assert_eq!(saved != id, changed_input);
+        assert_eq!(preserve(), saved);
+        assert_eq!(
+            local.read_conversation(&saved).unwrap().unwrap().draft,
+            "Shared"
+        );
+        assert_eq!(
+            local.read_conversation_metadata(&id).unwrap().unwrap(),
+            edited
+        );
+    }
+}
+
+#[test]
 fn receiving_a_recovered_draft_does_not_visit_older_publications() {
     let a = Fixture::new();
     let b = Fixture::new();
