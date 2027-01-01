@@ -2123,6 +2123,7 @@ test("a recovered draft can be shortened after creation rejects its size", async
   await expect(saveChatDrafts("scope")).rejects.toThrow();
   recovered.state.draft = "Short";
   await recovered.retrySave();
+  expect(actionCalls("retryPersistence")).toEqual([]);
   expect(ensure("scope", id).record.draft).toBe("Short");
   expect(ensure("scope", id).record.title).toBe("");
   await expect(saveChatDrafts("scope")).resolves.toBeUndefined();

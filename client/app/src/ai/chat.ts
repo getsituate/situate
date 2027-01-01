@@ -2315,7 +2315,11 @@ export function workspaceChat(
       }
       await load();
       current.actionError = undefined;
-      await current.client.retry();
+      if (
+        current.client.hasUncertainAction ||
+        current.client.snapshot?.phase === "persistenceFailed"
+      )
+        await current.client.retry();
       if (current.client.snapshot) project(current.client.snapshot);
       await saveDraft();
     },

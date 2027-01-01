@@ -1894,6 +1894,30 @@ fn full_draft(reserve: usize) -> (Arc<Fixture>, String) {
 }
 
 #[tokio::test]
+async fn retrying_an_already_saved_full_draft_leaves_it_editable() {
+    let (host, input) = full_draft(0);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    let before = host.durable();
+    let saved = owner
+        .apply(
+            "retry".into(),
+            json!({"version":1,"type":"retryPersistence"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.record.revision, before.revision);
+    assert_eq!(saved.record.draft, input);
+    owner
+        .apply(
+            "edit".into(),
+            json!({"version":1,"type":"draft","expected":{"text":input},"input":{"text":"Short"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(host.durable().draft, "Short");
+}
+
+#[tokio::test]
 async fn a_rejected_rename_leaves_a_full_draft_editable_and_history_unchanged() {
     for reserve in [0, 100] {
         let (host, input) = full_draft(reserve);

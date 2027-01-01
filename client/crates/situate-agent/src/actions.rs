@@ -228,7 +228,11 @@ impl<H: Host> Owner<H> {
             _ => {}
         }
         if matches!(action, Action::RetryPersistence) {
-            self.retry_checkpoint().await?;
+            let failed = self.state.lock().await.snapshot.phase == Phase::PersistenceFailed;
+            let recovered = self.retry_checkpoint().await?;
+            if !failed {
+                return Ok(recovered);
+            }
             let mut state = self.state.lock().await;
             if !state
                 .snapshot
