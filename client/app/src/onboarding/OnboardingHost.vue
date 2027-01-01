@@ -267,6 +267,17 @@ async function initialize() {
   conversationId.value = restored?.id ?? null;
   ready.value = true;
 }
+let catalogUpdate: Promise<void> | undefined;
+async function reconcileCatalog() {
+  await catalogUpdate;
+  if (
+    alive &&
+    !busy.value &&
+    !modelSaving.value &&
+    status.value?.catalog?.source === "unknown"
+  )
+    await refreshSetupStatus();
+}
 async function refreshSetupStatus() {
   const previous = status.value;
   try {
@@ -556,7 +567,7 @@ onMounted(async () => {
         !busy.value &&
         !modelSaving.value
       )
-        void refreshSetupStatus();
+        catalogUpdate = refreshSetupStatus();
     },
   ).catch(() => undefined);
   if (alive) stopCatalogListener = stop;
@@ -759,6 +770,7 @@ defineExpose({ cancelAndWait, flush });
             :running="busy"
             :unsaved="!!chat?.state.unsaved"
             :select-model="selectSetupModel"
+            @catalog-refreshed="reconcileCatalog"
             @retry="refreshSetupStatus"
           />
         </div>

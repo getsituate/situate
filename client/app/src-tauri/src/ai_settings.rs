@@ -557,12 +557,7 @@ pub(super) fn load_connection_settings(
     keys: &impl KeyStore,
     connection_id: Option<&str>,
 ) -> Result<WorkspaceAiSettings, String> {
-    let bytes = match connection_id {
-        Some(id) => storage.load_connection(keys, id)?,
-        None => storage.load(keys)?,
-    }
-    .ok_or("native.ai.access.required")?;
-    let connection = decode_connection(&bytes)?;
+    let connection = connections::read(storage, keys, connection_id)?;
     initialize(
         storage,
         &connection.config,
@@ -588,13 +583,37 @@ fn settings_for_catalog(
     }
     Ok(current)
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ChatEdit {
+    Preserve,
+    ThinkingFor(String),
+}
+
 pub(super) fn save_current_settings(
     storage: &Storage,
     connection: &Connection,
-    next: WorkspaceAiSettings,
+    mut next: WorkspaceAiSettings,
+    chat_edit: Option<ChatEdit>,
 ) -> Result<WorkspaceAiSettings, String> {
     let catalog = discovery::catalog(connection);
     let previous = settings_for_catalog(storage, &connection.config, &catalog)?;
+    match chat_edit {
+        Some(ChatEdit::Preserve) => next.chat.clone_from(&previous.chat),
+        Some(ChatEdit::ThinkingFor(expected)) => {
+            let current = previous.chat.as_ref().ok_or(MODEL_ERROR)?;
+            let requested = next.chat.as_ref().ok_or(MODEL_ERROR)?;
+            let actual = if current.model == "recommended" {
+                recommendation(&connection.config, &catalog, "chat")?.model
+            } else {
+                current.model.clone()
+            };
+            if actual != expected || requested.model != current.model {
+                return Err("native.ai.model.selectionChanged".into());
+            }
+        }
+        None => {}
+    }
     for (choice, changed) in [
         (&next.chat, next.chat != previous.chat),
         (
@@ -635,12 +654,15 @@ pub async fn ai_settings_save(
     scope: String,
     settings: WorkspaceAiSettings,
     connection_id: Option<String>,
+    chat_edit: Option<ChatEdit>,
 ) -> Result<WorkspaceAiSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_preferences(&app, window.label(), &scope, |storage| {
+        let result = mutate_preferences(&app, window.label(), &scope, |storage| {
             let connection = load_connection_id(storage, &app, connection_id.as_deref())?;
-            save_current_settings(storage, &connection, settings)
-        })
+            save_current_settings(storage, &connection, settings, chat_edit)
+        });
+        notify_models_changed(&app, window.label(), &scope);
+        result
     })
     .await
     .map_err(|_| MODEL_ERROR.to_owned())?

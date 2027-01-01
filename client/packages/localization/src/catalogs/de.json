@@ -85,6 +85,7 @@
   "ai.connections.empty": "Verbinde einen Anbieter, um KI zu nutzen. Deine Notizen und Chats bleiben erhalten.",
   "ai.connections.selected": "Für diesen Workspace ausgewählt",
   "ai.connections.ready": "Verbunden",
+  "ai.connections.unverified": "Der Verbindungsstatus konnte nicht geprüft werden.",
   "ai.connections.signInNeeded": "Melde dich auf diesem Gerät an, um diese Verbindung zu nutzen.",
   "ai.connections.select": "Verbindung verwenden",
   "ai.connections.reconnect": "Erneut verbinden",

@@ -8,6 +8,7 @@ export interface ModelChoice {
   thinking: ThinkingLevel | "recommended";
   catalogRevision: string | null;
 }
+export type ChatEdit = "preserve" | { thinkingFor: string };
 export interface WorkspaceAiSettings {
   version: 1;
   chat: ModelChoice | null;
@@ -63,7 +64,10 @@ export function workspaceAiSettings(scope: string, connectionId?: string) {
       if (request === revision) state.loading = false;
     }
   }
-  async function save(settings: WorkspaceAiSettings): Promise<boolean> {
+  async function save(
+    settings: WorkspaceAiSettings,
+    chatEdit?: ChatEdit,
+  ): Promise<boolean> {
     if (state.saving || state.loading || state.error || !state.settings)
       return false;
     const request = ++revision;
@@ -71,6 +75,7 @@ export function workspaceAiSettings(scope: string, connectionId?: string) {
     try {
       const saved = await invoke<WorkspaceAiSettings>("ai_settings_save", {
         scope,
+        ...(chatEdit ? { chatEdit } : {}),
         ...(connectionId ? { connectionId } : {}),
         settings,
       });
@@ -106,7 +111,7 @@ type Service = {
   };
   readonly loadCompletion: Promise<void> | undefined;
   refresh(): Promise<void>;
-  save(settings: WorkspaceAiSettings): Promise<boolean>;
+  save(settings: WorkspaceAiSettings, chatEdit?: ChatEdit): Promise<boolean>;
 };
 const workspaces = new Map<string, Service>();
 export async function loadAiSettings(

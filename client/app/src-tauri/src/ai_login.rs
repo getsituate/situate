@@ -320,17 +320,6 @@ async fn browser_closed(
     }
 }
 
-pub(crate) fn login_storage(
-    app: &tauri::AppHandle,
-    location: &situate_core::workspaces::Location,
-) -> Result<Storage, String> {
-    // Login writes only to the device store. A workspace access guard could block status
-    // reads holding the session lease that the login needs to finish.
-    let storage = attach_device_store(app, open_workspace_storage(app, location)?)?;
-    recover_storage(&storage, &OsKeys(app.clone()))?;
-    Ok(storage)
-}
-
 async fn run(
     app: &tauri::AppHandle,
     window: &str,
@@ -353,7 +342,7 @@ async fn run(
     let port = listener.local_addr().map_err(|_| oauth::ERROR)?.port();
     let preparation_app = app.clone();
     let preparation = tauri::async_runtime::spawn_blocking(move || {
-        let storage = login_storage(&preparation_app, &location)?;
+        let storage = credential_storage(&preparation_app, &location)?;
         let lock = storage.lock_credentials()?;
         let (config, replacing) = connections::prepare_config(&storage, config)?;
         let previous = if replacing {
@@ -381,7 +370,7 @@ async fn run(
     let mut browser_response = None;
     let operation = async {
         oauth::checkpoint(diagnostic, "callback_wait");
-        let (callback, response) = authorization.listen(listener, language).await?;
+        let (callback, response) = authorization.listen(listener, language, diagnostic).await?;
         browser_response = Some(response);
         oauth::checkpoint(diagnostic, "callback_received");
         let credential = authorization
@@ -410,30 +399,33 @@ async fn run(
     })?;
     oauth::checkpoint(diagnostic, "persist_connection");
     let save_app = app.clone();
+    let save_scope = scope.to_owned();
     let status = observe_login_join(
         tauri::async_runtime::spawn_blocking(move || {
             let _lock = lock;
             let mut connection = Connection {
+                catalog_key: None,
                 catalog: None,
                 config,
                 key: String::new(),
                 oauth: Some(credential),
             };
-            connections::save(&storage, &save_app, &connection, replacing)?;
+            connections::save(
+                &storage,
+                &OsKeys(save_app.clone()),
+                &save_app.state::<Ai>(),
+                &save_scope,
+                &mut connection,
+                replacing,
+            )?;
             discovery::finish_setup(&storage, &save_app, &mut connection)
         })
         .await,
         diagnostic,
-    )
-    .map_err(|_| KEY_ERROR)??;
+    );
+    notify_models_changed(app, window, scope);
+    let status = status.map_err(|_| KEY_ERROR)??;
     oauth::checkpoint(diagnostic, "connection_ready");
-    app.state::<Ai>().clear_rejected(
-        scope,
-        status
-            .config
-            .as_ref()
-            .and_then(|config| config.connection_id.as_deref()),
-    )?;
     if let Some(response) = browser_response {
         response
             .complete(

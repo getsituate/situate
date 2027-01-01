@@ -231,5 +231,12 @@ test("an unavailable stored model stays visible and blocks Send until another mo
     (await calls(page))
       .filter((call) => call.command === "ai_select_conversation_model")
       .map((call) => call.args),
-  ).toEqual([{ scope: "garden", conversation: "legacy", model: "gpt-4.1" }]);
+  ).toEqual([
+    {
+      scope: "garden",
+      conversation: "legacy",
+      connectionId: "connection-1",
+      model: "gpt-4.1",
+    },
+  ]);
 });

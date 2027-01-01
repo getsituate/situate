@@ -539,7 +539,7 @@ pub(crate) fn mobile_smoke_shell_close_ready() -> Result<bool, String> {
 }
 
 fn check_login_coordination(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
-    let storage = crate::ai::login::login_storage(app, location)?;
+    let storage = crate::ai::credential_storage(app, location)?;
     let _credentials = storage.lock_credentials()?;
     let (send, receive) = std::sync::mpsc::channel();
     let (app, location) = (app.clone(), location.clone());

@@ -45,7 +45,11 @@ const props = withDefaults(
   }>(),
   { allowInheritance: true },
 );
-const emit = defineEmits<{ retry: []; "focus-draft": [] }>();
+const emit = defineEmits<{
+  retry: [];
+  "focus-draft": [];
+  "catalog-refreshed": [];
+}>();
 const service = computed(() =>
   props.workspaceScope && props.status?.config
     ? workspaceAiSettings(
@@ -273,6 +277,7 @@ const committing = ref(false),
 const pending = ref<{
   kind: "model" | "thinking";
   value: string | null;
+  model: string;
 } | null>(null);
 const discoveryError = ref<unknown>("");
 watch(
@@ -283,7 +288,12 @@ watch(
     () => props.selectionUncertain,
   ],
   ([choice, status, error, uncertain]) => {
-    if (!choice || !status || error || uncertain) return;
+    if (!choice || !status) return;
+    if (choice.kind === "thinking" && choice.model !== status.selectedModel) {
+      pending.value = null;
+      return;
+    }
+    if (error || uncertain) return;
     const preference =
       choice.kind === "model"
         ? status.modelPreference
@@ -361,6 +371,7 @@ async function choose(
   )
     return;
   const request = revision;
+  const choice = { kind, value, model: selected.value };
   committing.value = true;
   dialog.value?.close();
   emit("focus-draft");
@@ -369,10 +380,9 @@ async function choose(
       kind === "model"
         ? await props.selectModel(value)
         : await props.selectThinking?.(value);
-    if (alive && request === revision)
-      pending.value = saved ? null : { kind, value };
+    if (alive && request === revision) pending.value = saved ? null : choice;
   } catch {
-    if (alive && request === revision) pending.value = { kind, value };
+    if (alive && request === revision) pending.value = choice;
   } finally {
     if (alive) committing.value = false;
   }
@@ -410,7 +420,12 @@ async function retry(): Promise<void> {
         props.workspaceScope,
         props.status?.config?.connectionId,
       );
-      if (alive && request === revision) emit("retry");
+      if (
+        alive &&
+        request === revision &&
+        props.status?.catalog?.source === "unknown"
+      )
+        emit("catalog-refreshed");
     } catch (reason) {
       if (alive && request === revision) discoveryError.value = reason;
     } finally {

@@ -20,6 +20,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     command === "model_failure_snapshot" ? false : defaultAiSettings(),
   ),
 }));
+vi.mock("../window-events", () => ({
+  listenInWindow: async () => vi.fn(),
+}));
 vi.mock("../ai/api", async (original) => ({
   ...(await original<typeof import("../ai/api")>()),
   getStatus: vi.fn(async () => ({

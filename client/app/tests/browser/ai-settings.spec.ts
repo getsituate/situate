@@ -195,7 +195,14 @@ for (const width of [375, 1440]) {
       calls
         .filter((call) => call.command === "ai_select_conversation_model")
         .map((call) => call.args),
-    ).toEqual([{ scope: "garden", conversation: "legacy", model: "gpt-5.4" }]);
+    ).toEqual([
+      {
+        scope: "garden",
+        conversation: "legacy",
+        connectionId: "connection-1",
+        model: "gpt-5.4",
+      },
+    ]);
     expect(
       calls
         .filter((call) => call.command === "ai_settings_save")

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chatgpt-sign-in-renewal",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chatgpt-sign-in-renewal",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "ChatGPT connection status",
+          "paragraphs": [
+            "If Situate can’t renew your ChatGPT sign-in, AI & models now shows the problem instead of “Connected”. Bug reports include recognized sign-in error codes."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chatgpt-sign-in-renewal",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Verbindungsstatus für ChatGPT",
+          "paragraphs": [
+            "Wenn Situate deine ChatGPT-Anmeldung nicht verlängern kann, zeigt „KI & Modelle“ jetzt das Problem statt „Verbunden“ an. Fehlerberichte enthalten erkannte Fehlercodes der Anmeldung."
+          ]
+        }
+      ]
+    }
+  }
+}

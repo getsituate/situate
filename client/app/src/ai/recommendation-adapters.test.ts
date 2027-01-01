@@ -42,6 +42,7 @@ const scenarios = [
 for (const scenario of scenarios) {
   const config: Config = {
     provider: scenario.provider,
+    connectionId: "work",
     endpoint: null,
     auth: "api_key",
   };
@@ -72,8 +73,14 @@ for (const scenario of scenarios) {
         modelError: null,
         reason: null,
       });
-      await selectConversationModel("workspace", "conversation", scenario.id);
-      await selectConversationThinking("workspace", "conversation", thinking);
+      await selectConversationModel("workspace", "conversation", {
+        connectionId: "work",
+        model: scenario.id,
+      });
+      await selectConversationThinking("workspace", "conversation", thinking, {
+        connectionId: "work",
+        model: scenario.id,
+      });
       expect(await getStatus("workspace", "conversation")).toMatchObject({
         config,
         selectedModel: scenario.id,
@@ -85,12 +92,18 @@ for (const scenario of scenarios) {
           {
             scope: "workspace",
             conversation: "conversation",
+            connectionId: "work",
             model: scenario.id,
           },
         ],
         [
           "ai_select_conversation_thinking",
-          { scope: "workspace", conversation: "conversation", thinking },
+          {
+            scope: "workspace",
+            conversation: "conversation",
+            thinking,
+            expected: { connectionId: "work", model: scenario.id },
+          },
         ],
         ["ai_status", { scope: "workspace", conversation: "conversation" }],
       ]);
