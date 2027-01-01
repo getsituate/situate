@@ -68,9 +68,18 @@ test.each([
     { scope: "workspace", conversation: "chat", model: null },
   ],
   [
-    () => selectConversationThinking("workspace", "chat", "high"),
+    () =>
+      selectConversationThinking("workspace", "chat", "high", {
+        connectionId: "work",
+        model: "chosen",
+      }),
     "ai_select_conversation_thinking",
-    { scope: "workspace", conversation: "chat", thinking: "high" },
+    {
+      scope: "workspace",
+      conversation: "chat",
+      thinking: "high",
+      expected: { connectionId: "work", model: "chosen" },
+    },
   ],
   [
     () => selectChatModel("workspace", "chosen"),

@@ -103,25 +103,12 @@ pub(super) async fn execute(
         }
     };
     state.finish_request(&request.key, &request.run_id, &request.request_id)?;
-    if result.as_ref().is_err_and(|error| error == REJECTED)
-        && let Ok(mut rejected) = state.rejected.lock()
-        && let Some(connection) = state
-            .active
-            .lock()
-            .ok()
-            .and_then(|runs| runs.get(&request.key).and_then(|run| run.choice.clone()))
-            .and_then(|choice| choice.connection.connection_id)
-    {
-        rejected.insert((context.scope.clone(), connection));
-    }
     if let Some(diagnostic) = diagnostic {
         diagnostic.model_result(&result);
     }
     result
 }
 
-// A queued snapshot can already be waiting for iOS file coordination when
-// the runtime polls the result. Only credential rotation needs continued access.
 pub(super) fn rotation_access(
     connection: &Connection,
     lock: situate_core::ai_storage::StorageLock,
@@ -169,7 +156,7 @@ async fn execute_admitted(
                 if prepared_token.is_cancelled() {
                     return Err("native.ai.response.stopped".into());
                 }
-                let storage = storage(&prepared_context.app, location)?;
+                let storage = credential_storage(&prepared_context.app, location)?;
                 let lock = storage.lock_credentials()?;
                 let connection = load_connection_for_use(
                     &storage,
@@ -184,11 +171,18 @@ async fn execute_admitted(
         })
         .await?;
     let connection = match rotation {
-        Some((_lock, storage)) => {
-            refresh(context, storage, connection, token.clone(), diagnostic).await?
+        Some((lock, storage)) => {
+            let result = refresh(context, storage, connection, token.clone(), diagnostic).await;
+            let renewed = publish_renewal(lock, || result, |_| access_changed(context))?;
+            discovery::check_after_renewal(context, &renewed);
+            renewed
         }
         None => connection,
     };
+    let credential = connection.credential_fingerprint();
+    let generation = state
+        .access_state(&context.scope, choice.connection.connection_id.as_deref())?
+        .generation;
     drop(gate);
     context.validate()?;
     if token.is_cancelled() {
@@ -291,6 +285,12 @@ async fn execute_admitted(
         }
     };
     if let Err(error) = &result {
+        if error == REJECTED
+            && let Some(id) = choice.connection.connection_id.as_deref()
+            && state.reject_request(&context.scope, id, generation, credential)?
+        {
+            access_changed(context);
+        }
         if !token.is_cancelled() {
             if let (Some(diagnostic), Some(code)) = (diagnostic, assembler.provider_code) {
                 diagnostic.provider_failure(code);
@@ -352,48 +352,204 @@ impl StreamTiming {
     }
 }
 
+fn access_changed(context: &Context) {
+    notify_models_changed(&context.app, &context.window, &context.scope);
+}
+
+pub(super) fn publish_renewal<T>(
+    lock: situate_core::ai_storage::StorageLock,
+    finish: impl FnOnce() -> T,
+    notify: impl FnOnce(&T),
+) -> T {
+    // A status read may need the lock for journal recovery.
+    drop(lock);
+    let result = finish();
+    notify(&result);
+    result
+}
+
+impl Ai {
+    pub(super) async fn renew_access(
+        &self,
+        scope: &str,
+        id: &str,
+        renew: impl Future<Output = Result<Connection, String>>,
+    ) -> Result<Connection, String> {
+        let key = (scope.to_owned(), id.to_owned());
+        let renewal = Arc::new(());
+        {
+            let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+            let state = states.entry(key.clone()).or_default();
+            // Only a live request can distinguish its pending marker from an interrupted rotation.
+            state.renewal = Arc::downgrade(&renewal);
+        }
+        let result = renew.await;
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states.entry(key).or_default();
+        drop(renewal);
+        state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
+        if result.is_ok() {
+            state.issue = None;
+        }
+        match result {
+            Err(error) if error == crate::openai_oauth::ERROR => Err(REFRESH_FAILED.into()),
+            other => other,
+        }
+    }
+}
+
+pub(super) fn begin_rotation(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    connection: &mut Connection,
+) -> Result<CredentialSnapshot, String> {
+    connection.check_renewal()?;
+    let snapshot = credential_snapshot(storage, connection, keys)?;
+    if connection.catalog_key.is_none() {
+        connections::migrate_catalog(storage, connection)?;
+    }
+    // Journal recovery can only publish a retryable grant. Arm it once cleanup has finished.
+    use crate::openai_oauth::RefreshBlock;
+    let previous = connection
+        .oauth
+        .as_mut()
+        .ok_or(KEY_ERROR)?
+        .refresh_block
+        .replace(RefreshBlock::Retryable);
+    let prepared = connection.encoded()?;
+    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = Some(RefreshBlock::Unconfirmed);
+    let marker = connection.encoded()?;
+    connection.oauth.as_mut().ok_or(KEY_ERROR)?.refresh_block = previous;
+    storage.prepare_connection_refresh(
+        keys,
+        &snapshot.manifest,
+        &snapshot.record,
+        &prepared,
+        &marker,
+    )?;
+    Ok(snapshot)
+}
+
+pub(super) fn finish_rotation(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    snapshot: CredentialSnapshot,
+    mut connection: Connection,
+    result: Result<crate::openai_oauth::Credential, String>,
+) -> Result<Connection, String> {
+    let outcome = match result {
+        Ok(grant) => {
+            connection.oauth = Some(grant);
+            Ok(())
+        }
+        Err(error) if error == REFRESH_UNCONFIRMED => return Err(error),
+        Err(error) => {
+            use crate::openai_oauth::RefreshBlock;
+            let grant = connection.oauth.as_mut().ok_or(KEY_ERROR)?;
+            grant.refresh_block = match error.as_str() {
+                REJECTED => Some(RefreshBlock::Rejected),
+                "native.ai.response.stopped" => grant.refresh_block,
+                _ => Some(RefreshBlock::Retryable),
+            };
+            Err(error)
+        }
+    };
+    let bytes = connection.encoded()?;
+    save_rotated_credentials(storage, keys, &snapshot, &bytes)?;
+    outcome.map(|()| connection)
+}
+
+pub(super) trait RotationScope {
+    fn validate_dispatch(&self) -> Result<(), String>;
+
+    async fn with_storage<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String>;
+}
+
+impl RotationScope for Context {
+    fn validate_dispatch(&self) -> Result<(), String> {
+        self.validate()
+    }
+
+    async fn with_storage<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let context = self.clone();
+        self.blocking(move || context.with_location(|_| operation()))
+            .await
+    }
+}
+
 pub(super) async fn refresh(
     context: &Context,
     storage: Storage,
-    mut connection: Connection,
+    connection: Connection,
     token: CancellationToken,
     diagnostic: Option<&crate::diagnostics::Operation>,
 ) -> Result<Connection, String> {
-    let needs_refresh = connection.oauth.as_ref().is_some_and(|c| c.expired());
-    if needs_refresh {
+    refresh_with(
+        context,
+        (&context.app.state::<Ai>(), &context.scope),
+        storage,
+        connection,
+        token,
+        OsKeys(context.app.clone()),
+        |old, cancel| async move { crate::openai_oauth::refresh(&old, &cancel, diagnostic).await },
+    )
+    .await
+}
+
+pub(super) async fn refresh_with<Fut>(
+    context: &impl RotationScope,
+    (state, scope): (&Ai, &str),
+    storage: Storage,
+    mut connection: Connection,
+    token: CancellationToken,
+    keys: impl KeyStore + Send + 'static,
+    dispatch: impl FnOnce(crate::openai_oauth::Credential, CancellationToken) -> Fut,
+) -> Result<Connection, String>
+where
+    Fut: Future<Output = Result<crate::openai_oauth::Credential, String>>,
+{
+    let Some(old) = connection.oauth.clone().filter(|c| c.expired()) else {
+        return Ok(connection);
+    };
+    let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;
+    let renew = async {
         if token.is_cancelled() {
             return Err("native.ai.response.stopped".into());
         }
-        let keys = OsKeys(context.app.clone());
-        let prepared_context = context.clone();
-        let (storage, authenticated, keys, expected) = context
-            .blocking(move || {
-                prepared_context.validate()?;
-                let expected = credential_snapshot(&storage, &connection, &keys)?;
+        let credential = connection.credential_fingerprint();
+        let prepared = context
+            .with_storage(move || {
+                let expected = begin_rotation(&storage, &keys, &mut connection)?;
                 Ok((storage, connection, keys, expected))
             })
-            .await?;
-        connection = authenticated;
-        context.validate()?;
-        if token.is_cancelled() {
-            return Err("native.ai.response.stopped".into());
+            .await;
+        // Only preparation can fail before a durable renewal state exists.
+        if prepared.is_err() {
+            let mut states = state.access.lock().map_err(|_| NETWORK_ERROR)?;
+            let access = states.entry((scope.into(), id.clone())).or_default();
+            if access.issue != Some(AccessIssue::RequestRejected(credential)) {
+                access.issue = Some(AccessIssue::PreparationFailed(credential));
+            }
         }
+        let (storage, connection, keys, expected) = prepared?;
         // Rotating credentials must be retained even when Stop arrives after dispatch.
-        if let Some(old) = connection.oauth.clone() {
-            connection.oauth = Some(
-                crate::openai_oauth::refresh(&old, &CancellationToken::new(), diagnostic).await?,
-            );
-        }
-        let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
-        let save_context = context.clone();
+        let result = if token.is_cancelled() {
+            Err("native.ai.response.stopped".into())
+        } else {
+            context.validate_dispatch()?;
+            dispatch(old, CancellationToken::new()).await
+        };
         context
-            .blocking(move || {
-                save_context
-                    .with_location(|_| save_rotated_credentials(&storage, &keys, expected, &bytes))
-            })
-            .await?;
-    }
-    Ok(connection)
+            .with_storage(move || finish_rotation(&storage, &keys, expected, connection, result))
+            .await
+    };
+    state.renew_access(scope, &id, renew).await
 }
 
 #[cfg(test)]
@@ -409,6 +565,7 @@ mod tests {
             ("native.ai.protocol.incompleteStream", "incomplete_stream"),
             ("native.ai.protocol.invalidData", "invalid_response"),
             ("native.ai.access.keyStorage", "credential_unavailable"),
+            ("native.ai.request.refreshFailed", "token_refresh_failed"),
             ("PRIVATE_MESSAGE", "unknown"),
         ] {
             let capture = Capture::new();

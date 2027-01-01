@@ -300,7 +300,8 @@ describe("workspace view host", () => {
     await openNavigation(wrapper);
     await wrapper.get(".settings-action").trigger("click");
     await settleViews();
-    await wrapper.get('[data-action="manage-plugins"]').trigger("click");
+    await openNavigation(wrapper);
+    await wrapper.get(".plugins-action").trigger("click");
     await settleViews();
     return wrapper.getComponent(managementStub);
   }
@@ -771,7 +772,7 @@ describe("workspace view host", () => {
       ),
     ).toEqual([{ kind: "empty" }]);
   });
-  it("opens Plugins from Settings in the active pane and restores each previous view", async () => {
+  it("switches from Settings to Plugins via the sidebar and restores each previous view", async () => {
     const wrapper = await mountHost();
     const management = await openManagement(wrapper);
     expect(management.props("scope")).toBe("garden");

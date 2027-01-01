@@ -6,6 +6,269 @@ mod ios_associations;
 use std::cell::{Cell, RefCell};
 
 thread_local! { pub(super) static FAIL_MANIFEST: Cell<bool> = const { Cell::new(false) }; }
+fn catalog_path(storage: &Storage, id: &str) -> std::path::PathBuf {
+    let workspace = storage.workspace_identity().unwrap();
+    storage
+        .device()
+        .unwrap()
+        .location
+        .join(format!("catalog-v1-{workspace}-{id}"))
+}
+
+#[test]
+fn catalog_survives_reopen_renewal_and_rename_without_exposing_its_key() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let storage = open(ws.path(), device.path());
+    let account = id();
+    let key = CatalogKey::new().unwrap();
+    let encoded = serde_json::to_value(&key).unwrap();
+    assert_eq!(encoded.as_str().unwrap().len(), 43);
+    assert!(serde_json::from_str::<CatalogKey>(r#""short""#).is_err());
+    let config = config(&account, None);
+    let mut secret = serde_json::json!({"config":config,"catalogKey":encoded,"key":"initial"});
+    storage
+        .save_connection(
+            &keys,
+            &account,
+            config,
+            &serde_json::to_vec(&secret).unwrap(),
+            false,
+        )
+        .unwrap();
+    let reads = keys.gets.get();
+    let data = b"private catalog observation";
+    storage
+        .save_connection_catalog(&account, &key, data)
+        .unwrap();
+    assert!(
+        storage
+            .load_connection_catalog(&account, &CatalogKey::new().unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        *storage
+            .load_connection_catalog(&account, &key)
+            .unwrap()
+            .unwrap(),
+        data
+    );
+    assert_eq!(keys.gets.get(), reads);
+    for entry in std::fs::read_dir(device.path()).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!bytes.windows(data.len()).any(|w| w == data));
+        assert!(!String::from_utf8_lossy(&bytes).contains(encoded.as_str().unwrap()));
+    }
+    let manifest = storage.connection_manifest().unwrap().unwrap();
+    secret["key"] = "renewed".into();
+    storage
+        .refresh_connection(
+            &keys,
+            &manifest,
+            &manifest.connections[0],
+            &serde_json::to_vec(&secret).unwrap(),
+        )
+        .unwrap();
+    storage.rename_connection(&keys, &account, "Work").unwrap();
+    let reopened = open(ws.path(), device.path());
+    let saved: Value =
+        serde_json::from_slice(&reopened.load_connection(&keys, &account).unwrap().unwrap())
+            .unwrap();
+    let restored = serde_json::from_value(saved["catalogKey"].clone()).unwrap();
+    assert_eq!(
+        *reopened
+            .load_connection_catalog(&account, &restored)
+            .unwrap()
+            .unwrap(),
+        data
+    );
+    reopened.forget_connection(&keys, &account).unwrap();
+    assert!(
+        reopened
+            .load_connection_catalog(&account, &key)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn reconnect_misses_the_previous_catalog_and_replaces_it_after_publication() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let storage = open(ws.path(), device.path());
+    let account = id();
+    let old = CatalogKey::new().unwrap();
+    let new = CatalogKey::new().unwrap();
+    let _lease = storage.lock_credentials().unwrap();
+    save(&storage, &keys, &account, None, "legacy", false);
+    storage
+        .save_connection_catalog(&account, &old, b"original")
+        .unwrap();
+    let config = config(&account, None);
+    let publish = |key: &CatalogKey| {
+        let secret = serde_json::json!({"config":config,"catalogKey":key});
+        storage
+            .save_connection(
+                &keys,
+                &account,
+                config.clone(),
+                &serde_json::to_vec(&secret).unwrap(),
+                true,
+            )
+            .unwrap();
+    };
+    publish(&old);
+    assert_eq!(
+        *storage
+            .load_connection_catalog(&account, &old)
+            .unwrap()
+            .unwrap(),
+        b"original"
+    );
+    publish(&new);
+    assert!(
+        storage
+            .load_connection_catalog(&account, &new)
+            .unwrap()
+            .is_none()
+    );
+    storage
+        .save_connection_catalog(&account, &new, b"replacement")
+        .unwrap();
+    assert!(
+        storage
+            .load_connection_catalog(&account, &old)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        *storage
+            .load_connection_catalog(&account, &new)
+            .unwrap()
+            .unwrap(),
+        b"replacement"
+    );
+    storage.remove_connection(&keys, Some(&account)).unwrap();
+    assert!(!catalog_path(&storage, &account).exists());
+    assert!(storage.load_connection_catalog(&account, &new).is_err());
+}
+
+#[test]
+fn inaccessible_catalog_cleanup_does_not_hold_the_publication_journal() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let storage = open(ws.path(), device.path());
+    let first = id();
+    let other = id();
+    save(&storage, &keys, &first, None, "first", false);
+    save(&storage, &keys, &other, None, "other", false);
+    std::fs::create_dir(catalog_path(&storage, &first)).unwrap();
+    storage.forget_connection(&keys, &first).unwrap();
+    assert!(storage.load_connection(&keys, &first).unwrap().is_none());
+    storage.remove_connection(&keys, Some(&first)).unwrap();
+    let reopened = open(ws.path(), device.path());
+    reopened.recover_connection_publication(&keys).unwrap();
+    assert!(!reopened.has_pending_connection_publication().unwrap());
+    assert!(reopened.load_connection(&keys, &other).unwrap().is_some());
+}
+
+#[test]
+fn discarded_removal_cleans_the_catalog_after_the_manifest_was_published() {
+    for remove in [false, true] {
+        let ws = workspace();
+        let device = tempfile::tempdir().unwrap();
+        let keys = Keys::default();
+        let storage = open(ws.path(), device.path());
+        let account = id();
+        save(&storage, &keys, &account, None, "legacy", false);
+        storage
+            .save_connection_catalog(&account, &CatalogKey::new().unwrap(), b"catalog")
+            .unwrap();
+        keys.fail_delete.set(true);
+        assert!(storage.remove_connection(&keys, Some(&account)).is_err());
+        assert!(storage.connection_record(&account).is_err());
+        keys.fail_delete.set(false);
+        if remove {
+            storage.remove_connection(&keys, Some(&account)).unwrap();
+        } else {
+            storage.forget_connection(&keys, &account).unwrap();
+        }
+        assert!(!catalog_path(&storage, &account).exists());
+    }
+}
+
+#[test]
+fn catalog_rejects_transplants_tampering_and_incomplete_writes() {
+    let ws = workspace();
+    let other = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let keys = Keys::default();
+    let storage = open(ws.path(), device.path());
+    let second = open(other.path(), device.path());
+    let account = id();
+    let different = id();
+    let key = CatalogKey::new().unwrap();
+    assert!(
+        storage
+            .save_connection_catalog(&account, &key, b"unknown")
+            .is_err()
+    );
+    save(&storage, &keys, &account, None, "legacy", false);
+    save(&storage, &keys, &different, None, "other", false);
+    save(&second, &keys, &account, None, "other", false);
+    let data = vec![42; CATALOG_BYTES];
+    storage
+        .save_connection_catalog(&account, &key, &data)
+        .unwrap();
+    assert!(
+        storage
+            .save_connection_catalog(&account, &key, &vec![0; data.len() + 1])
+            .is_err()
+    );
+    assert_eq!(
+        storage
+            .load_connection_catalog(&account, &key)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        data
+    );
+    let path = catalog_path(&storage, &account);
+    for (target, id) in [(&storage, &different), (&second, &account)] {
+        assert!(target.load_connection_catalog(id, &key).unwrap().is_none());
+        std::fs::copy(&path, catalog_path(target, id)).unwrap();
+        assert!(target.load_connection_catalog(id, &key).is_err());
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(storage.load_connection_catalog(&account, &key).is_err());
+    std::fs::write(&path, &bytes[..12]).unwrap();
+    assert!(storage.load_connection_catalog(&account, &key).is_err());
+}
+
+#[test]
+fn renewal_metadata_does_not_expand_the_base_credential_budget() {
+    fn encoded(extra: usize, marker: &str) -> Vec<u8> {
+        let mut value = serde_json::json!({"oauth":{"access":""}});
+        let size = CONNECTION_BYTES + extra - serde_json::to_vec(&value).unwrap().len();
+        value["oauth"]["access"] = Value::String("x".repeat(size));
+        value["oauth"]["refreshBlock"] = Value::String(marker.into());
+        value["catalogKey"] = serde_json::to_value(CatalogKey::new().unwrap()).unwrap();
+        serde_json::to_vec(&value).unwrap()
+    }
+    for marker in ["unconfirmed", "rejected", "retryable"] {
+        assert!(fits_secret(&encoded(0, marker)));
+        assert!(!fits_secret(&encoded(1, marker)));
+    }
+    assert!(!fits_secret(&encoded(0, "unknown")));
+    assert!(!fits_secret(&vec![b'x'; CONNECTION_BYTES + 1]));
+}
+
 struct ManifestFailure;
 impl ManifestFailure {
     fn new() -> Self {

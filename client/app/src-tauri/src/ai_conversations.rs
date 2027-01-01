@@ -801,12 +801,10 @@ impl Host for NativeHost {
                         let storage = storage(&context.app, location)?;
                         let _credentials = storage.lock_credentials()?;
                         let connection = load_conversation(&storage, &context.app, &conversation)?;
-                        if context.app.state::<Ai>().is_rejected(
-                            &context.scope,
-                            connection.config.connection_id.as_deref(),
-                        )? {
-                            return Err(REJECTED.into());
-                        }
+                        context
+                            .app
+                            .state::<Ai>()
+                            .admit_connection(&context.scope, &connection)?;
                         let main = model::admit_conversation(&storage, &connection, &conversation)?;
                         let small = model::small_choice_observed(
                             &storage,
@@ -2000,15 +1998,16 @@ struct Presentation {
     send: tokio::sync::oneshot::Sender<Result<Value, String>>,
 }
 struct Check {
-    context: Context,
+    scope: String,
+    operations: Arc<Operations>,
     cancel: CancellationToken,
-    model_check: bool,
+    model_check: Option<Context>,
 }
-struct CheckGuard {
-    app: tauri::AppHandle,
+struct CheckGuard<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
     key: (usize, String),
 }
-impl Drop for CheckGuard {
+impl<R: tauri::Runtime> Drop for CheckGuard<R> {
     fn drop(&mut self) {
         let state = self.app.state::<Conversations>();
         if let Ok(mut checks) = state.checks.lock() {
@@ -2230,7 +2229,7 @@ impl Conversations {
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .values()
-            .any(|check| check.context.scope == scope))
+            .any(|check| check.scope == scope))
     }
     pub(crate) fn has_any_active(&self) -> Result<bool, String> {
         Ok(self
@@ -2274,7 +2273,7 @@ impl Conversations {
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .values()
-            .any(|check| scope.is_none_or(|scope| check.context.scope == scope))
+            .any(|check| scope.is_none_or(|scope| check.scope == scope))
         {
             report.status = Quiescence::Active;
             return Ok(report);
@@ -2356,14 +2355,14 @@ impl Conversations {
                 .lock()
                 .map_err(|_| NETWORK_ERROR)?
                 .values()
-                .filter(|check| check.context.scope == scope)
-                .map(|check| check.context.clone())
+                .filter(|check| check.scope == scope)
+                .map(|check| check.operations.clone())
                 .collect::<Vec<_>>();
             if checks.is_empty() {
                 break;
             }
-            for check in checks {
-                check.operations.settled().await;
+            for operations in checks {
+                operations.settled().await;
             }
             changed.await;
         }
@@ -2437,7 +2436,7 @@ impl Conversations {
         if let Ok(checks) = self.checks.lock() {
             for check in checks
                 .values()
-                .filter(|check| scope.is_none_or(|scope| check.context.scope == scope))
+                .filter(|check| scope.is_none_or(|scope| check.scope == scope))
             {
                 check.cancel.cancel();
             }
@@ -3638,13 +3637,10 @@ fn model_check_choice(
     storage: &Storage,
 ) -> Result<(model::Choice, String), String> {
     let connection = load(storage, &context.app)?;
-    if context
+    context
         .app
         .state::<Ai>()
-        .is_rejected(&context.scope, connection.config.connection_id.as_deref())?
-    {
-        return Err(REJECTED.into());
-    }
+        .admit_connection(&context.scope, &connection)?;
     let choice = model::admit_workspace(storage, &connection)?;
     let mut proof = Sha256::new();
     proof.update(fingerprint(context, &choice)?);
@@ -3710,47 +3706,79 @@ fn response_text(response: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+fn retain_check<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &crate::workspaces::AuthorizationSession,
+    request_id: String,
+    check: Check,
+) -> Result<CheckGuard<R>, String> {
+    crate::workspaces::with_authorized_control(app, window, session, || {
+        crate::updates::ensure_mutation_admitted(app)?;
+        let ai = app.state::<Ai>();
+        let closing = ai.closing.lock().map_err(|_| NETWORK_ERROR)?;
+        if closing.contains(&check.scope) {
+            return Err("native.ai.response.closing".into());
+        }
+        let state = app.state::<Conversations>();
+        let mut checks = state.checks.lock().map_err(|_| NETWORK_ERROR)?;
+        let key = (session.identity(), request_id);
+        if checks.contains_key(&key) {
+            return Err("native.ai.turn.alreadySent".into());
+        }
+        checks.insert(key.clone(), check);
+        Ok(CheckGuard {
+            app: app.clone(),
+            key,
+        })
+    })
+}
+
+pub(super) async fn renew_for_catalog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &crate::workspaces::AuthorizationSession,
+    cancel: &CancellationToken,
+    renew: impl Future<Output = Result<Connection, String>>,
+) -> Result<Connection, String> {
+    // Unlike a chat turn, manual discovery has no owner keeping the session open during rotation.
+    let _check = retain_check(
+        app,
+        window,
+        session,
+        uuid::Uuid::new_v4().to_string(),
+        Check {
+            scope: session.workspace_id().into(),
+            operations: Arc::default(),
+            cancel: cancel.clone(),
+            model_check: None,
+        },
+    )?;
+    renew.await
+}
+
 async fn transient_model(
     context: Context,
     request_id: String,
     request: TransientRequest,
     token: CancellationToken,
 ) -> Result<(Value, Option<String>), String> {
-    let app = &context.app;
-    let check = (context.authorization.identity(), request_id.clone());
-    context.control(|| {
-        crate::updates::ensure_mutation_admitted(app)?;
-        if app
-            .state::<Ai>()
-            .closing
-            .lock()
-            .map_err(|_| NETWORK_ERROR)?
-            .contains(&context.scope)
-        {
-            return Err("native.ai.response.closing".into());
-        }
-        let state = app.state::<Conversations>();
-        let mut checks = state.checks.lock().map_err(|_| NETWORK_ERROR)?;
-        if checks.contains_key(&check) {
-            return Err("native.ai.turn.alreadySent".into());
-        }
-        checks.insert(
-            check.clone(),
-            Check {
-                context: context.clone(),
-                cancel: token.clone(),
-                model_check: request.selection.is_none(),
-            },
-        );
-        Ok(())
-    })?;
+    let check = retain_check(
+        &context.app,
+        &context.window,
+        &context.authorization,
+        request_id.clone(),
+        Check {
+            scope: context.scope.clone(),
+            operations: context.operations.clone(),
+            cancel: token.clone(),
+            model_check: request.selection.is_none().then(|| context.clone()),
+        },
+    )?;
     let owned = context.clone();
     context
         .owned(async move {
-            let _check = CheckGuard {
-                app: owned.app.clone(),
-                key: check,
-            };
+            let _check = check;
             let key = RunKey::check(&owned.scope, &request_id);
             let result = tokio::spawn(execute_transient(
                 owned.clone(),
@@ -3826,11 +3854,7 @@ async fn execute_transient(
                         &captured.app,
                         selection.connection_id.as_deref(),
                     )?;
-                    if state
-                        .is_rejected(&captured.scope, connection.config.connection_id.as_deref())?
-                    {
-                        return Err(REJECTED.into());
-                    }
+                    state.admit_connection(&captured.scope, &connection)?;
                     (
                         model::admit_prompt_model(&storage, &connection, selection.model)?,
                         None,
@@ -3889,13 +3913,11 @@ pub(crate) async fn ai_model_check_cancel(
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .iter()
-        .find(|((_, id), check)| {
-            check.model_check
-                && id == &request_id
-                && check.context.scope == scope
-                && check.context.window == window.label()
-        })
-        .map(|(_, check)| (check.context.clone(), check.cancel.clone()));
+        .find_map(|((_, id), check)| {
+            let context = check.model_check.as_ref()?;
+            (id == &request_id && context.scope == scope && context.window == window.label())
+                .then(|| (context.clone(), check.cancel.clone()))
+        });
     if let Some((context, cancel)) = retained {
         context.validate()?;
         cancel.cancel();

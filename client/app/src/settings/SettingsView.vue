@@ -48,7 +48,6 @@ import {
   type IncidentHistory,
 } from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
-import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import { supportsWorkspaceSync } from "../workspaces/api";
 import { useSyncPilot } from "../synchronization/pilot";
 import { workspaceSyncReplacement } from "../synchronization/replacement";
@@ -122,7 +121,6 @@ const emit = defineEmits<{
   "ai-settings-saved": [settings: WorkspaceAiSettings];
   retry: [];
   connect: [];
-  plugins: [];
   navigate: [target: ViewTarget];
   overview: [];
   presentation: [value: PresentationValue];
@@ -442,11 +440,9 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'formats' ? 'page' : undefined"
           @click="openPage('formats')"
         >
-          <span class="category-symbol" aria-hidden="true">{{
-            t("settings.formats.symbol")
-          }}</span
-          ><span>{{ t("settings.formats.title") }}</span
-          ><span class="category-arrow" aria-hidden="true">›</span>
+          <SituateIcon name="globe" class="category-symbol" />
+          <span>{{ t("settings.formats.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
           variant="plain"
@@ -455,9 +451,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'appearance' ? 'page' : undefined"
           @click="openPage('appearance')"
         >
-          <span class="category-symbol" aria-hidden="true">{{
-            t("settings.appearance.symbol")
-          }}</span>
+          <SituateIcon name="appearance" class="category-symbol" />
           <span>{{ t("settings.appearance.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
@@ -468,22 +462,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'sounds' ? 'page' : undefined"
           @click="openPage('sounds')"
         >
-          <svg
-            class="category-symbol"
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path
-              d="M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12"
-            />
-          </svg>
+          <SituateIcon name="volume" class="category-symbol" />
           <span>{{ t("sounds.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
@@ -529,7 +508,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'sync' ? 'page' : undefined"
           @click="openPage('sync')"
         >
-          <span class="category-symbol" aria-hidden="true">⇄</span>
+          <SituateIcon name="sync-cloud" class="category-symbol" />
           <span>{{ t("syncSetup.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
@@ -553,9 +532,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'ai' ? 'page' : undefined"
           @click="openPage('ai')"
         >
-          <span class="category-symbol" aria-hidden="true">{{
-            t("settings.aiAccess.symbol")
-          }}</span>
+          <SituateIcon name="sparkle" class="category-symbol" />
           <span>{{ t("settings.ai.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
@@ -567,7 +544,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'updates' ? 'page' : undefined"
           @click="openPage('updates')"
         >
-          <UpdateSymbol class="category-symbol" />
+          <SituateIcon name="updates" class="category-symbol" />
           <span>{{ t("updates.title") }}</span>
           <span
             v-if="updateReady()"
@@ -575,19 +552,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
             role="img"
             :aria-label="t('updates.notice')"
           ></span>
-          <span class="category-arrow" aria-hidden="true">›</span>
-        </SituateButton>
-        <SituateButton
-          v-if="workspaceScope"
-          variant="plain"
-          type="button"
-          data-action="manage-plugins"
-          @click="emit('plugins')"
-        >
-          <span class="category-symbol" aria-hidden="true">{{
-            t("pluginManagement.symbol")
-          }}</span>
-          <span>{{ t("pluginManagement.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
@@ -609,7 +573,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           :aria-current="page === 'incidents' ? 'page' : undefined"
           @click="openPage('incidents')"
         >
-          <SituateIcon name="info" class="category-symbol" />
+          <SituateIcon name="activity" class="category-symbol" />
           <span>{{ t("diagnostics.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
@@ -667,6 +631,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
           <AiSettings
             v-if="aiVisited"
             v-show="page === 'ai'"
+            :visible="page === 'ai'"
             :key="workspaceScope"
             :workspace-scope="workspaceScope"
             @saved="emit('ai-settings-saved', $event)"

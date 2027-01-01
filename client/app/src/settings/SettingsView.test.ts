@@ -6,6 +6,7 @@ import {
   setPreferences,
   type LocalizationSnapshot,
 } from "@situate/localization";
+import { SituateIcon } from "@situate/ui";
 import SettingsView from "./SettingsView.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
@@ -18,6 +19,9 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string) =>
     command === "model_failure_snapshot" ? false : defaultAiSettings(),
   ),
+}));
+vi.mock("../window-events", () => ({
+  listenInWindow: async () => vi.fn(),
 }));
 vi.mock("../ai/api", async (original) => ({
   ...(await original<typeof import("../ai/api")>()),
@@ -253,11 +257,20 @@ it("opens AI settings from its decorated category and manages connections inline
   const wrapper = mount(SettingsView, {
     props: { ...props, workspaceScope: "garden" },
   });
-  const symbols = wrapper.findAll(".settings-categories .category-symbol");
-  const aiCategory = wrapper
-    .findAll(".settings-categories button")
-    .find((button) => button.text().includes("AI & models"))!;
-  expect(aiCategory.get(".category-symbol").text()).toBe("✦");
+  const categories = wrapper.findAll(".settings-categories button");
+  const symbols = categories.map((button) => button.getComponent(SituateIcon));
+  const names = symbols.map((symbol) => symbol.props("name"));
+  expect(new Set(names).size).toBe(categories.length);
+  expect(
+    categories
+      .find((button) => button.text().includes("Diagnostics"))!
+      .getComponent(SituateIcon)
+      .props("name"),
+  ).toBe("activity");
+  const aiCategory = categories.find((button) =>
+    button.text().includes("AI & models"),
+  )!;
+  expect(aiCategory.getComponent(SituateIcon).props("name")).toBe("sparkle");
   expect(
     wrapper
       .findAll(".settings-categories button")
@@ -363,16 +376,11 @@ it.each(["formats", "ai"] as const)(
   },
 );
 
-it("opens workspace plugin management without replacing ordinary settings", async () => {
+it("keeps Plugins out of the workspace settings categories", () => {
   const wrapper = mount(SettingsView, {
     props: { ...props, workspaceScope: "garden" },
   });
-  await wrapper.get('[data-action="manage-plugins"]').trigger("click");
-  expect(wrapper.emitted("plugins")).toEqual([[]]);
-  expect(wrapper.find("[id^='settings-language-']").exists()).toBe(true);
-  expect(wrapper.find("[id^='settings-date-']").exists()).toBe(true);
-  await wrapper.setProps({ workspaceScope: undefined });
-  expect(wrapper.find('[data-action="manage-plugins"]').exists()).toBe(false);
+  expect(wrapper.get(".settings-categories").text()).not.toContain("Plugins");
   wrapper.unmount();
 });
 

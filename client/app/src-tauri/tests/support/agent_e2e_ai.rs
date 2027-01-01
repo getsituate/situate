@@ -42,7 +42,8 @@ pub(crate) fn configure(
         (config, true)
     };
     if first_launch {
-        let connection = Connection {
+        let mut connection = Connection {
+            catalog_key: None,
             catalog: Some(discovery::Catalog {
                 source: discovery::Source::Provider,
                 models: vec![model_id.into(), "gpt-4.1".into()],
@@ -58,7 +59,14 @@ pub(crate) fn configure(
             oauth: None,
         };
         bootstrap_step("bootstrap-credential-save");
-        connections::save(&storage, app, &connection, replacing)?;
+        connections::save(
+            &storage,
+            &OsKeys(app.clone()),
+            &app.state::<Ai>(),
+            &location.id,
+            &mut connection,
+            replacing,
+        )?;
     }
     bootstrap_step("bootstrap-credential-read");
     let restored = load(&storage, app)?;

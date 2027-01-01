@@ -263,7 +263,7 @@ pub(super) fn validate_payload(choice: &Choice, payload: &Value) -> Result<(), S
     }
     Ok(())
 }
-pub(super) fn status(storage: &Storage, config: &Config, rejected: bool) -> Status {
+pub(super) fn status(storage: &Storage, config: &Config) -> Status {
     let (selected_model, model_error) = match selected(storage, config) {
         Ok(Some(choice)) => {
             let error = target(config, &choice.model)
@@ -277,8 +277,8 @@ pub(super) fn status(storage: &Storage, config: &Config, rejected: bool) -> Stat
     Status {
         catalog: discovery::Catalog::default(),
         config: Some(config.public()),
-        available: !rejected,
-        reason: rejected.then(|| REJECTED.into()),
+        available: true,
+        reason: None,
         selected_model,
         model_error,
         model_preference: None,
@@ -365,7 +365,7 @@ pub(super) fn save_observed(
         catalog_revision: None,
     });
     write_settings_observed(storage, config, &settings, observed)?;
-    Ok(status(storage, config, false))
+    Ok(status(storage, config))
 }
 
 #[cfg(test)]
@@ -428,7 +428,7 @@ mod tests {
             let config = config("openai", auth);
             validate_config(&config).unwrap();
             assert!(required(&storage, &config).is_err());
-            let status = status(&storage, &config, false);
+            let status = status(&storage, &config);
             assert!(status.available);
             assert!(status.selected_model.is_none());
             assert!(status.model_error.is_none());
@@ -506,7 +506,7 @@ mod tests {
         let path = directory.path().join(".situate/chat-model.json");
         for malformed in [b"{".as_slice(), br#"{"version":2,"connection":{"provider":"openai","endpoint":null},"model":"gpt-5.4"}"#, br#"{"version":1,"connection":{"provider":"openai","endpoint":null},"model":42}"#, br#"{"version":1,"connection":{"provider":"openai","endpoint":null},"model":"invalid\nmodel"}"#] {
             std::fs::write(&path, malformed).unwrap();
-            let status = status(&storage, &connection.config, false);
+            let status = status(&storage, &connection.config);
             assert!(status.available);
             assert!(status.selected_model.is_none());
             assert_eq!(status.model_error.as_deref(), Some(MODEL_ERROR));
@@ -542,7 +542,7 @@ mod tests {
                     .unwrap();
             }
             let before = storage.read_model().unwrap();
-            let unavailable = status(&storage, &config, false);
+            let unavailable = status(&storage, &config);
             assert!(unavailable.available);
             assert_eq!(unavailable.selected_model.as_deref(), Some(retired));
             assert_eq!(unavailable.model_error.as_deref(), Some(MODEL_ERROR));
@@ -576,7 +576,7 @@ mod tests {
             .unwrap();
         let mut current = config("openai", None);
         current.legacy_model = Some("legacy-retired-model".into());
-        let status = status(&storage, &current, false);
+        let status = status(&storage, &current);
         assert!(status.selected_model.is_none());
         assert!(status.model_error.is_none());
         assert!(required(&storage, &current).is_err());

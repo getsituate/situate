@@ -70,6 +70,7 @@ import ChatAttachmentPreview from "./chat/ChatAttachmentPreview.vue";
 import { mayHaveImagePreview } from "../ai/attachment-runtime";
 import ChatModelPicker from "../ai/ChatModelPicker.vue";
 import { workspaceAiSettings } from "../ai/settings";
+import { useCatalogRefresh } from "../ai/useCatalogRefresh";
 import ChatTranscript from "./chat/ChatTranscript.vue";
 import ChatPending from "./chat/ChatPending.vue";
 import ChatActivity from "./chat/ChatActivity.vue";
@@ -352,6 +353,10 @@ watch(
   { immediate: true },
 );
 const aiStatus = computed(() => chat.value?.state.status);
+useCatalogRefresh(
+  () => (visible.value ? props.workspaceScope : undefined),
+  () => aiStatus.value?.config?.connectionId,
+);
 const settings = computed(() =>
   props.workspaceScope && aiStatus.value?.config
     ? workspaceAiSettings(
@@ -1864,6 +1869,7 @@ defineExpose({
                       :selection-error="chat.state.selectionError"
                       :selection-uncertain="chat.state.selectionUncertain"
                       @focus-draft="composer?.focus()"
+                      @catalog-refreshed="chat.reconcileCatalog"
                       @retry="chat.refresh"
                     />
                   </template>

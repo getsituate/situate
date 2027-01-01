@@ -1,4 +1,6 @@
 mod details;
+mod tokens;
+pub use tokens::{ReportAccess, TokenAction, TokenOwner, TokenResponse};
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
 
@@ -110,9 +112,13 @@ impl Store {
         Ok(tx)
     }
 
-    pub fn admin_reports(&mut self, after: Option<&str>) -> Result<Page<ReportSummary>> {
+    pub fn admin_reports(
+        &mut self,
+        access: ReportAccess,
+        after: Option<&str>,
+    ) -> Result<Page<ReportSummary>> {
         let (time, id) = after.map(report_position).transpose()?.unzip();
-        let rows = self.admin_read()?.query(
+        let rows = self.report_read(access)?.query(
             "SELECT id::text, received_at, (details->'appVersion')::text, (details->'platform')::text
              FROM diagnostics.reports
              WHERE received_at >= now() - interval '30 days'
@@ -143,12 +149,12 @@ impl Store {
         Ok(Page { items, next })
     }
 
-    pub fn admin_report(&mut self, id: &str) -> Result<Report> {
+    pub fn admin_report(&mut self, access: ReportAccess, id: &str) -> Result<Report> {
         let id = Uuid::try_parse(id)
             .map_err(|_| Error::Invalid("report ID"))?
             .to_string();
         let row = self
-            .admin_read()?
+            .report_read(access)?
             .query_opt(
                 "SELECT received_at, description, details::text FROM diagnostics.reports
                  WHERE id = $1::text::uuid AND received_at >= now() - interval '30 days'",

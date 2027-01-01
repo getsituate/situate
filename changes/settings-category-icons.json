@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "settings-category-icons",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "settings-category-icons",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Distinct icons in Settings",
+          "paragraphs": [
+            "Look for the pulse line next to Diagnostics and the info icon next to About Situate."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "settings-category-icons",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Eindeutige Symbole in den Einstellungen",
+          "paragraphs": [
+            "Die Diagnose erkennst du an der Pulskurve, „Über Situate“ am Info-Symbol."
+          ]
+        }
+      ]
+    }
+  }
+}

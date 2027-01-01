@@ -13,7 +13,7 @@ import type {
   FirstDaySnapshot,
   FirstStepChoice,
 } from "../../src/onboarding/first-day";
-import type { Config, ModelCatalog } from "../../src/ai/api";
+import type { Config, ConversationModel, ModelCatalog } from "../../src/ai/api";
 import inventory from "../../src/ai/catalog.generated.json" with { type: "json" };
 import recommendations from "../../src/ai/model-recommendations.json" with { type: "json" };
 import type { DiscoveredModel } from "../../src/ai/connection-types";
@@ -601,7 +601,12 @@ export async function workspaceFixture(
         scope: string,
         conversationId?: string,
         savedConfig?: Config,
-        preview?: { model: string | null; thinking: string | null },
+        preview?: {
+          model: string | null;
+          thinking: string | null;
+          expected?: ConversationModel;
+          connectionId?: string;
+        },
       ) => {
         const preferences = conversationId
           ? localChoices.get(`${scope}:${conversationId}`)
@@ -636,16 +641,26 @@ export async function workspaceFixture(
         const settings = config
           ? settingsFor(scope, config.connectionId)
           : undefined;
+        const previewModel =
+          preview?.connectionId === config?.connectionId
+            ? preview?.model
+            : null;
         const preference =
-          preview?.model ?? override?.model ?? settings?.chat?.model;
+          previewModel ?? override?.model ?? settings?.chat?.model;
         const selectedModel = config
           ? preference === "recommended"
             ? recommendedModel(config)
             : (preference ?? null)
           : null;
         const thinkingKey = `${config?.connectionId}/${selectedModel}`;
+        const previewThinking =
+          preview?.expected &&
+          preview.expected.connectionId === config?.connectionId &&
+          preview.expected.model === selectedModel
+            ? preview.thinking
+            : null;
         const thinkingPreference =
-          preview?.thinking ??
+          previewThinking ??
           preferences?.thinking[thinkingKey] ??
           settings?.chat?.thinking ??
           "recommended";
@@ -665,10 +680,10 @@ export async function workspaceFixture(
             ? "native.ai.access.required"
             : (options.aiReason ?? null),
           selectedModel,
-          modelInherited: !preview?.model && !override,
+          modelInherited: !previewModel && !override,
           modelPreference: preference ?? null,
           thinkingInherited:
-            !preview?.thinking &&
+            !previewThinking &&
             preferences?.thinking[thinkingKey] === undefined,
           thinkingPreference,
           thinkingLevel,
@@ -2087,6 +2102,7 @@ export async function workspaceFixture(
               if (args.event === "chat-file-drop")
                 fileDropListener = Number(args.handler);
               if (
+                args.event === "ai-models-changed" ||
                 args.event === "ai-conversations-changed" ||
                 args.event === "ai-conversation-activity-changed"
               )
@@ -2815,8 +2831,10 @@ export async function workspaceFixture(
                 else selectedModels.delete(scope);
               }
               modelErrors.delete(scope);
+              conversationEvent("ai-models-changed", scope);
               return structuredClone(settings);
             }
+            if (command === "ai_check_model_catalog") return;
             if (command === "ai_status") {
               if (selectionReadbackFailed)
                 throw new Error("Synthetic selection readback failure");
@@ -2854,12 +2872,20 @@ export async function workspaceFixture(
                 else {
                   if (!current.config?.connectionId)
                     throw "native.ai.access.required";
+                  if (args.connectionId !== current.config.connectionId)
+                    throw "native.ai.model.selectionChanged";
                   preferences.model = {
                     connectionId: current.config.connectionId,
                     model: String(args.model),
                   };
                 }
               } else {
+                const expected = args.expected as ConversationModel;
+                if (
+                  expected.connectionId !== current.config?.connectionId ||
+                  expected.model !== current.selectedModel
+                )
+                  throw "native.ai.model.selectionChanged";
                 const key = `${current.config?.connectionId}/${current.selectedModel}`;
                 if (args.thinking === null) delete preferences.thinking[key];
                 else preferences.thinking[key] = String(args.thinking);
@@ -2890,6 +2916,7 @@ export async function workspaceFixture(
               )
                 throw "native.ai.connection.labelInvalid";
               config.label = label;
+              conversationEvent("ai-models-changed", scope);
               return status(scope, undefined, config);
             }
             if (command === "ai_refresh_models") {
@@ -2906,6 +2933,7 @@ export async function workspaceFixture(
                   "Model refresh is not configured in this fixture.",
                 );
               catalogs.set(`${scope}:${id}`, result);
+              conversationEvent("ai-models-changed", scope);
               return status(scope, undefined, records.get(scope)!.get(id));
             }
             if (command === "ai_connections") {
@@ -2925,11 +2953,13 @@ export async function workspaceFixture(
               const config = records.get(scope)?.get(String(args.connectionId));
               if (!config) throw "native.ai.access.required";
               selectRecord(scope, config);
+              conversationEvent("ai-models-changed", scope);
               return status(scope);
             }
             if (command === "ai_forget_connection") {
               const scope = String(args.scope);
               forgotten.add(`${scope}:${args.connectionId}`);
+              conversationEvent("ai-models-changed", scope);
               return status(
                 scope,
                 undefined,
@@ -2941,7 +2971,9 @@ export async function workspaceFixture(
                 throw new Error("Synthetic save failure");
               const scope = String(args.scope),
                 config = args.config as Config;
-              return status(scope, undefined, saveRecord(scope, config));
+              const saved = saveRecord(scope, config);
+              conversationEvent("ai-models-changed", scope);
+              return status(scope, undefined, saved);
             }
             if (command === "ai_select_model") {
               if (options.aiDeferSelection)
@@ -2962,6 +2994,7 @@ export async function workspaceFixture(
                 catalogRevision: null,
               };
               modelErrors.delete(scope);
+              conversationEvent("ai-models-changed", scope);
               return status(scope);
             }
             if (command === "ai_openai_start") {
@@ -2997,11 +3030,9 @@ export async function workspaceFixture(
                 connectionId: login.connectionId,
                 label: login.label,
               };
-              return status(
-                login.scope,
-                undefined,
-                saveRecord(login.scope, config),
-              );
+              const saved = saveRecord(login.scope, config);
+              conversationEvent("ai-models-changed", login.scope);
+              return status(login.scope, undefined, saved);
             }
             if (command === "ai_openai_cancel") {
               const login = logins.get(String(args.id));
@@ -3023,6 +3054,7 @@ export async function workspaceFixture(
                 selectedModels.delete(scope);
                 aiSettings.delete(scope);
               }
+              conversationEvent("ai-models-changed", scope);
               return;
             }
             if (command === "ai_conversation_prefetch") return true;
@@ -3138,6 +3170,8 @@ export async function workspaceFixture(
               return status(String(args.scope), undefined, undefined, {
                 model: args.model as string | null,
                 thinking: args.thinking as string | null,
+                expected: args.expected as ConversationModel | undefined,
+                connectionId: args.connectionId as string | undefined,
               });
             if (command === "ai_create_conversation") {
               const initial = args.initial as

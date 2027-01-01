@@ -26,32 +26,21 @@ fn record_status(
     record: &situate_core::ai_storage::connections::Record,
     scope: &str,
 ) -> Result<Status, String> {
-    let rejected = app.state::<Ai>().is_rejected(scope, Some(&record.id))?;
     let config: Config =
         serde_json::from_value(record.config.clone()).map_err(|_| "native.ai.storage.invalid")?;
-    let mut status = model::status(storage, &config, rejected);
-    if storage
-        .conflicting_connection_publication()?
-        .is_some_and(|pending| pending.id == record.id)
-    {
-        status.available = false;
-        status.reason = Some("native.ai.storage.publicationConflict".into());
-        return Ok(status);
-    }
-    let available = model::validate_config(&config).and_then(|()| {
-        let bytes = storage
-            .load_connection(&OsKeys(app.clone()), &record.id)?
-            .ok_or_else(|| "native.ai.access.required".to_owned())?;
-        decode_connection(&bytes)
-    });
+    let available = model::validate_config(&config)
+        .and_then(|()| read(storage, &OsKeys(app.clone()), Some(&record.id)));
     match available {
-        Ok(connection) => status = discovery::status(storage, &connection, rejected),
+        Ok(connection) => app
+            .state::<Ai>()
+            .connection_status(storage, scope, &connection),
         Err(reason) => {
+            let mut status = model::status(storage, &config);
             status.available = false;
             status.reason = Some(reason);
+            Ok(status)
         }
     }
-    Ok(status)
 }
 #[tauri::command]
 pub async fn ai_status(
@@ -60,10 +49,7 @@ pub async fn ai_status(
     scope: String,
     conversation: Option<String>,
 ) -> Result<Status, String> {
-    let status_app = app.clone();
-    let status_window = window.clone();
-    let status_scope = scope.clone();
-    let status = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
             let storage = match storage(&app, location) {
                 Ok(storage) => storage,
@@ -103,9 +89,7 @@ pub async fn ai_status(
         })
     })
     .await
-    .map_err(|_| KEY_ERROR.to_owned())??;
-    discovery::schedule_refresh(status_app, status_window.label(), status_scope, &status);
-    Ok(status)
+    .map_err(|_| KEY_ERROR.to_owned())?
 }
 #[tauri::command]
 pub async fn ai_preview_conversation_status(
@@ -113,7 +97,9 @@ pub async fn ai_preview_conversation_status(
     window: tauri::WebviewWindow,
     scope: String,
     model: Option<String>,
+    connection_id: Option<String>,
     thinking: Option<String>,
+    expected: Option<model::ModelOverride>,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
@@ -130,7 +116,11 @@ pub async fn ai_preview_conversation_status(
             let config: Config =
                 serde_json::from_value(record.config).map_err(|_| "native.ai.storage.invalid")?;
             Ok(model::preview_conversation_status(
-                &storage, &config, status, model, thinking,
+                &storage,
+                &config,
+                status,
+                model.filter(|_| connection_id == config.connection_id),
+                thinking.zip(expected),
             ))
         })
     })
@@ -195,6 +185,8 @@ pub async fn ai_forget_connection(
     tauri::async_runtime::spawn_blocking(move || {
         discard_connection_access(&app, window.label(), &scope, |storage| {
             storage.forget_connection(&OsKeys(app.clone()), &connection_id)?;
+            app.state::<Ai>()
+                .clear_rejected(&scope, Some(&connection_id))?;
             match storage
                 .connection_manifest()?
                 .and_then(|m| m.connections.into_iter().find(|r| r.id == connection_id))
@@ -329,6 +321,7 @@ pub async fn ai_select_conversation_model(
     scope: String,
     conversation: String,
     model: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<Status, String> {
     let authorization =
         crate::workspaces::storage_authorization_session(&app, window.label(), &scope)?;
@@ -340,7 +333,14 @@ pub async fn ai_select_conversation_model(
             } else {
                 None
             };
-            model::select_conversation_model(storage, connection.as_ref(), &conversation, model)?;
+            let target = match model {
+                Some(model) => Some(model::ModelOverride {
+                    connection_id: connection_id.ok_or("native.ai.model.selectionChanged")?,
+                    model,
+                }),
+                None => None,
+            };
+            model::select_conversation_model(storage, connection.as_ref(), &conversation, target)?;
             conversation_status(storage, &app, &scope, &conversation)
         })
     })
@@ -354,6 +354,7 @@ pub async fn ai_select_conversation_thinking(
     scope: String,
     conversation: String,
     thinking: Option<String>,
+    expected: model::ModelOverride,
 ) -> Result<Status, String> {
     let authorization =
         crate::workspaces::storage_authorization_session(&app, window.label(), &scope)?;
@@ -361,28 +362,147 @@ pub async fn ai_select_conversation_thinking(
         persist_conversation_preferences(&app, window.label(), &authorization, |storage| {
             require_conversation(storage, &conversation)?;
             let connection = load_conversation(storage, &app, &conversation)?;
-            model::select_conversation_thinking(storage, &connection, &conversation, thinking)?;
+            model::select_conversation_thinking(
+                storage,
+                &connection,
+                &conversation,
+                thinking,
+                &expected,
+            )?;
             conversation_status(storage, &app, &scope, &conversation)
         })
     })
     .await
     .map_err(|_| KEY_ERROR.to_owned())?
 }
-pub(super) fn save(
+fn has_conflict(storage: &Storage, id: &str) -> Result<bool, String> {
+    Ok(storage
+        .conflicting_connection_publication()?
+        .is_some_and(|pending| pending.id == id))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CatalogRead {
+    Optional,
+    Strict,
+    Repair,
+}
+
+pub(super) fn read(
     storage: &Storage,
-    app: &tauri::AppHandle,
-    connection: &Connection,
-    replacing: bool,
-) -> Result<(), String> {
-    storage.save_connection(
-        &OsKeys(app.clone()),
-        connection
+    keys: &impl KeyStore,
+    id: Option<&str>,
+) -> Result<Connection, String> {
+    read_with_catalog(storage, keys, id, CatalogRead::Optional)
+}
+
+pub(super) fn read_with_catalog(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    id: Option<&str>,
+    mode: CatalogRead,
+) -> Result<Connection, String> {
+    if let Some(id) = id
+        && has_conflict(storage, id)?
+    {
+        return Err("native.ai.storage.publicationConflict".into());
+    }
+    let bytes = match id {
+        Some(id) => storage.load_connection(keys, id)?,
+        None => storage.load(keys)?,
+    }
+    .ok_or("native.ai.access.required")?;
+    let connection = decode(storage, &bytes, mode)?;
+    if id.is_none()
+        && let Some(id) = &connection.config.connection_id
+        && has_conflict(storage, id)?
+    {
+        return Err("native.ai.storage.publicationConflict".into());
+    }
+    Ok(connection)
+}
+
+pub(super) fn decode(
+    storage: &Storage,
+    bytes: &[u8],
+    mode: CatalogRead,
+) -> Result<Connection, String> {
+    let mut connection = decode_connection(bytes)?;
+    if let Some(key) = &connection.catalog_key {
+        let id = connection
             .config
             .connection_id
             .as_deref()
-            .ok_or(KEY_ERROR)?,
+            .ok_or(KEY_ERROR)?;
+        let cached = storage.load_connection_catalog(id, key).and_then(|bytes| {
+            bytes
+                .map(|bytes| {
+                    serde_json::from_slice(&bytes).map_err(|_| "native.ai.storage.invalid".into())
+                })
+                .transpose()
+        });
+        connection.catalog = match (mode, cached) {
+            (CatalogRead::Optional, Err(_)) => None,
+            (CatalogRead::Repair, Err(error)) if error == "native.ai.storage.invalid" => None,
+            (_, result) => result?,
+        };
+    }
+    Ok(connection)
+}
+
+pub(super) fn write_catalog(storage: &Storage, connection: &Connection) -> Result<(), String> {
+    if let Some(catalog) = &connection.catalog {
+        storage.save_connection_catalog(
+            connection
+                .config
+                .connection_id
+                .as_deref()
+                .ok_or(KEY_ERROR)?,
+            connection.catalog_key.as_ref().ok_or(KEY_ERROR)?,
+            &serde_json::to_vec(catalog).map_err(|_| KEY_ERROR)?,
+        )?;
+    }
+    Ok(())
+}
+
+// The inline copy stays authoritative until its replacement has been verified.
+pub(super) fn migrate_catalog(
+    storage: &Storage,
+    connection: &mut Connection,
+) -> Result<(), String> {
+    connection.catalog_key = Some(CatalogKey::new()?);
+    write_catalog(storage, connection)
+}
+
+pub(super) fn save(
+    storage: &Storage,
+    keys: &impl KeyStore,
+    state: &Ai,
+    scope: &str,
+    connection: &mut Connection,
+    replacing: bool,
+) -> Result<(), String> {
+    connection.catalog_key = Some(CatalogKey::new()?);
+    let id = connection
+        .config
+        .connection_id
+        .as_deref()
+        .ok_or(KEY_ERROR)?;
+    storage.save_connection(
+        keys,
+        id,
         serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)?,
-        &serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?,
+        &connection.encoded()?,
         replacing,
-    )
+    )?;
+    state.clear_rejected(scope, Some(id))?;
+    cache_after_setup(storage, connection);
+    Ok(())
+}
+
+pub(super) fn cache_after_setup(storage: &Storage, connection: &mut Connection) {
+    // The credentials are already published. Report an unknown catalog, not a failed sign-in.
+    if write_catalog(storage, connection).is_err() {
+        connection.catalog = None;
+    }
 }

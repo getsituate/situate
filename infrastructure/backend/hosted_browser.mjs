@@ -57,7 +57,7 @@ async function run() {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
-  const sensitive = [admin, owner];
+  const sensitive = [admin, owner, "sreport_"];
   page.on("console", (message) => {
     if (sensitive.some((value) => message.text().includes(value)))
       violation = true;
@@ -102,6 +102,26 @@ async function run() {
   assert.equal(await page.evaluate(() => globalThis.document.cookie), "");
   await page.keyboard.press("Escape");
   await expect(entry).toBeFocused();
+
+  stage = "tokens";
+  const tokens = page.getByRole("button", { name: "Report tokens" });
+  await tokens.click();
+  await dialog.getByRole("button", { name: "Create token" }).click();
+  await expect(dialog.locator("code.description")).toHaveText(
+    /^sreport_[0-9a-f]{64}$/,
+  );
+  const id = await dialog.locator("p code").innerText();
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  await checkStorage(page);
+  await page.keyboard.press("Escape");
+  await expect(tokens).toBeFocused();
+  await tokens.click();
+  await expect(dialog.locator("li code")).toHaveText(id);
+  await expect(dialog).not.toContainText("sreport_");
+  await dialog.getByRole("button", { name: "Revoke" }).click();
+  await dialog.getByRole("button", { name: "Revoke" }).click();
+  await expect(dialog).toContainText("No active tokens.");
+  await page.keyboard.press("Escape");
 
   stage = "accounts";
   await page.getByRole("button", { name: "Sync accounts" }).click();

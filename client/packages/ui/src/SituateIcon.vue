@@ -16,7 +16,16 @@ defineProps<{ name: IconName }>();
     aria-hidden="true"
     focusable="false"
   >
-    <path :d="icons[name]" />
+    <path
+      :d="icons[name]"
+      :fill="name === 'sparkle' ? 'currentColor' : undefined"
+    />
+    <path
+      v-if="name === 'appearance'"
+      d="M12 3a9 9 0 0 0 0 18Z"
+      fill="currentColor"
+      stroke="none"
+    />
   </svg>
 </template>
 

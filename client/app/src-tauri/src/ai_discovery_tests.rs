@@ -1,4 +1,5 @@
 use super::*;
+use crate::ai::tests::TestRotation;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -115,6 +116,40 @@ fn legacy_cache_is_due_and_refresh_is_throttled_across_reopening() {
     assert!(!due(&reopened, now + REFRESH_INTERVAL - 1));
     assert!(due(&reopened, now + REFRESH_INTERVAL));
     assert!(due(&reopened, now - 1));
+}
+
+#[test]
+fn failed_refresh_of_a_legacy_static_catalog_is_throttled_after_reopen() {
+    let workspace = Workspace::new();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connection.catalog = Some(Catalog {
+        source: Source::Static,
+        models: vec!["obsolete".into()],
+        ..Catalog::default()
+    });
+    workspace.save(&connection, false);
+    {
+        let storage = workspace.storage();
+        let _lock = storage.lock_credentials().unwrap();
+        let record = capture_record(&storage, &connection).unwrap();
+        assert_eq!(
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                &mut connection,
+                Catalog::default()
+            )
+            .unwrap(),
+            RefreshResult::Failed
+        );
+    }
+    let checked = connection.catalog.unwrap().checked_at.unwrap();
+    let reopened = observed(&workspace.load(&id));
+    assert!(reopened.models.is_empty());
+    assert!(!due(&reopened, checked + REFRESH_INTERVAL - 1));
+    assert!(due(&reopened, checked + REFRESH_INTERVAL));
 }
 
 #[tokio::test]
@@ -343,6 +378,7 @@ fn observed_ids_resolve_symbolic_defaults_without_rewriting_preferences() {
     let choice: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(choice["settings"]["chat"]["model"], "recommended");
     let connection = Connection {
+        catalog_key: None,
         config: config.clone(),
         key: "synthetic".into(),
         oauth: None,
@@ -354,7 +390,7 @@ fn observed_ids_resolve_symbolic_defaults_without_rewriting_preferences() {
         }),
     };
     assert_eq!(
-        status(&storage, &connection, false)
+        status(&storage, &connection, ConnectionAccess::default())
             .selected_model
             .as_deref(),
         Some("gpt-4o-mini")
@@ -404,6 +440,7 @@ async fn only_an_unsupported_custom_model_endpoint_enables_manual_selection() {
 struct Keys {
     values: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     fail_write: Arc<std::sync::atomic::AtomicBool>,
+    fail_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 impl KeyStore for Keys {
     fn get(&self, account: &str) -> Result<Vec<u8>, String> {
@@ -425,6 +462,9 @@ impl KeyStore for Keys {
         Ok(())
     }
     fn delete(&self, account: &str) -> Result<(), String> {
+        if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("synthetic cleanup failure".into());
+        }
         self.values.lock().unwrap().remove(account);
         Ok(())
     }
@@ -466,22 +506,35 @@ impl Workspace {
                 &self.keys,
                 connection.config.connection_id.as_deref().unwrap(),
                 serde_json::to_value(&connection.config).unwrap(),
-                &serde_json::to_vec(connection).unwrap(),
+                &legacy_bytes(connection),
                 replacing,
             )
             .unwrap();
     }
     fn load(&self, id: &str) -> Connection {
-        decode_connection(
-            &self
-                .storage()
-                .load_connection(&self.keys, id)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap()
+        connections::read(&self.storage(), &self.keys, Some(id)).unwrap()
+    }
+    fn cache_path(&self, id: &str) -> std::path::PathBuf {
+        let workspace = self
+            .storage()
+            .connection_manifest()
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        self.device
+            .path()
+            .join(format!("catalog-v1-{workspace}-{id}"))
     }
 }
+fn legacy_bytes(connection: &Connection) -> Vec<u8> {
+    let mut value = serde_json::to_value(connection).unwrap();
+    value.as_object_mut().unwrap().remove("catalogKey");
+    if let Some(catalog) = &connection.catalog {
+        value["catalog"] = json!(catalog);
+    }
+    serde_json::to_vec(&value).unwrap()
+}
+
 fn store_observation(
     storage: &Storage,
     keys: &impl KeyStore,
@@ -489,10 +542,12 @@ fn store_observation(
     observed: Catalog,
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
-    super::store_observation(storage, keys, &expected, connection, observed)
+    persist_refresh(storage, keys, &expected, connection, observed)?;
+    Ok(status(storage, connection, ConnectionAccess::default()))
 }
 fn browser() -> Connection {
     Connection {
+        catalog_key: None,
         config: config("openai", AuthKind::Oauth),
         key: String::new(),
         catalog: None,
@@ -503,9 +558,1152 @@ fn browser() -> Connection {
             client_id: "synthetic-client".into(),
             subject: "synthetic-subject".into(),
             scopes: vec!["chatgpt.tokens.use.direct".into()],
+            refresh_block: None,
         }),
     }
 }
+#[test]
+fn legacy_catalog_migration_survives_failed_publication_and_skipped_releases() {
+    for catalog in [
+        json!({"source":"account","models":["gpt-4o-mini"]}),
+        json!({"source":"account","models":["gpt-4o-mini"],"checked_at":10,
+            "selectable":[{"id":"gpt-4o-mini","contextWindow":8192,"maxTokens":4096}]}),
+    ] {
+        let workspace = Workspace::new();
+        let storage = workspace.storage();
+        let lock = storage.lock_credentials().unwrap();
+        let config = config("openai", AuthKind::ApiKey);
+        let id = config.connection_id.as_deref().unwrap();
+        let legacy = json!({"config":config, "catalog":catalog, "key":"synthetic-key"});
+        let original = serde_json::to_vec(&legacy).unwrap();
+        storage
+            .save_connection(
+                &workspace.keys,
+                id,
+                legacy["config"].clone(),
+                &original,
+                false,
+            )
+            .unwrap();
+        let mut connection = workspace.load(id);
+        assert_eq!(json!(connection.catalog), catalog);
+        model::save_observed(
+            &storage,
+            &config,
+            "gpt-4o-mini".into(),
+            &self::catalog(&connection),
+        )
+        .unwrap();
+        let settings = storage.read_connection_settings(id).unwrap().unwrap();
+        let path = workspace.cache_path(id);
+        std::fs::create_dir(&path).unwrap();
+        assert!(
+            store_observation(
+                &storage,
+                &workspace.keys,
+                &mut connection,
+                Catalog::default()
+            )
+            .is_err()
+        );
+        assert_eq!(
+            *storage
+                .load_connection(&workspace.keys, id)
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        std::fs::remove_dir(&path).unwrap();
+
+        workspace
+            .keys
+            .fail_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            store_observation(
+                &storage,
+                &workspace.keys,
+                &mut workspace.load(id),
+                Catalog::default()
+            )
+            .is_err()
+        );
+        assert!(path.is_file());
+        assert_eq!(
+            *storage
+                .load_connection(&workspace.keys, id)
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        drop(lock);
+        workspace
+            .keys
+            .fail_write
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let reopened = workspace.storage();
+        recover_storage(&reopened, &workspace.keys).unwrap();
+        let _lock = reopened.lock_credentials().unwrap();
+        let mut retry = workspace.load(id);
+        assert_eq!(json!(retry.catalog), catalog);
+        store_observation(&reopened, &workspace.keys, &mut retry, Catalog::default()).unwrap();
+        let migrated = workspace.load(id);
+        let saved = json!(migrated.catalog);
+        assert_eq!(saved["models"], catalog["models"]);
+        assert_eq!(saved["selectable"], catalog["selectable"]);
+        assert!(migrated.catalog_key.is_some());
+        assert_eq!(
+            reopened.read_connection_settings(id).unwrap().unwrap(),
+            settings
+        );
+        assert_eq!(
+            model::required(&reopened, &config).unwrap().model,
+            "gpt-4o-mini"
+        );
+    }
+}
+
+#[test]
+fn automatic_and_manual_discovery_share_a_gate_only_for_the_same_connection() {
+    let state = Ai::default();
+    let manual = refresh_gate(&state, "garden", "work").unwrap();
+    let held = manual.lock().unwrap();
+    let automatic = refresh_gate(&state, "garden", "work").unwrap();
+    assert!(automatic.try_lock().is_err());
+    assert!(
+        refresh_gate(&state, "garden", "other")
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    );
+    assert!(
+        refresh_gate(&state, "other", "work")
+            .unwrap()
+            .try_lock()
+            .is_ok()
+    );
+    drop(held);
+    assert!(automatic.try_lock().is_ok());
+}
+
+#[test]
+fn catalog_writes_leave_the_grant_untouched_and_reject_late_results() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let state = Ai::default();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    let secret = || {
+        storage
+            .load_connection(&workspace.keys, &id)
+            .unwrap()
+            .unwrap()
+    };
+    let before = secret();
+    let mut stale = workspace.load(&id);
+    let list = Catalog {
+        source: Source::Account,
+        models: (0..1900)
+            .map(|i| format!("synthetic-model-{i:020}"))
+            .collect(),
+        ..Catalog::default()
+    };
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    store_observation(&storage, &workspace.keys, &mut connection, list.clone()).unwrap();
+    assert_eq!(workspace.load(&id).catalog.unwrap().models, list.models);
+    assert_eq!(secret(), before);
+    assert_eq!(
+        store_observation(&storage, &workspace.keys, &mut stale, Catalog::default())
+            .err()
+            .as_deref(),
+        Some("native.ai.catalog.connectionChanged")
+    );
+    workspace
+        .keys
+        .fail_write
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut replacement = browser();
+    replacement.config = connection.config.clone();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut replacement,
+        true,
+    )
+    .unwrap();
+    assert!(workspace.load(&id).catalog.is_none());
+    assert!(store_observation(&storage, &workspace.keys, &mut connection, list).is_err());
+    assert!(workspace.load(&id).catalog.is_none());
+}
+
+#[test]
+fn unreadable_legacy_records_are_not_migrated() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let config = config("openai", AuthKind::Oauth);
+    let id = config.connection_id.as_deref().unwrap();
+    let legacy = json!({"config":config,"key":"","codex":{"access":"synthetic"}});
+    let original = serde_json::to_vec(&legacy).unwrap();
+    storage
+        .save_connection(
+            &workspace.keys,
+            id,
+            legacy["config"].clone(),
+            &original,
+            false,
+        )
+        .unwrap();
+    assert!(connections::read(&storage, &workspace.keys, Some(id)).is_err());
+    assert_eq!(
+        *storage
+            .load_connection(&workspace.keys, id)
+            .unwrap()
+            .unwrap(),
+        original
+    );
+    assert!(!workspace.cache_path(id).exists());
+}
+
+#[test]
+fn rejected_legacy_grant_stays_blocked_across_reopen_and_rename_until_replaced() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let config = config("openai", AuthKind::Oauth);
+    let id = config.connection_id.as_deref().unwrap();
+    let legacy = json!({
+        "config": config, "key": "",
+        "oauth": {
+            "access":"synthetic-access","refresh":"synthetic-refresh","expires":1,
+            "clientId":"synthetic-client","subject":"synthetic-subject",
+            "scopes":["chatgpt.tokens.use.direct"]
+        }
+    });
+    storage
+        .save_connection(
+            &workspace.keys,
+            id,
+            legacy["config"].clone(),
+            &serde_json::to_vec(&legacy).unwrap(),
+            false,
+        )
+        .unwrap();
+    let mut connection = workspace.load(id);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(REJECTED.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(REJECTED));
+    storage
+        .rename_connection(&workspace.keys, id, "Renamed")
+        .unwrap();
+    drop(_lease);
+    let reopened = workspace.storage();
+    let _lease = reopened.lock_credentials().unwrap();
+    let mut connection = workspace.load(id);
+    let unavailable = status(&reopened, &connection, ConnectionAccess::default());
+    assert!(!unavailable.available);
+    assert_eq!(unavailable.reason.as_deref(), Some(REJECTED));
+    assert_eq!(
+        native_model::begin_rotation(&reopened, &workspace.keys, &mut connection)
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
+    let old = connection.oauth.as_ref().unwrap();
+    assert_eq!(old.client_id, "synthetic-client");
+    assert_eq!(old.subject, "synthetic-subject");
+    connection.oauth = browser().oauth;
+    connection.oauth.as_mut().unwrap().refresh = "replacement".into();
+    workspace.save(&connection, true);
+    assert!(status(&reopened, &workspace.load(id), ConnectionAccess::default()).available);
+}
+
+#[tokio::test]
+async fn rejected_refresh_blocks_queued_requests_until_a_recovered_reconnect() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let state = Ai::default();
+    workspace.save(&connection, false);
+    let result = state
+        .renew_access("garden", &id, async {
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Err(REJECTED.into()),
+            )
+        })
+        .await;
+    assert_eq!(result.err().as_deref(), Some(REJECTED));
+    assert!(
+        !state
+            .reject_request(
+                "garden",
+                &id,
+                0,
+                workspace.load(&id).credential_fingerprint()
+            )
+            .unwrap()
+    );
+    state.model_changed("garden", Some(&id)).unwrap();
+    let mut loaded = workspace.load(&id);
+    let queued = state
+        .renew_access("garden", &id, async {
+            native_model::begin_rotation(&storage, &workspace.keys, &mut loaded)?;
+            panic!("reused rejected grant")
+        })
+        .await;
+    assert_eq!(queued.err().as_deref(), Some(REJECTED));
+    assert!(
+        state
+            .access_state("other", Some(&id))
+            .unwrap()
+            .issue
+            .is_none()
+    );
+    state.admit_connection("garden", &browser()).unwrap();
+    loaded.oauth = browser().oauth;
+    loaded.oauth.as_mut().unwrap().refresh = "recovered".into();
+    workspace.save(&loaded, true);
+    let restored = workspace.load(&id);
+    let current = state
+        .connection_status(&storage, "garden", &restored)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    state.admit_connection("garden", &restored).unwrap();
+    assert!(
+        state
+            .renew_access("garden", &id, async { Ok(restored) })
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
+fn http_rejection_only_blocks_the_credentials_that_the_provider_rejected() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    assert!(
+        state
+            .reject_request("garden", &id, 0, connection.credential_fingerprint())
+            .unwrap()
+    );
+    assert_eq!(
+        state
+            .admit_connection("garden", &workspace.load(&id))
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
+
+    // Journal recovery can publish a replacement without returning success to the login caller.
+    connection.oauth.as_mut().unwrap().refresh = "recovered".into();
+    workspace.save(&connection, true);
+    let restored = workspace.load(&id);
+    let current = state
+        .connection_status(&storage, "garden", &restored)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    state.admit_connection("garden", &restored).unwrap();
+    assert!(
+        state
+            .reject_request("garden", &id, 0, restored.credential_fingerprint())
+            .unwrap()
+    );
+    assert_eq!(
+        state.admit_connection("garden", &restored).err().as_deref(),
+        Some(REJECTED)
+    );
+}
+
+#[test]
+fn explicit_refresh_repairs_a_damaged_catalog_without_replacing_the_grant() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    let grant = storage
+        .load_connection(&workspace.keys, &id)
+        .unwrap()
+        .unwrap();
+    std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
+    let mut retry =
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Repair)
+            .unwrap();
+    assert!(store_observation(&storage, &workspace.keys, &mut retry, Catalog::default()).is_err());
+    assert_eq!(std::fs::read(workspace.cache_path(&id)).unwrap(), b"bad");
+    std::fs::write(
+        workspace.cache_path(&id),
+        vec![0; situate_core::ai_storage::connections::CATALOG_BYTES + 1024],
+    )
+    .unwrap();
+    let mut retry =
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Repair)
+            .unwrap();
+    let list = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    store_observation(&storage, &workspace.keys, &mut retry, list).unwrap();
+    assert_eq!(workspace.load(&id).catalog.unwrap().models, ["gpt-4o-mini"]);
+    assert_eq!(
+        storage
+            .load_connection(&workspace.keys, &id)
+            .unwrap()
+            .unwrap(),
+        grant
+    );
+}
+
+#[test]
+fn reconnect_replaces_a_truncated_catalog_without_reading_it() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    std::fs::write(workspace.cache_path(&id), b"bad").unwrap();
+    assert!(
+        connections::read_with_catalog(&storage, &workspace.keys, Some(&id), CatalogRead::Strict)
+            .is_err()
+    );
+    connection.oauth.as_mut().unwrap().refresh = "replacement".into();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        true,
+    )
+    .unwrap();
+    let record = capture_record(&storage, &connection).unwrap();
+    let observed = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    let status = complete_login(&storage, &record, &mut connection, observed).unwrap();
+    assert!(status.available);
+    let saved = workspace.load(&id);
+    assert_eq!(saved.catalog.unwrap().models, ["gpt-4o-mini"]);
+    assert_eq!(saved.oauth.unwrap().refresh, "replacement");
+}
+
+#[test]
+fn a_catalog_write_failure_does_not_undo_api_key_setup() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = Connection {
+        config: config("openai", AuthKind::ApiKey),
+        key: "synthetic".into(),
+        oauth: None,
+        catalog: Some(Catalog::default()),
+        catalog_key: None,
+    };
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&browser(), false);
+    let cache = workspace.cache_path(&id);
+    std::fs::create_dir(&cache).unwrap();
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut connection,
+        false,
+    )
+    .unwrap();
+    assert!(connection.catalog.is_none());
+    let saved = workspace.load(&id);
+    assert_eq!(saved.key, "synthetic");
+    let status = setup_status(&storage, &saved);
+    assert!(status.available);
+    assert_eq!(status.catalog.source, Source::Unknown);
+    assert_eq!(
+        storage
+            .connection_manifest()
+            .unwrap()
+            .unwrap()
+            .connections
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn reconnect_clears_the_rejection_even_if_catalog_setup_fails() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    assert!(
+        state
+            .reject_request("garden", &id, 0, connection.credential_fingerprint())
+            .unwrap()
+    );
+    connection.oauth.as_mut().unwrap().refresh = "replacement".into();
+    let fail = &workspace.keys.fail_write;
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        connections::save(
+            &storage,
+            &workspace.keys,
+            &state,
+            "garden",
+            &mut connection,
+            true
+        )
+        .is_err()
+    );
+    assert_eq!(
+        state
+            .admit_connection("garden", &workspace.load(&id))
+            .err()
+            .as_deref(),
+        Some(REJECTED)
+    );
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &state,
+        "garden",
+        &mut connection,
+        true,
+    )
+    .unwrap();
+    std::fs::create_dir(workspace.cache_path(&id)).unwrap();
+    assert!(
+        store_observation(
+            &storage,
+            &workspace.keys,
+            &mut connection,
+            Catalog::default()
+        )
+        .is_err()
+    );
+    std::fs::remove_dir(workspace.cache_path(&id)).unwrap();
+    assert_eq!(workspace.load(&id).oauth.unwrap().refresh, "replacement");
+    state.admit_connection("garden", &connection).unwrap();
+    assert!(
+        state
+            .access_state("garden", Some(&id))
+            .unwrap()
+            .issue
+            .is_none()
+    );
+}
+
+#[test]
+fn interrupted_rotation_and_failed_replacement_never_replay_the_old_grant() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.refresh = "rotated".into();
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        native_model::finish_rotation(
+            &storage,
+            &workspace.keys,
+            snapshot,
+            connection,
+            Ok(replacement)
+        )
+        .is_err()
+    );
+    drop(_lease);
+    workspace
+        .keys
+        .fail_write
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let reopened = workspace.storage();
+    recover_storage(&reopened, &workspace.keys).unwrap();
+    let _lease = reopened.lock_credentials().unwrap();
+    let mut retained = workspace.load(&id);
+    assert_eq!(
+        retained.oauth.as_ref().unwrap().refresh,
+        "synthetic-refresh"
+    );
+    let unavailable = status(&reopened, &retained, ConnectionAccess::default());
+    assert!(!unavailable.available);
+    assert_eq!(unavailable.reason.as_deref(), Some(REFRESH_UNCONFIRMED));
+    assert_eq!(
+        native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
+            .err()
+            .as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+}
+
+#[tokio::test]
+async fn settings_distinguish_ongoing_renewal_from_an_interrupted_rotation() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let read = |state: &Ai| {
+        let saved = workspace.load(&id);
+        state.connection_status(&storage, "garden", &saved).unwrap()
+    };
+    state
+        .renew_access("garden", &id, async {
+            let mut replacement = connection.oauth.clone().unwrap();
+            replacement.expires = u64::MAX;
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            let current = read(&state);
+            assert!(!current.available);
+            assert_eq!(
+                current.reason.as_deref(),
+                Some("native.ai.request.refreshing")
+            );
+            assert_eq!(
+                read(&Ai::default()).reason.as_deref(),
+                Some(REFRESH_UNCONFIRMED)
+            );
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Ok(replacement),
+            )
+        })
+        .await
+        .unwrap();
+    let renewed = read(&state);
+    assert!(renewed.available);
+    assert!(renewed.reason.is_none());
+}
+
+#[tokio::test]
+async fn recovered_renewal_clears_the_warning_and_accepts_new_authentication_results() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let result = state
+        .renew_access("garden", &id, async {
+            let mut replacement = connection.oauth.clone().unwrap();
+            replacement.expires = u64::MAX;
+            let snapshot =
+                native_model::begin_rotation(&storage, &workspace.keys, &mut connection)?;
+            native_model::finish_rotation(
+                &storage,
+                &workspace.keys,
+                snapshot,
+                connection,
+                Ok(replacement),
+            )?;
+            Err(KEY_ERROR.into())
+        })
+        .await;
+    assert_eq!(result.err().as_deref(), Some(KEY_ERROR));
+    let recovered = workspace.load(&id);
+    let current = state
+        .connection_status(&storage, "garden", &recovered)
+        .unwrap();
+    assert!(current.available);
+    assert!(current.reason.is_none());
+    let generation = state.access_state("garden", Some(&id)).unwrap().generation;
+    assert!(
+        state
+            .reject_request(
+                "garden",
+                &id,
+                generation,
+                recovered.credential_fingerprint()
+            )
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn overlapping_http_rejection_does_not_block_retry_after_transient_renewal_failure() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let credential = connection.credential_fingerprint();
+    workspace.save(&connection, false);
+    let result = native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&state, "garden"),
+        workspace.storage(),
+        connection,
+        CancellationToken::new(),
+        workspace.keys.clone(),
+        |_, _| async {
+            state.reject_request("garden", &id, 0, credential).unwrap();
+            Err(crate::openai_oauth::ERROR.into())
+        },
+    )
+    .await;
+    assert_eq!(result.err().as_deref(), Some(REFRESH_FAILED));
+    let saved = workspace.load(&id);
+    state.admit_connection("garden", &saved).unwrap();
+    let status = state.connection_status(&storage, "garden", &saved).unwrap();
+    assert!(status.available);
+    assert_eq!(status.reason.as_deref(), Some(REFRESH_FAILED));
+}
+
+#[tokio::test]
+async fn failed_preparation_never_reports_a_successful_renewal() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let state = Ai::default();
+    let connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut previous = browser();
+    previous.oauth.as_mut().unwrap().refresh = "previous".into();
+    assert!(
+        state
+            .reject_request("garden", &id, 0, previous.credential_fingerprint())
+            .unwrap()
+    );
+    state.admit_connection("garden", &connection).unwrap();
+    workspace
+        .keys
+        .fail_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&state, "garden"),
+        workspace.storage(),
+        connection,
+        CancellationToken::new(),
+        workspace.keys.clone(),
+        |_, _| async { panic!("dispatched without a durable marker") },
+    )
+    .await;
+    assert!(result.is_err());
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    let current = state.connection_status(&storage, "garden", &saved).unwrap();
+    assert!(current.available);
+    assert_eq!(current.reason.as_deref(), Some(REFRESH_FAILED));
+    assert_eq!(saved.oauth.unwrap().refresh, "synthetic-refresh");
+}
+
+#[test]
+fn cleanup_failure_before_dispatch_allows_retry_after_reopen() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    workspace
+        .keys
+        .fail_delete
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = native_model::begin_rotation(&storage, &workspace.keys, &mut connection);
+    assert_eq!(result.err().as_deref(), Some("synthetic cleanup failure"));
+    drop(lock);
+    assert!(recover_storage(&workspace.storage(), &workspace.keys).is_err());
+    workspace
+        .keys
+        .fail_delete
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let reopened = workspace.storage();
+    recover_storage(&reopened, &workspace.keys).unwrap();
+    let _lock = reopened.lock_credentials().unwrap();
+    let mut retry = workspace.load(&id);
+    assert_eq!(retry.oauth.as_ref().unwrap().refresh, "synthetic-refresh");
+    assert_eq!(
+        status(&reopened, &retry, ConnectionAccess::default())
+            .reason
+            .as_deref(),
+        Some(REFRESH_FAILED)
+    );
+    native_model::begin_rotation(&reopened, &workspace.keys, &mut retry).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+}
+
+#[test]
+fn an_uncertain_response_stays_blocked_when_settings_reload_after_unlock() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(REFRESH_UNCONFIRMED.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(REFRESH_UNCONFIRMED));
+    let mut notified = false;
+    native_model::publish_renewal(
+        lock,
+        || (),
+        |_| {
+            let reopened = workspace.storage();
+            let _lease = reopened.lock_credentials().unwrap();
+            let mut retained = workspace.load(&id);
+            assert_eq!(
+                native_model::begin_rotation(&reopened, &workspace.keys, &mut retained)
+                    .err()
+                    .as_deref(),
+                Some(REFRESH_UNCONFIRMED)
+            );
+            notified = true;
+        },
+    );
+    assert!(notified);
+}
+
+#[test]
+fn manual_renewal_notifies_settings_after_the_catalog_is_current() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.expires = u64::MAX;
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let mut renewed = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Ok(replacement),
+    )
+    .unwrap();
+    let record = capture_record(&storage, &renewed).unwrap();
+    assert!(due(&catalog(&renewed), unix_seconds()));
+    let mut scheduled = None;
+    native_model::publish_renewal(
+        lock,
+        || {
+            let _lock = storage.lock_credentials().unwrap();
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                &mut renewed,
+                Catalog::default(),
+            )
+        },
+        |_| {
+            let _lock = storage.lock_credentials().unwrap();
+            scheduled = Some(due(&catalog(&workspace.load(&id)), unix_seconds()));
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled, Some(false));
+}
+
+#[test]
+fn failed_preference_initialization_still_publishes_the_new_catalog_after_unlock() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    workspace.save(&connection, false);
+    let record = capture_record(&storage, &connection).unwrap();
+    storage.save_connection_settings(&record.id, b"{").unwrap();
+    let mut notified = false;
+    let result = native_model::publish_renewal(
+        lock,
+        || {
+            let _lock = storage.lock_credentials().unwrap();
+            persist_refresh(
+                &storage,
+                &workspace.keys,
+                &record,
+                &mut connection,
+                Catalog {
+                    source: Source::Account,
+                    models: vec!["gpt-4o-mini".into()],
+                    ..Catalog::default()
+                },
+            )
+        },
+        |result| {
+            assert!(result.is_err());
+            let _lock = storage.lock_credentials().unwrap();
+            assert_eq!(catalog(&workspace.load(&record.id)).models, ["gpt-4o-mini"]);
+            notified = true;
+        },
+    );
+    assert!(result.is_err());
+    assert!(notified);
+    assert_eq!(
+        storage
+            .read_connection_settings(&record.id)
+            .unwrap()
+            .unwrap(),
+        b"{"
+    );
+}
+
+#[test]
+fn oversized_observations_throttle_discovery_without_replacing_cached_models() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lock = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    connection.oauth.as_mut().unwrap().expires = u64::MAX;
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let oversized = Catalog {
+        source: Source::Account,
+        models: (0..1900)
+            .map(|i| format!("synthetic-model-{i:01200}"))
+            .collect(),
+        ..Catalog::default()
+    };
+    let small = Catalog {
+        source: Source::Account,
+        models: vec!["gpt-4o-mini".into()],
+        ..Catalog::default()
+    };
+    let models = small.models.clone();
+    for (observed, expected, notify) in [
+        (oversized.clone(), vec![], false),
+        (small, models.clone(), true),
+        (oversized, models, false),
+    ] {
+        let record = capture_record(&storage, &connection).unwrap();
+        let changed = persist_refresh(
+            &storage,
+            &workspace.keys,
+            &record,
+            &mut connection,
+            observed,
+        )
+        .unwrap();
+        assert_eq!(changed == RefreshResult::Changed, notify);
+        if !notify {
+            assert_eq!(changed, RefreshResult::Failed);
+        }
+        let stored = catalog(&workspace.load(&id));
+        assert_eq!(stored.models, expected);
+        assert!(!due(&stored, unix_seconds()));
+    }
+}
+
+#[test]
+fn rotation_fits_a_full_saved_catalog_and_restores_it_after_cancellation() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    connection.catalog = Some(Catalog {
+        source: Source::Account,
+        models: (0..1800)
+            .map(|id| format!("synthetic-model-{id:017}"))
+            .collect(),
+        ..Catalog::default()
+    });
+    let extra = 65_536 - legacy_bytes(&connection).len();
+    for model in connection
+        .catalog
+        .as_mut()
+        .unwrap()
+        .models
+        .iter_mut()
+        .take(extra)
+    {
+        model.push('x');
+    }
+    let full = legacy_bytes(&connection);
+    assert_eq!(full.len(), 65_536);
+    workspace.save(&connection, false);
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    assert_eq!(
+        workspace.load(&id).check_renewal().err().as_deref(),
+        Some(REFRESH_UNCONFIRMED)
+    );
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err("native.ai.response.stopped".into()),
+    );
+    assert_eq!(result.err().as_deref(), Some("native.ai.response.stopped"));
+    assert_eq!(legacy_bytes(&workspace.load(&id)), full);
+    let mut retry = workspace.load(&id);
+    let catalog = retry.catalog.clone();
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        retry,
+        Err(crate::openai_oauth::ERROR.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(crate::openai_oauth::ERROR));
+    let mut retry = workspace.load(&id);
+    assert!(retry.catalog == catalog);
+    assert_eq!(
+        status(&storage, &retry, ConnectionAccess::default())
+            .reason
+            .as_deref(),
+        Some(REFRESH_FAILED)
+    );
+    let mut larger = retry.oauth.clone().unwrap();
+    larger.refresh_block = None;
+    larger.refresh = "longer-synthetic-refresh-token".into();
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(larger)).unwrap();
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    assert_eq!(saved.catalog, catalog);
+    assert_eq!(
+        saved.oauth.unwrap().refresh,
+        "longer-synthetic-refresh-token"
+    );
+}
+
+#[test]
+fn retryable_failure_releases_the_grant_and_success_replaces_it() {
+    let workspace = Workspace::new();
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    let cache = Catalog {
+        source: Source::Account,
+        models: vec!["synthetic-model".into()],
+        ..Catalog::default()
+    };
+    connection.catalog = Some(cache.clone());
+    workspace.save(&connection, false);
+    let mut replacement = connection.oauth.clone().unwrap();
+    replacement.refresh = "rotated".into();
+    replacement.expires = u64::MAX;
+    let snapshot =
+        native_model::begin_rotation(&storage, &workspace.keys, &mut connection).unwrap();
+    let result = native_model::finish_rotation(
+        &storage,
+        &workspace.keys,
+        snapshot,
+        connection,
+        Err(crate::openai_oauth::ERROR.into()),
+    );
+    assert_eq!(result.err().as_deref(), Some(crate::openai_oauth::ERROR));
+    drop(_lease);
+    let storage = workspace.storage();
+    let _lease = storage.lock_credentials().unwrap();
+    let mut retry = workspace.load(&id);
+    let reopened = status(&storage, &retry, ConnectionAccess::default());
+    assert!(reopened.available);
+    assert_eq!(reopened.reason.as_deref(), Some(REFRESH_FAILED));
+    assert_eq!(retry.catalog, Some(cache));
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut retry).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, retry, Ok(replacement))
+        .unwrap();
+    let saved = workspace.load(&id);
+    saved.check_renewal().unwrap();
+    assert!(
+        status(&storage, &saved, ConnectionAccess::default())
+            .reason
+            .is_none()
+    );
+    assert_eq!(saved.oauth.unwrap().refresh, "rotated");
+}
+
 #[tokio::test]
 async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_transport() {
     let workspace = Workspace::new();
@@ -527,6 +1725,7 @@ async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_t
         .await
         .unwrap();
     let mut connection = Connection {
+        catalog_key: None,
         config: config("openrouter", AuthKind::ApiKey),
         key: "synthetic-key".into(),
         oauth: None,
@@ -585,7 +1784,9 @@ async fn qualified_live_models_survive_reopen_and_use_only_the_native_provider_t
     .unwrap();
     assert!(model::admit_workspace(&storage, &reopened).is_err());
     assert_eq!(
-        status(&storage, &reopened, false).selected_model.as_deref(),
+        status(&storage, &reopened, ConnectionAccess::default())
+            .selected_model
+            .as_deref(),
         Some(id)
     );
     assert_eq!(choice.target().unwrap().1, url);
@@ -690,7 +1891,15 @@ async fn caches_are_encrypted_per_connection_and_failure_or_reauth_preserves_exp
     )
     .await;
     assert_eq!(observed, Catalog::default());
-    let result = store_observation(&storage, &workspace.keys, &mut first, observed).unwrap();
+    let record = capture_record(&storage, &first).unwrap();
+    let attempt =
+        persist_refresh(&storage, &workspace.keys, &record, &mut first, observed).unwrap();
+    assert_eq!(attempt, RefreshResult::Failed);
+    let result = status(
+        &storage,
+        &workspace.load(&first_id),
+        ConnectionAccess::default(),
+    );
     assert!(result.available);
     assert_eq!(result.catalog.source, Source::Account);
     assert_eq!(result.catalog.models, ["gpt-4o-mini"]);
@@ -721,6 +1930,96 @@ async fn caches_are_encrypted_per_connection_and_failure_or_reauth_preserves_exp
     assert_eq!(storage.read_connection_settings(&first_id).unwrap(), before);
 }
 #[tokio::test]
+async fn closing_during_manual_discovery_waits_for_the_rotated_grant() {
+    let workspace = Workspace::new();
+    let scope = "discovery-test";
+    let app = tauri::test::mock_app();
+    app.manage(Ai::default());
+    app.manage(conversations::Conversations::default());
+    app.manage(crate::workspaces::test_workspaces(&[(
+        "main",
+        situate_core::workspaces::Location {
+            id: scope.into(),
+            name: "Workspace".into(),
+            display: "Workspace".into(),
+            kind: "path".into(),
+            handle: workspace.root.path().to_string_lossy().into_owned(),
+        },
+    )]));
+    let session =
+        crate::workspaces::control_authorization_session(app.handle(), "main", scope).unwrap();
+    let owners = app.state::<conversations::Conversations>();
+    let state = app.state::<Ai>();
+    let connection = browser();
+    let id = connection.config.connection_id.clone().unwrap();
+    workspace.save(&connection, false);
+    let cancel = CancellationToken::new();
+    let storage = workspace.storage();
+    let lock = storage.lock_credentials().unwrap();
+    let (dispatched, waiting) = tokio::sync::oneshot::channel();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    let renewal = conversations::renew_for_catalog(
+        app.handle(),
+        "main",
+        &session,
+        &cancel,
+        native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, scope),
+            storage,
+            connection,
+            cancel.clone(),
+            workspace.keys.clone(),
+            |mut old, provider_cancel| async move {
+                dispatched.send(()).unwrap();
+                response.await.unwrap();
+                assert!(!provider_cancel.is_cancelled());
+                old.access = "rotated-access".into();
+                old.refresh = "rotated-refresh".into();
+                Ok(old)
+            },
+        ),
+    );
+    let close = async {
+        waiting.await.unwrap();
+        state.closing.lock().unwrap().insert(scope.into());
+        assert!(owners.has_active(scope).unwrap());
+        assert!(!owners.has_active("other").unwrap());
+        owners.abort(Some(scope));
+        assert!(cancel.is_cancelled());
+        let settled = owners.wait_scope(scope);
+        tokio::pin!(settled);
+        tokio::select! {
+            biased;
+            _ = &mut settled => panic!("closure finished before the provider replied"),
+            _ = std::future::ready(()) => {}
+        }
+        reply.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), settled)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!owners.has_active(scope).unwrap());
+    };
+    let (result, ()) = tokio::join!(renewal, close);
+    result.unwrap();
+    drop(lock);
+    let late = conversations::renew_for_catalog(
+        app.handle(),
+        "main",
+        &session,
+        &CancellationToken::new(),
+        async { panic!("cannot start a second renewal during close") },
+    )
+    .await;
+    assert!(matches!(late, Err(reason) if reason == "native.ai.response.closing"));
+    let reopened = workspace.load(&id);
+    reopened.check_renewal().unwrap();
+    assert_eq!(request(&reopened).unwrap().secret, "rotated-access");
+    assert_eq!(reopened.oauth.unwrap().refresh, "rotated-refresh");
+}
+
+#[tokio::test]
 async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cache_write_failure() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
@@ -730,7 +2029,9 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
     workspace.save(&connection, false);
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
-    refresh_connection(
+    native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&Ai::default(), "discovery-test"),
         storage,
         connection,
         cancel.clone(),
@@ -760,10 +2061,8 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
     )
     .await;
     assert_eq!(observed.source, Source::Unknown);
-    workspace
-        .keys
-        .fail_write
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cache = workspace.cache_path(&id);
+    std::fs::create_dir(&cache).unwrap();
     assert!(
         store_observation(
             &workspace.storage(),
@@ -773,10 +2072,8 @@ async fn rotation_is_durable_before_discovery_and_survives_cancel_denial_and_cac
         )
         .is_err()
     );
-    workspace
-        .keys
-        .fail_write
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    std::fs::remove_dir(cache).unwrap();
+    let mut restored = workspace.load(&id);
     assert_eq!(
         workspace.load(&id).oauth.unwrap().refresh,
         "rotated-refresh"
@@ -815,7 +2112,9 @@ async fn selection_change_during_renewal_keeps_rotation_and_discovery_bound_to_t
     let mut external = storage.connection_manifest().unwrap().unwrap();
     external.selected = Some(second_id.clone());
     let path = workspace.manifest_path();
-    refresh_connection(
+    native_model::refresh_with(
+        &TestRotation::Authorized,
+        (&Ai::default(), "discovery-test"),
         storage,
         first,
         CancellationToken::new(),
@@ -885,7 +2184,9 @@ async fn identity_change_between_credential_read_and_refresh_snapshot_stops_befo
         std::fs::write(&path, &bytes).unwrap();
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked = called.clone();
-        let result = refresh_connection(
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             storage,
             loaded,
             CancellationToken::new(),
@@ -931,6 +2232,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(initial.clone()).unwrap(),
+        None,
     )
     .unwrap();
     connection.catalog = Some(Catalog {
@@ -959,6 +2261,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
+        None,
     )
     .unwrap();
     toggled["generatedComments"] = json!(false);
@@ -966,6 +2269,7 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         &storage,
         &connection,
         serde_json::from_value(toggled.clone()).unwrap(),
+        None,
     )
     .unwrap();
     assert_eq!(serde_json::to_value(saved).unwrap(), toggled);
@@ -980,7 +2284,8 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
             model::save_current_settings(
                 &storage,
                 &connection,
-                serde_json::from_value(changed).unwrap()
+                serde_json::from_value(changed).unwrap(),
+                None
             )
             .err()
             .as_deref(),
@@ -997,7 +2302,8 @@ fn settings_toggles_preserve_excluded_choices_but_changed_or_enabled_choices_req
         model::save_current_settings(
             &storage,
             &connection,
-            serde_json::from_value(toggled).unwrap()
+            serde_json::from_value(toggled).unwrap(),
+            None
         )
         .is_ok()
     );
@@ -1032,7 +2338,7 @@ fn settings_initialization_reads_the_latest_encrypted_catalog_even_when_config_i
             .unwrap();
     assert_eq!(current["chat"]["model"], "recommended");
     assert_eq!(current["comment"]["model"], "recommended");
-    let status = status(&storage, &connection, false);
+    let status = status(&storage, &connection, ConnectionAccess::default());
     assert!(status.selected_model.is_none());
     assert!(status.model_error.is_some());
     assert!(storage.read_connection_settings(id).unwrap().is_some());
@@ -1068,7 +2374,9 @@ async fn changed_or_removed_record_after_refresh_dispatch_retains_the_returned_g
         let dispatched_path = path.clone();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
-        let result = refresh_connection(
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             storage,
             first,
             cancel,
@@ -1097,11 +2405,25 @@ async fn changed_or_removed_record_after_refresh_dispatch_retains_the_returned_g
                 .id,
             first_id
         );
+        for mode in [
+            CatalogRead::Strict,
+            CatalogRead::Repair,
+            CatalogRead::Optional,
+        ] {
+            assert_eq!(
+                connections::read_with_catalog(&reopened, &workspace.keys, Some(&first_id), mode)
+                    .err()
+                    .as_deref(),
+                Some("native.ai.storage.publicationConflict")
+            );
+        }
         assert_eq!(workspace.keys.values.lock().unwrap().len(), 3);
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked = called.clone();
         let second = workspace.load(&second_id);
-        let next = refresh_connection(
+        let next = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&Ai::default(), "discovery-test"),
             reopened,
             second,
             CancellationToken::new(),
@@ -1180,8 +2502,7 @@ async fn external_configuration_and_selection_edits_during_discovery_are_not_rep
             Duration::from_secs(1),
         )
         .await;
-        let result =
-            super::store_observation(&storage, &workspace.keys, &expected, &mut first, observed);
+        let result = persist_refresh(&storage, &workspace.keys, &expected, &mut first, observed);
         if changed_config {
             assert_eq!(
                 result.err().as_deref(),
@@ -1232,13 +2553,22 @@ fn catalog_refresh_does_not_overwrite_credentials_renewed_during_discovery() {
     let workspace = Workspace::new();
     let storage = workspace.storage();
     let mut captured = browser();
-    workspace.save(&captured, false);
+    connections::save(
+        &storage,
+        &workspace.keys,
+        &Ai::default(),
+        "garden",
+        &mut captured,
+        false,
+    )
+    .unwrap();
     let record = capture_record(&storage, &captured).unwrap();
-    let fingerprint = catalog_fingerprint(&storage, &workspace.keys, &record.id).unwrap();
 
     let mut renewed = workspace.load(&record.id);
-    renewed.oauth.as_mut().unwrap().expires = u64::MAX;
-    workspace.save(&renewed, true);
+    let mut grant = renewed.oauth.clone().unwrap();
+    grant.expires = u64::MAX;
+    let snapshot = native_model::begin_rotation(&storage, &workspace.keys, &mut renewed).unwrap();
+    native_model::finish_rotation(&storage, &workspace.keys, snapshot, renewed, Ok(grant)).unwrap();
     assert!(storage.connection_record(&record.id).unwrap() == record);
 
     let _lock = storage.lock_credentials().unwrap();
@@ -1246,7 +2576,6 @@ fn catalog_refresh_does_not_overwrite_credentials_renewed_during_discovery() {
         &storage,
         &workspace.keys,
         &record,
-        fingerprint,
         &mut captured,
         Catalog {
             source: Source::Account,

@@ -183,6 +183,7 @@ macro_rules! application_handler {
             crate::ai::connections::ai_status,
             crate::ai::connections::ai_preview_conversation_status,
             crate::ai::connections::ai_connections,
+            crate::ai::discovery::ai_check_model_catalog,
             crate::ai::discovery::ai_refresh_models,
             crate::ai::connections::ai_select_connection,
             crate::ai::connections::ai_rename_connection,

@@ -272,6 +272,14 @@ impl Storage {
         Self::read_in(&self.dir, name, limit)
     }
     fn read_in(dir: &Dir, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        Self::read_bounded(dir, name, limit, ERROR)
+    }
+    fn read_bounded(
+        dir: &Dir,
+        name: &str,
+        limit: u64,
+        oversized: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         situate_host::fs::nonblocking_file_options(&mut options);
@@ -288,7 +296,7 @@ impl Storage {
             .read_to_end(&mut bytes)
             .map_err(|_| ERROR)?;
         if bytes.len() as u64 > limit {
-            return Err(ERROR.into());
+            return Err(oversized.into());
         }
         Ok(Some(bytes))
     }

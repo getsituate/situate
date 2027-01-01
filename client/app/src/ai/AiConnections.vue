@@ -24,8 +24,6 @@ import GuideLink from "../user-guide/GuideLink.vue";
 import AiSetup from "./AiSetup.vue";
 import {
   forgetConnection,
-  getStatus,
-  listConnections,
   removeConnection,
   renameConnection,
   selectConnection,
@@ -33,14 +31,19 @@ import {
   type Status,
 } from "./api";
 const id = useId();
-const props = defineProps<{ scope: string; disabled?: boolean }>();
+const props = defineProps<{
+  scope: string;
+  disabled?: boolean;
+  connections: Status[];
+  selected?: string;
+  loading?: boolean;
+  loadError?: unknown;
+}>();
 const emit = defineEmits<{
   changed: [];
+  retry: [];
   editing: [value: boolean];
 }>();
-const connections = ref<Status[]>([]);
-const selected = ref<string>();
-const loading = ref(false);
 const busy = ref(false);
 const error = ref<unknown>("");
 const editing = ref(false);
@@ -56,8 +59,7 @@ const dialogControl =
 const dialog = computed(() => dialogControl.value?.element);
 const title = useTemplateRef<HTMLElement>("title");
 let returnFocus: HTMLElement | null = null;
-let revision = 0;
-const blocked = computed(() => busy.value || loading.value || props.disabled);
+const blocked = computed(() => busy.value || props.loading || props.disabled);
 function providerName(config: Config): string {
   switch (config.provider) {
     case "openai":
@@ -78,41 +80,8 @@ function label(config: Config): string {
 function authentication(config: Config): string {
   return config.auth === "oauth" ? t("ai.browserMethod") : t("ai.apiKeyMethod");
 }
-async function refresh(): Promise<void> {
-  const request = ++revision;
-  loading.value = true;
-  error.value = "";
-  try {
-    const [items, status] = await Promise.all([
-      listConnections(props.scope),
-      getStatus(props.scope),
-    ]);
-    if (request !== revision) return;
-    connections.value = items;
-    selected.value = status.config?.connectionId;
-  } catch (reason) {
-    if (request === revision) error.value = reason;
-  } finally {
-    if (request === revision) loading.value = false;
-  }
-}
-watch(
-  () => props.scope,
-  () => {
-    connections.value = [];
-    selected.value = undefined;
-    editing.value = false;
-    confirmation.value = undefined;
-    dialog.value?.close();
-    void refresh();
-  },
-  { immediate: true },
-);
 watch(editing, (value) => emit("editing", value));
-onBeforeUnmount(() => {
-  revision++;
-  dialog.value?.close();
-});
+onBeforeUnmount(() => dialog.value?.close());
 function edit(config?: Config, event?: MouseEvent): void {
   reconnect.value = config;
   if (event) returnFocus = event.currentTarget as HTMLElement;
@@ -128,13 +97,12 @@ async function closeEditor(): Promise<void> {
 }
 async function connected(): Promise<void> {
   await closeEditor();
-  await refresh();
   emit("changed");
 }
 async function select(event: Event): Promise<void> {
   const control = event.target as HTMLSelectElement;
   const id = control.value;
-  control.value = selected.value ?? "";
+  control.value = props.selected ?? "";
   if (blocked.value || !id) return;
   const scope = props.scope;
   busy.value = true;
@@ -142,7 +110,6 @@ async function select(event: Event): Promise<void> {
   try {
     await selectConnection(scope, id);
     if (scope !== props.scope) return;
-    await refresh();
     emit("changed");
   } catch (reason) {
     if (scope === props.scope) error.value = reason;
@@ -165,6 +132,7 @@ async function confirm(
   if (action === "rename") dialog.value?.querySelector("input")?.focus();
 }
 function cancel(): void {
+  error.value = "";
   dialog.value?.close();
   confirmation.value = undefined;
   if (returnFocus?.isConnected) returnFocus.focus();
@@ -176,7 +144,7 @@ async function apply(): Promise<void> {
   if (
     pending.action === "rename" &&
     (!name.value.trim() ||
-      connections.value.some(
+      props.connections.some(
         (item) =>
           item.config?.connectionId !== pending.config.connectionId &&
           item.config &&
@@ -205,7 +173,6 @@ async function apply(): Promise<void> {
     else return;
     if (scope !== props.scope) return;
     cancel();
-    await refresh();
     emit("changed");
   } catch (reason) {
     if (scope === props.scope) error.value = reason;
@@ -270,7 +237,7 @@ const confirmationTitle = computed(() => {
         pending
         :label="t('localization.loading')"
       />
-      <p v-else-if="!loading && !connections.length && !error">
+      <p v-else-if="!loading && !connections.length && !error && !loadError">
         {{ t("ai.connections.empty") }}
       </p>
       <ul :aria-busy="loading || busy">
@@ -344,15 +311,18 @@ const confirmationTitle = computed(() => {
           </template>
         </li>
       </ul>
-      <div v-if="error && !confirmation" role="alert">
-        <p>{{ localizeError(error) }}</p>
+      <div v-if="(error || loadError) && !confirmation" role="alert">
+        <p>{{ localizeError(error || loadError) }}</p>
         <SituateButton
           class="connection-retry"
           variant="ghost"
           size="small"
           type="button"
           :disabled="blocked"
-          @click="refresh"
+          @click="
+            error = '';
+            emit('retry');
+          "
         >
           {{ t("localization.retry") }}
         </SituateButton>

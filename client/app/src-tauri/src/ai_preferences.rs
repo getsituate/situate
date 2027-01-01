@@ -11,9 +11,17 @@ struct ConversationPreferences {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ModelOverride {
-    connection_id: String,
-    model: String,
+pub(crate) struct ModelOverride {
+    pub(super) connection_id: String,
+    pub(super) model: String,
+}
+impl ModelOverride {
+    fn check_connection(&self, config: &Config) -> Result<(), String> {
+        if config.connection_id.as_ref() != Some(&self.connection_id) {
+            return Err("native.ai.model.selectionChanged".into());
+        }
+        Ok(())
+    }
 }
 fn preferences(storage: &Storage, conversation: &str) -> Result<ConversationPreferences, String> {
     storage
@@ -122,9 +130,7 @@ fn conversation_model(
 ) -> Result<Choice, String> {
     let mut choice = match saved {
         Some(saved) => {
-            if config.connection_id.as_deref() != Some(&saved.connection_id) {
-                return Err(MODEL_ERROR.into());
-            }
+            saved.check_connection(config)?;
             Choice {
                 version: 1,
                 connection: config.association(),
@@ -214,7 +220,7 @@ pub(super) fn preview_conversation_status(
     config: &Config,
     status: Status,
     model: Option<String>,
-    thinking: Option<String>,
+    thinking: Option<(String, ModelOverride)>,
 ) -> Status {
     let saved = (|| {
         let mut saved = ConversationPreferences::default();
@@ -224,12 +230,10 @@ pub(super) fn preview_conversation_status(
                 model,
             });
         }
-        if let Some(thinking) = thinking {
-            let choice =
-                conversation_model(storage, config, saved.model.as_ref(), &status.catalog)?;
-            saved
-                .thinking
-                .insert(thinking_key(config, &choice.model)?, thinking);
+        if let Some((thinking, expected)) = thinking
+            && config.connection_id.as_ref() == Some(&expected.connection_id)
+        {
+            saved.thinking.insert(thinking_key(config, &expected.model)?, thinking);
         }
         Ok(saved)
     })();
@@ -257,6 +261,7 @@ fn preference_status(
     if let Ok(choice) = conversation_model(storage, config, saved.model.as_ref(), &status.catalog)
         && let Ok(key) = thinking_key(config, &choice.model)
     {
+        status.selected_model = Some(choice.model.clone());
         status.thinking_inherited = !saved.thinking.contains_key(&key);
         status.thinking_preference = saved
             .thinking
@@ -296,35 +301,20 @@ pub(super) fn select_conversation_model(
     storage: &Storage,
     connection: Option<&Connection>,
     conversation: &str,
-    model: Option<String>,
+    target: Option<ModelOverride>,
 ) -> Result<(), String> {
     let mut saved = preferences(storage, conversation)?;
-    saved.model = match model {
-        Some(model) => {
-            let connection = connection.ok_or(CHOOSE)?;
-            let config = &connection.config;
-            if model != "recommended" {
-                discovery::catalog(connection).admits_selection(config, &model)?;
-            }
-            resolve_choice(
-                Choice {
-                    version: 1,
-                    connection: config.association(),
-                    model: model.clone(),
-                    thinking: "recommended".into(),
-                    catalog_revision: None,
-                    discovered: None,
-                },
-                &discovery::catalog(connection),
-                "chat",
-            )?;
-            Some(ModelOverride {
-                connection_id: config.connection_id.clone().ok_or(MODEL_ERROR)?,
-                model,
-            })
+    if let Some(target) = &target {
+        let connection = connection.ok_or(CHOOSE)?;
+        let config = &connection.config;
+        target.check_connection(config)?;
+        let catalog = discovery::catalog(connection);
+        if target.model != "recommended" {
+            catalog.admits_selection(config, &target.model)?;
         }
-        None => None,
-    };
+        conversation_model(storage, config, Some(target), &catalog)?;
+    }
+    saved.model = target;
     save_preferences(storage, conversation, &saved)
 }
 pub(super) fn select_conversation_thinking(
@@ -332,7 +322,9 @@ pub(super) fn select_conversation_thinking(
     connection: &Connection,
     conversation: &str,
     thinking: Option<String>,
+    expected: &ModelOverride,
 ) -> Result<(), String> {
+    expected.check_connection(&connection.config)?;
     let mut saved = preferences(storage, conversation)?;
     let choice = conversation_model(
         storage,
@@ -340,6 +332,9 @@ pub(super) fn select_conversation_thinking(
         saved.model.as_ref(),
         &discovery::catalog(connection),
     )?;
+    if choice.model != expected.model {
+        return Err("native.ai.model.selectionChanged".into());
+    }
     if let Some(level) = &thinking
         && level != "recommended"
     {

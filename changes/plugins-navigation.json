@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugins-navigation",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugins-navigation",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Plugin management",
+          "paragraphs": [
+            "Open Plugins from the workspace sidebar. The shortcut in Settings has been removed."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugins-navigation",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Plugin-Verwaltung",
+          "paragraphs": [
+            "Öffne „Plugins“ über die Seitenleiste des Arbeitsbereichs. Der Link in den Einstellungen entfällt."
+          ]
+        }
+      ]
+    }
+  }
+}

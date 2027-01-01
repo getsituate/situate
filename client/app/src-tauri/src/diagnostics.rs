@@ -899,11 +899,12 @@ impl Operation {
             && let OperationKind::Model(kind) = self.kind
         {
             attributes.insert("request_kind".into(), json!(kind));
-            if outcome == "failure"
-                && let Some(code) = self.provider_code.get()
-            {
-                attributes.insert("provider_code".into(), json!(code));
-            }
+        }
+        if name == "operation.finished"
+            && outcome == "failure"
+            && let Some(code) = self.provider_code.get()
+        {
+            attributes.insert("provider_code".into(), json!(code));
         }
         if name == "operation.finished" || (error.is_some() && name != "operation.retry") {
             attributes.insert("outcome".into(), json!(outcome));

@@ -432,9 +432,13 @@ class Stack:
         require(self.admin("session", cookie=cookie)["expiresIn"] > 0, "Missing admin session.")
         self.request("/api/session", "{}", {**ADMIN_HEADERS, "Cookie": cookie, "X-Situate-Admin": "1"}, 404)
         self.admin_data(cookie, report_id)
+        active = self.admin("session", {"action": "createToken"}, cookie=cookie)["created"]
+        bearer = {**ADMIN_HEADERS, "Authorization": "Bearer " + active["secret"]}
         self.admin("logout", cookie=cookie, expected=204)
         for route in ("session", "reports", "accounts"):
             self.admin(route, cookie=cookie, expected=401)
+        self.request("/api/reports", "{}", bearer, host=ADMIN)
+        return bearer
 
     def admin_data(self, cookie, report_id):
         reports = self.admin("reports", cookie=cookie)
@@ -445,6 +449,23 @@ class Stack:
         require(detail["id"] == report_id and detail["description"] == "Empty view"
                 and detail["receivedAt"] == report["receivedAt"]
                 and detail["details"]["platformVersion"] == "26.0", "Unexpected report details.")
+
+        created = self.admin("session", {"action": "createToken"}, cookie=cookie)
+        token = created["created"]["secret"]
+        keys = self.admin("session", {"action": "listTokens"}, cookie=cookie)
+        require(keys == {"tokens": created["tokens"]}, "Token list exposed unexpected fields.")
+        key, = keys["tokens"]
+        require(key["id"] == created["created"]["id"], "Created token ID differs from the list.")
+        auth_headers = {**ADMIN_HEADERS, "Authorization": "Bearer " + token}
+        page = self.request("/api/reports", '{"after":null}', auth_headers, host=ADMIN)
+        require(json.loads(page) == reports, "Report list differs between bearer and session access.")
+        result = self.request("/api/report", json.dumps({"id": report_id}), auth_headers, host=ADMIN)
+        require(json.loads(result) == detail, "Report details differ between bearer and session access.")
+        self.request("/api/accounts", "{}", auth_headers, 401, host=ADMIN)
+        self.request("/api/session", '{"action":"createToken"}', auth_headers, 401, host=ADMIN)
+        revoked = self.admin("session", {"action": "revokeToken", "id": key["id"]}, cookie=cookie)
+        require(revoked == {"tokens": []}, "Token revocation failed.")
+        self.request("/api/reports", "{}", auth_headers, 401, host=ADMIN)
 
         accounts = self.admin("accounts", cookie=cookie)
         account, = accounts["items"]
@@ -503,7 +524,7 @@ def check_browser(stack, admin_email):
             output, _ = browser.communicate(stack.mail_code(admin_email) + "\n", timeout=90)
             if browser.returncode != 0 or output != "passed\n":
                 stage = output.strip()
-                if stage not in ("login", "reports", "accounts", "logout"):
+                if stage not in ("login", "reports", "tokens", "accounts", "logout"):
                     stage = "unknown"
                 raise RuntimeError(f"Admin browser journey failed at stage: {stage}.")
         finally:
@@ -539,16 +560,21 @@ def main(browser_check=None):
                 stack.replace(args.image, ADMIN_EMAIL)
             report_id = stack.diagnostic_report()
             if stack.portal:
-                stack.admin_portal(report_id, session)
+                report_headers = stack.admin_portal(report_id, session)
             require(stack.identity(namespace, session) == identity, "Replacement changed the session identity.")
             stack.events(session)
-            if browser_check:
-                stack.replace(args.image, "browser@example.test")
-                browser_check(stack, stack.admin_email)
             if args.previous:
+                if stack.portal:
+                    stack.replace(args.image)
                 stack.replace(args.previous)
                 require(stack.identity(namespace, session) == identity, "Rollback changed the session identity.")
                 stack.events(session)
+                if stack.portal:
+                    stack.replace(args.image, ADMIN_EMAIL)
+                    stack.request("/api/reports", "{}", report_headers, 401, host=ADMIN)
+            if browser_check:
+                stack.replace(args.image, "browser@example.test")
+                browser_check(stack, stack.admin_email)
         finally:
             stack.docker("down")
     scope = "admin portal" if stack.portal else "admin exclusion"

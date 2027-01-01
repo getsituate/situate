@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "ai_connection_catalog.rs"]
+mod catalog;
+pub use catalog::{CATALOG_BYTES, CatalogKey};
+
 #[cfg(any(target_os = "ios", test))]
 #[path = "ai_ios_associations.rs"]
 mod ios_associations;
@@ -13,6 +17,38 @@ const MANIFEST: &str = "ai-connections.json";
 pub const ASSOCIATION_REQUIRED: &str = "native.ai.storage.associationRequired";
 const INVALID: &str = "native.ai.storage.invalid";
 const MISSING: &str = "native.ai.access.required";
+
+const CONNECTION_BYTES: usize = 65_536;
+
+fn fits_secret(data: &[u8]) -> bool {
+    if data.len() <= CONNECTION_BYTES {
+        return true;
+    }
+    // Reserve only the new metadata when upgrading a full credential record.
+    if data.len() > CONNECTION_BYTES + 96 {
+        return false;
+    }
+    let Ok(Value::Object(mut record)) = serde_json::from_slice(data) else {
+        return false;
+    };
+    if let Some(key) = record.remove("catalogKey")
+        && serde_json::from_value::<CatalogKey>(key).is_err()
+    {
+        return false;
+    }
+    if let Some(block) = record
+        .get_mut("oauth")
+        .and_then(Value::as_object_mut)
+        .and_then(|oauth| oauth.remove("refreshBlock"))
+        && !matches!(
+            block.as_str(),
+            Some("retryable" | "unconfirmed" | "rejected")
+        )
+    {
+        return false;
+    }
+    serde_json::to_vec(&record).is_ok_and(|base| base.len() <= CONNECTION_BYTES)
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -442,13 +478,13 @@ impl Storage {
         }
         if let Some(before) = &pending.before {
             for old in &before.connections {
-                if !pending
-                    .after
-                    .connections
-                    .iter()
-                    .any(|r| r.id == old.id && r.revision == old.revision)
-                {
+                let next = pending.after.connections.iter().find(|r| r.id == old.id);
+                if !next.is_some_and(|r| r.revision == old.revision) {
                     self.forget_record(keys, before, old)?;
+                }
+                if next.is_none() {
+                    // Once the key is gone, an orphaned cache must not block other credentials.
+                    let _ = self.remove_catalog(&merged.workspace_id, &old.id);
                 }
             }
         }
@@ -830,7 +866,7 @@ impl Storage {
         record: &Record,
         data: &[u8],
     ) -> Result<(Envelope, Zeroizing<[u8; 32]>), String> {
-        if data.len() > 65_536 {
+        if !fits_secret(data) {
             return Err(ERROR.into());
         }
         let key = Zeroizing::new(local_secret::random::<32>().map_err(|_| ERROR)?);
@@ -1042,6 +1078,49 @@ impl Storage {
         let secret = self.prepare_secret(keys, captured, record, data)?;
         self.commit_connections(keys, Some(captured.clone()), captured.clone(), Some(secret))
     }
+    /// Hold the credential lock until the request result has been persisted.
+    pub fn prepare_connection_refresh(
+        &self,
+        keys: &impl KeyStore,
+        captured: &Manifest,
+        record: &Record,
+        prepared: &[u8],
+        marker: &[u8],
+    ) -> Result<(), String> {
+        if !fits_secret(marker) {
+            return Err(ERROR.into());
+        }
+        self.refresh_connection(keys, captured, record, prepared)?;
+        if self.connection_record(&record.id)? != *record {
+            return Err("native.ai.storage.publicationConflict".into());
+        }
+        let device = self.device()?;
+        let name = Self::secret_name(captured, record);
+        let bytes = device.read_named(&name, 262_144)?.ok_or(MISSING)?;
+        if Self::decrypt_bytes(keys, captured, record, &bytes)?.as_slice() != prepared {
+            return Err(INVALID.into());
+        }
+        // Only the marker changes. Reuse the verified key with a fresh nonce so there
+        // is no key retirement or journal cleanup between arming and dispatch.
+        let key_id = key_id_from(&bytes)?;
+        let key = Zeroizing::new(keys.get(&format!("connection:{key_id}"))?);
+        let nonce = local_secret::random().map_err(|_| ERROR)?;
+        let envelope = Envelope {
+            version: local_secret::VERSION,
+            key_id,
+            nonce: nonce.to_vec(),
+            ciphertext: local_secret::seal(&key, nonce, &Self::aad(captured, record)?, marker)
+                .map_err(|_| ERROR)?,
+        };
+        let armed = serde_json::to_vec(&envelope).map_err(|_| ERROR)?;
+        let verify = |data: &[u8]| Self::decrypt_bytes(keys, captured, record, data).map(|_| ());
+        if !Self::replace_verified(&device.dir, &name, &armed, verify)? {
+            Self::replace_verified(&device.dir, &name, &bytes, verify)?;
+            return Err("native.ai.access.durability".into());
+        }
+        Ok(())
+    }
+
     pub fn rename_connection(
         &self,
         keys: &impl KeyStore,
@@ -1093,12 +1172,15 @@ impl Storage {
         self.authorize(&manifest)?;
         let Some(record) = manifest.connections.iter().find(|r| r.id == id) else {
             return if discarded {
+                let _ = self.remove_catalog(&manifest.workspace_id, id);
                 Ok(())
             } else {
                 Err(MISSING.into())
             };
         };
-        self.forget_record(keys, &manifest, record)
+        self.forget_record(keys, &manifest, record)?;
+        let _ = self.remove_catalog(&manifest.workspace_id, id);
+        Ok(())
     }
     fn forget_record(
         &self,
@@ -1146,6 +1228,7 @@ impl Storage {
         let discarded = self.discard_connection_publication(keys, &id)?;
         if !manifest.connections.iter().any(|r| r.id == id) {
             return if discarded {
+                let _ = self.remove_catalog(&manifest.workspace_id, &id);
                 Ok(())
             } else {
                 Err(MISSING.into())
