@@ -4,7 +4,7 @@
   "id": "engineering-handbook",
   "name": "Engineering Handbook",
   "description": "Read the sign-in decision, payment API contract and release checklist from the Handbook folder.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "serviceEntry": "service.js",
   "exports": [

@@ -4,7 +4,7 @@
   "id": "jira",
   "name": "Jira",
   "description": "Read the current sprint goal, tickets and progress.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "serviceEntry": "service.js",
   "exports": ["getSprint"]

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { win32 } from "node:path";
 import test from "node:test";
 import {
   assertDescriptor,
@@ -41,8 +42,28 @@ const paths = [
 ];
 const originals = await Promise.all(paths.map(read));
 const root = "/Synthetic workspace";
+const windowsRoot = String.raw`D:\O'Brien & 雪\Engineering Radar [1]`;
+const macos = { available: true, platform: "macos" };
+const windows = {
+  available: true,
+  platform: "windows",
+  interpreter: String.raw`E:\System Tools\WindowsPowerShell\v1.0\powershell.exe`,
+  interpreterDialect: "windowsPowerShell",
+  interpreterArgs: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+};
 
-function fixture() {
+function stream(text) {
+  const bytes = Buffer.byteLength(text);
+  return {
+    text,
+    capturedBytes: bytes,
+    totalBytes: bytes,
+    truncated: false,
+    incomplete: false,
+  };
+}
+
+function fixture(capability = macos) {
   const files = new Map(
     paths.map((path, i) => [
       path,
@@ -51,11 +72,28 @@ function fixture() {
   );
   const controller = new AbortController();
   const calls = [];
-  const handle = {
-    id: "00000000-0000-4000-8000-000000000001",
-    size: Buffer.byteLength(originals[0]),
+  const onWindows = capability.platform === "windows";
+  const handles = new Map(
+    paths.map((path, i) => [
+      onWindows ? win32.join(windowsRoot, path) : `${root}/${path}`,
+      {
+        id: `00000000-0000-4000-8000-00000000000${i + 1}`,
+        size: Buffer.byteLength(originals[i]),
+      },
+    ]),
+  );
+  const command = {
+    outcome: "exited",
+    exitCode: 0,
+    signal: null,
+    stdout: stream(onWindows ? `${windowsRoot}\r\n` : `${root}\n`),
+    stderr: stream(""),
   };
-  const stdout = { text: `${root}\n`, truncated: false, incomplete: false };
+  const reply = {
+    isError: false,
+    reconciliationError: null,
+    commandResult: { Ok: command },
+  };
   const host = {
     signal: controller.signal,
     files: {
@@ -75,20 +113,17 @@ function fixture() {
     process: {
       async capability() {
         calls.push("capability");
-        return { available: true, platform: "macos" };
+        return capability;
       },
       async run(request) {
         calls.push(request);
-        return {
-          isError: false,
-          commandResult: { Ok: { outcome: "exited", exitCode: 0, stdout } },
-        };
+        return reply;
       },
     },
     documents: {
       async fromFile(path) {
         calls.push(path);
-        return { original: handle };
+        return { original: handles.get(path) };
       },
     },
   };
@@ -112,7 +147,7 @@ function fixture() {
       await rpc[name](args, host),
     );
   }
-  return { host, calls, files, controller, handle, stdout, v1, v2 };
+  return { host, calls, files, controller, handles, command, reply, v1, v2 };
 }
 
 async function findDecision(v1) {
@@ -128,7 +163,7 @@ test("the consumer and Documents resolve the same three versioned handbook files
   assert.equal(manifest.name, "Engineering Handbook");
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.kind, "source");
-  assert.deepEqual(manifest.platforms, ["macos"]);
+  assert.deepEqual(manifest.platforms, ["macos", "windows"]);
   assert.equal(manifest.deviceSetup, false);
   assert.deepEqual(manifest.exports.toSorted(), Object.keys(rpc).sort());
   assert.deepEqual(direct.scope, library.scope);
@@ -194,6 +229,7 @@ test("out-of-scope requests never reach the host", async () => {
     { revision: undefined },
     { id: "unknown" },
     { id: "../Sources/Mail.json" },
+    { id: String.raw`..\Sources\Mail.json` },
   ]) {
     const bad = { ...ref, ...changed };
     for (const result of [
@@ -278,49 +314,151 @@ test("edits invalidate old references; removing or replacing the decision leaves
   assert.ok(!calls.includes("capability"));
 });
 
-test("only an original request uses the physical root and returns the host's handle", async () => {
-  const { calls, handle, host, stdout, v1, v2 } = fixture();
+for (const capability of [macos, windows]) {
+  test(`${capability.platform}: only the three verified originals reach the document host`, async () => {
+    const { calls, handles, v2 } = fixture(capability);
+    const { items } = await v2("list", { limit: 3 });
+    const request =
+      capability === macos
+        ? { executable: "/bin/pwd", args: ["-P"] }
+        : {
+            executable: windows.interpreter,
+            args: [
+              ...windows.interpreterArgs,
+              "$ErrorActionPreference = 'Stop'; " +
+                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false, $true); " +
+                "[Console]::Out.WriteLine([Environment]::CurrentDirectory)",
+            ],
+          };
+    for (const [i, path] of paths.entries()) {
+      calls.length = 0;
+      const result = await v2("readOriginal", { ref: items[i].ref });
+      const absolute = [...handles.keys()][i];
+      assert.deepEqual(result.document, items[i]);
+      assert.equal(result.original, handles.get(absolute));
+      assert.deepEqual(calls, [
+        { roots: ["Handbook"], extensions: [".md"] },
+        [path],
+        "capability",
+        request,
+        [path],
+        absolute,
+        [path],
+      ]);
+    }
+  });
+}
+
+test("unsupported hosts never start a process or request an original", async () => {
+  for (const capability of [
+    { ...macos, available: false },
+    { ...windows, available: false },
+    { ...windows, platform: "ios" },
+    { ...windows, interpreterDialect: "posixSh" },
+    { ...windows, interpreter: "powershell.exe" },
+    { ...windows, interpreterArgs: ["-NoProfile", "-File"] },
+    { ...windows, interpreterArgs: ["-Command"] },
+    { ...windows, interpreterArgs: ["-NoProfile", "-File", "-Command"] },
+  ]) {
+    const { calls, v1, v2 } = fixture(capability);
+    const ref = await findDecision(v1);
+    assert.equal((await v2("readOriginal", { ref })).error.code, "unsupported");
+    assert.equal(calls.at(-1), "capability");
+  }
+});
+
+test("ambiguous or nonlocal roots never reach the document host", async () => {
+  for (const [capability, invalid] of [
+    [macos, ["relative\n", "/tmp/../other\n", "/one\n/two\n"]],
+    [
+      windows,
+      [
+        windowsRoot,
+        `${windowsRoot}\r\nD:\\other\r\n`,
+        "D:relative\r\n",
+        "\\\\server\\share\r\n",
+        "\\\\?\\D:\\folder\r\n",
+        "D:\\folder/other\r\n",
+        "D:\\folder\\..\\other\r\n",
+        "D:\\folder\\\\other\r\n",
+        "D:\\folder.\\other\r\n",
+        "D:\\NUL.txt\r\n",
+        "D:\\folder:stream\r\n",
+        "D:\\bad\0path\r\n",
+        "D:\\lossy\uFFFD\r\n",
+      ],
+    ],
+  ]) {
+    const { calls, command, v1, v2 } = fixture(capability);
+    const ref = await findDecision(v1);
+    for (const text of invalid) {
+      command.stdout = stream(text);
+      assert.equal(
+        (await v2("readOriginal", { ref })).error.code,
+        "unavailable",
+      );
+      assert.ok(calls.at(-1).executable);
+    }
+  }
+});
+
+test("failed or incomplete folder discovery cannot authorize a copy", async () => {
+  const { calls, command, reply, v1, v2 } = fixture(windows);
   const ref = await findDecision(v1);
-  const result = await v2("readOriginal", { ref });
-  assert.equal(result.original, handle);
-  assert.deepEqual(
-    calls.filter((call) => call.executable),
-    [{ executable: "/bin/pwd", args: ["-P"] }],
-  );
-  assert.equal(
-    calls.find((call) => typeof call === "string" && call.startsWith("/")),
-    `${root}/${adr}`,
-  );
-  assert.ok(!JSON.stringify(result).includes(root));
-  for (const error of ["too-large", "permission", "unavailable"]) {
+  const { stdout } = command;
+  const success = { ...reply };
+  const result = (patch) => ({
+    commandResult: { Ok: { ...command, ...patch } },
+  });
+  for (const change of [
+    { isError: true },
+    { reconciliationError: "Synthetic host failure" },
+    { commandResult: { Err: "spawnFailed" } },
+    result({ outcome: "timedOut" }),
+    result({ exitCode: 1 }),
+    result({ stderr: stream("Warning") }),
+    result({ stdout: { ...stdout, truncated: true } }),
+    result({ stdout: { ...stdout, incomplete: true } }),
+    result({ stdout: { ...stdout, capturedBytes: 1 } }),
+  ]) {
+    Object.assign(reply, success, change);
+    assert.equal((await v2("readOriginal", { ref })).error.code, "unavailable");
+    assert.equal(calls.at(-1).executable, windows.interpreter);
+  }
+  Object.assign(reply, { isError: true }, result({ outcome: "cancelled" }));
+  assert.equal((await v2("readOriginal", { ref })).error.code, "cancelled");
+});
+
+test("originals must match the verified size and expose only known errors", async () => {
+  const { handles, host, v1, v2 } = fixture();
+  const ref = await findDecision(v1);
+  handles.get(`${root}/${adr}`).size++;
+  assert.equal((await v2("readOriginal", { ref })).error.code, "unavailable");
+  for (const error of ["too-large", "permission", "unavailable", "cancelled"]) {
     host.documents.fromFile = async () => ({ error });
     assert.equal((await v2("readOriginal", { ref })).error.code, error);
   }
   host.documents.fromFile = async () => ({ error: "Synthetic host failure" });
   assert.equal((await v2("readOriginal", { ref })).error.code, "unavailable");
-  host.documents.fromFile = async () => ({ original: handle });
-  for (const text of ["relative\n", "/tmp/../other\n", "/one\n/two\n"]) {
-    stdout.text = text;
-    assert.equal((await v2("readOriginal", { ref })).error.code, "unavailable");
-  }
-  stdout.text = `${root}\n`;
-  stdout.truncated = true;
-  assert.equal((await v2("readOriginal", { ref })).error.code, "unavailable");
-  host.process.capability = async () => ({
-    available: false,
-    platform: "macos",
-  });
-  assert.equal((await v2("readOriginal", { ref })).error.code, "unsupported");
 });
 
-test("a concurrent edit prevents delivery of a stale original", async () => {
-  const { files, handle, host, v1, v2 } = fixture();
-  const ref = await findDecision(v1);
-  host.documents.fromFile = async () => {
-    files.get(adr).revision = "changed-during-copy";
-    return { original: handle };
-  };
-  assert.equal((await v2("readOriginal", { ref })).error.code, "not-found");
+test("an edit during discovery or copying prevents delivery of a stale original", async () => {
+  for (const duringDiscovery of [true, false]) {
+    const { calls, files, host, v1, v2 } = fixture(windows);
+    const ref = await findDecision(v1);
+    const target = duringDiscovery ? host.process : host.documents;
+    const method = duringDiscovery ? "run" : "fromFile";
+    const invoke = target[method];
+    target[method] = async (input) => {
+      files.get(adr).revision = "changed";
+      return invoke(input);
+    };
+    assert.equal((await v2("readOriginal", { ref })).error.code, "not-found");
+    assert.equal(
+      calls.includes(win32.join(windowsRoot, adr)),
+      !duringDiscovery,
+    );
+  }
 });
 
 test("failures and cancellation never become empty results or leak host errors", async () => {

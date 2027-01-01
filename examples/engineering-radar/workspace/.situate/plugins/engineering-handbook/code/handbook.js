@@ -59,27 +59,100 @@ export function sections(text) {
   return [...fields.values()];
 }
 
+const windowsDevice =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])$/i;
+
+function validWindowsPath(path) {
+  return (
+    typeof path === "string" &&
+    /^[a-z]:\\/i.test(path) &&
+    ![...path].some((char) => char.charCodeAt(0) < 32) &&
+    path
+      .slice(3)
+      .split("\\")
+      .every(
+        (part) =>
+          part &&
+          !/[<>:"/|?*\uFFFD]|[. ]$/.test(part) &&
+          !windowsDevice.test(part.split(".", 1)[0].trimEnd()),
+      )
+  );
+}
+
+function rootCommand(shell) {
+  if (shell.available !== true) return null;
+  if (shell.platform === "macos")
+    return { executable: "/bin/pwd", args: ["-P"] };
+  const { interpreter, interpreterDialect, interpreterArgs } = shell;
+  if (
+    shell.platform !== "windows" ||
+    interpreterDialect !== "windowsPowerShell" ||
+    !validWindowsPath(interpreter) ||
+    !interpreter.toLowerCase().endsWith("\\powershell.exe") ||
+    !Array.isArray(interpreterArgs) ||
+    !interpreterArgs.includes("-NoProfile") ||
+    interpreterArgs.at(-1) !== "-Command" ||
+    !interpreterArgs
+      .slice(0, -1)
+      .every((arg) =>
+        ["-NoLogo", "-NoProfile", "-NonInteractive"].includes(arg),
+      )
+  )
+    return null;
+  return {
+    executable: interpreter,
+    args: [
+      ...interpreterArgs,
+      "$ErrorActionPreference = 'Stop'; " +
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false, $true); " +
+        "[Console]::Out.WriteLine([Environment]::CurrentDirectory)",
+    ],
+  };
+}
+
+function utf8Size(text) {
+  return new globalThis.TextEncoder().encode(text).byteLength;
+}
+
+function complete(stream) {
+  return (
+    stream?.truncated === false &&
+    stream.incomplete === false &&
+    typeof stream.text === "string" &&
+    stream.totalBytes === stream.capturedBytes &&
+    stream.capturedBytes === utf8Size(stream.text)
+  );
+}
+
 async function workspaceRoot(host) {
-  const capability = await host.process.capability();
+  const shell = await host.process.capability();
   host.signal.throwIfAborted();
-  if (!capability.available || capability.platform !== "macos") return null;
-  const reply = await host.process.run({
-    executable: "/bin/pwd",
-    args: ["-P"],
-  });
+  const request = rootCommand(shell);
+  if (!request) return { error: "unsupported" };
+  const reply = await host.process.run(request);
   host.signal.throwIfAborted();
   const command = reply.commandResult?.Ok;
-  const output = command?.stdout;
+  if (command?.outcome === "cancelled") return { error: "cancelled" };
   if (
-    reply.isError ||
+    reply.isError !== false ||
+    reply.reconciliationError !== null ||
     command?.outcome !== "exited" ||
     command.exitCode !== 0 ||
-    output.truncated ||
-    output.incomplete ||
-    !output.text.endsWith("\n")
+    command.signal !== null ||
+    !complete(command.stdout) ||
+    !complete(command.stderr) ||
+    command.stderr.text
   )
-    throw new Error("Workspace folder unavailable");
-  const root = output.text.slice(0, -1);
+    return { error: "unavailable" };
+  const windows = shell.platform === "windows";
+  const ending = windows ? "\r\n" : "\n";
+  const { text } = command.stdout;
+  if (!text.endsWith(ending)) return { error: "unavailable" };
+  const root = text.slice(0, -ending.length);
+  if (windows)
+    return validWindowsPath(root)
+      ? { root, separator: "\\" }
+      : { error: "unavailable" };
   if (
     !root.startsWith("/") ||
     /[\r\n\uFFFD]/.test(root) ||
@@ -89,22 +162,25 @@ async function workspaceRoot(host) {
       .split("/")
       .some((part) => !part || part === "." || part === "..")
   )
-    throw new Error("Invalid workspace folder");
-  return root;
+    return { error: "unavailable" };
+  return { root, separator: "/" };
 }
 
 export async function readOriginal(host, file) {
-  const root = await workspaceRoot(host);
+  const relative = paths.get(file.id);
+  if (!relative || relative !== file.path) return { error: "not-found" };
+  const { root, separator, error } = await workspaceRoot(host);
   host.signal.throwIfAborted();
-  if (!root) return { error: "unsupported" };
+  if (error) return { error };
   // The host opens the absolute path separately from the versioned file read.
   const current = async () => {
-    const [entry] = await host.files.readMany([file.path]);
+    const [entry] = await host.files.readMany([relative]);
     host.signal.throwIfAborted();
-    return entry?.path === file.path && entry.revision === file.revision;
+    return entry?.path === relative && entry.revision === file.revision;
   };
   if (!(await current())) return { error: "not-found" };
-  const reply = await host.documents.fromFile(`${root}/${file.path}`);
+  const path = [root, ...relative.split("/")].join(separator);
+  const reply = await host.documents.fromFile(path);
   host.signal.throwIfAborted();
   if (reply.error || !reply.original) {
     const codes = [
@@ -117,5 +193,7 @@ export async function readOriginal(host, file) {
     return { error: codes.includes(reply.error) ? reply.error : "unavailable" };
   }
   if (!(await current())) return { error: "not-found" };
+  if (reply.original.size !== utf8Size(file.text))
+    return { error: "unavailable" };
   return { original: reply.original };
 }

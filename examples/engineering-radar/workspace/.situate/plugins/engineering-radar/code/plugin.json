@@ -4,7 +4,7 @@
   "id": "engineering-radar",
   "name": "Engineering Radar",
   "description": "Prepare Alex’s workday with a morning plan, draft replies, code reviews and meeting briefs.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "dependencies": [
     "github",

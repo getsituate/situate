@@ -4,7 +4,7 @@
   "id": "slack",
   "name": "Slack",
   "description": "Read direct messages and channel posts.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "serviceEntry": "service.js",
   "exports": ["getMessages"]

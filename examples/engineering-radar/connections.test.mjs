@@ -95,7 +95,7 @@ for (const { id, name, rpc, change, corrupt } of connections) {
       kind: "connection",
       id,
       name,
-      platforms: ["macos"],
+      platforms: ["macos", "windows"],
       deviceSetup: false,
       serviceEntry: "service.js",
       exports: [rpc],

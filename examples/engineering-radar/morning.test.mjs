@@ -138,6 +138,24 @@ async function example() {
 const daily = (model) =>
   model.meetings.find((meeting) => meeting.id === "daily").sections;
 
+test("the planner and its required plugins support both desktop platforms", async () => {
+  const manifest = async (id) =>
+    JSON.parse(
+      await readFile(new URL(`../${id}/code/plugin.json`, plugin), "utf8"),
+    );
+  const radar = await manifest("engineering-radar");
+  assert.deepEqual(radar.platforms, ["macos", "windows"]);
+  for (const id of radar.dependencies) {
+    const dependency = await manifest(id);
+    for (const platform of radar.platforms) {
+      assert.ok(
+        dependency.platforms.includes(platform),
+        `${id} on ${platform}`,
+      );
+    }
+  }
+});
+
 test("the weekday refresh ships paused, without a device or run history", async () => {
   const json = async (path) =>
     JSON.parse(await readFile(new URL(path, plugin), "utf8"));
@@ -182,7 +200,8 @@ test("the weekday refresh ships paused, without a device or run history", async 
     data: {
       [definition.id]: {
         definition,
-        rule: definition.rule,
+        // Choosing a device for an imported schedule does not bind its time zone.
+        rule: { ...definition.rule, timeZone: "Europe/Berlin" },
         paused: true,
         selected: {},
         epoch,

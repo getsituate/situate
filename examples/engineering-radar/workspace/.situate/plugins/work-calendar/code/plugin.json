@@ -4,7 +4,7 @@
   "id": "work-calendar",
   "name": "Work Calendar",
   "description": "Read meeting times, attendees and agendas.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "serviceEntry": "service.js",
   "exports": ["listEvents"]

@@ -4,7 +4,7 @@
   "id": "work-email",
   "name": "Work Email",
   "description": "Read email conversations and sender details.",
-  "platforms": ["macos"],
+  "platforms": ["macos", "windows"],
   "deviceSetup": false,
   "serviceEntry": "service.js",
   "exports": ["getThread"]

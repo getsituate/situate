@@ -17,7 +17,8 @@
       "rule": {
         "kind": "weekly",
         "time": "08:30",
-        "weekdays": [1, 2, 3, 4, 5]
+        "weekdays": [1, 2, 3, 4, 5],
+        "timeZone": "Europe/Berlin"
       },
       "paused": true,
       "selected": {},
