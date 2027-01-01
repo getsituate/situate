@@ -487,16 +487,12 @@ impl ChatSnapshot {
             };
             let (left, before) = stage(self.tree)?;
             let (right, remote) = stage(merged)?;
-            let title_copy = pending
-                .current
-                .filter(|_| pending.existed)
-                .map(deletion::copy_id);
             let Some(fork) = right.plan_branch(
                 left,
                 before,
                 remote,
                 limit,
-                title_copy,
+                pending.title_copy,
                 pending.shared_empty_history,
             )?
             else {
@@ -648,7 +644,7 @@ enum Selection {
 struct PendingChat {
     id: String,
     position: Option<u32>,
-    existed: bool,
+    title_copy: Option<String>,
     shared_empty_history: bool,
     current: Option<Oid>,
     next: Option<Oid>,
@@ -701,6 +697,7 @@ fn next_chat(
     }
     // Two receivers can independently preserve the same signed edit. Its
     // original tree, not the larger local revision number, proves their base.
+    let mut published_splits = std::collections::BTreeMap::new();
     let mut shared_copies = std::collections::BTreeMap::new();
     let mut copy_bases = std::collections::BTreeMap::new();
     if let Some(right) = &right {
@@ -733,13 +730,21 @@ fn next_chat(
             {
                 if wire == copy || !local_has(&wire) {
                     shared_copies.insert(id.clone(), copy);
-                } else if !local_has(&copy)
-                    && right.get_name(&wire).is_none()
-                    && snapshot.deleted_copy(&copy)?.is_none()
-                {
-                    // Only align identities here. The next comparison still
-                    // needs to reconcile the copy against the signed base.
-                    return Ok(Some(Selection::AlignCopy { wire, copy }));
+                } else if !local_has(&copy) && snapshot.deleted_copy(&copy)?.is_none() {
+                    let Some(other) = right.get_name(&wire) else {
+                        // Only align identities here. The next comparison still
+                        // needs to reconcile the copy against the signed base.
+                        return Ok(Some(Selection::AlignCopy { wire, copy }));
+                    };
+                    // A receiver that skipped an edit can have the second draft
+                    // under the first copy's ID. Install both identities atomically.
+                    if !received.contains(&wire)
+                        && let Some(here) = left.as_ref().and_then(|tree| entry(tree, &wire))
+                        && metadata::different_inputs(repo, here, other.id())?
+                        && deletion::reidentify(repo, original, id, &wire)?.0 == here
+                    {
+                        published_splits.insert(wire, copy);
+                    }
                 }
             }
         }
@@ -795,7 +800,9 @@ fn next_chat(
             .or_else(|| skipped.get(id).copied());
         let previous = snapshot.identities.physical(id);
         let mut installed = None;
+        let split = published_splits.remove(id);
         if old.is_none()
+            && split.is_none()
             && let Some(there) = right.as_ref().and_then(|tree| entry(tree, id))
             && current != Some(there)
         {
@@ -1028,7 +1035,9 @@ fn next_chat(
                     }
                     _ => old != current || deleted_alias,
                 };
-        if diverged
+        if let Some(copy) = &split {
+            title_forks.insert(copy.clone());
+        } else if diverged
             && let (Some(here), Some(there), Some(target)) = (current, incoming, &right)
             && metadata::different_inputs(repo, here, there)?
             && let Some(copy) = deletion::published_title_fork(repo, id, here, target)?
@@ -1040,7 +1049,11 @@ fn next_chat(
             PendingChat {
                 id: id.to_owned(),
                 position: None,
-                existed: old.is_some() || shared_copy,
+                title_copy: split.or_else(|| {
+                    current
+                        .filter(|_| diverged && (old.is_some() || shared_copy))
+                        .map(deletion::copy_id)
+                }),
                 shared_empty_history: diverged
                     && old
                         .map(|oid| stream::git_tree::empty_history(repo, oid))

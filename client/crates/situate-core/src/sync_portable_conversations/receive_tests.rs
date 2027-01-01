@@ -3574,6 +3574,121 @@ fn multiple_deletions_leave_a_local_addition_and_skip_a_shared_deletion() {
 }
 
 #[test]
+fn a_skipped_draft_edit_matches_the_second_of_two_published_copies() {
+    for advanced in [false, true] {
+        receive_both_drafts(advanced);
+    }
+}
+
+fn receive_both_drafts(advanced: bool) {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let profile = tempfile::tempdir().unwrap();
+    let _device =
+        crate::ai_storage::ConversationDevice::prepare(c.root.path(), profile.path()).unwrap();
+    let writer = a.storage();
+    let early = b.storage();
+    let late = c.storage();
+    for store in [&writer, &early, &late] {
+        store
+            .create_conversation_with_draft(
+                "notes",
+                "Notes",
+                "Base".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let edit = |store: &Storage, id: &str, text: &str| {
+        let mut meta = store.read_conversation_metadata(id).unwrap().unwrap();
+        meta.legacy_draft.as_mut().unwrap()["text"] = json!(text);
+        store
+            .update_conversation_metadata(&meta, meta.revision)
+            .unwrap();
+    };
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    early.delete_conversation("notes").unwrap();
+    late.delete_conversation("notes").unwrap();
+    edit(&writer, "notes", "First");
+    let first = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    let keep = step(&capture(&early), &base, &first).unwrap();
+    let first_copy = keep.copy_details().unwrap().0.to_owned();
+    keep.install(&early, &ChatTrees::default()).unwrap();
+    edit(&early, &first_copy, "Independent");
+    edit(&writer, "notes", "Second");
+    let second = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    let next = step(&capture(&early), &first, &second).unwrap();
+    let second_copy = next.copy_details().unwrap().0.to_owned();
+    assert_ne!(first_copy, second_copy);
+    next.install(&early, &ChatTrees::default()).unwrap();
+    let skipped = capture(&late)
+        .plan_batch(
+            second.open().unwrap().path(),
+            (base.tree, [first.tree, base.tree].into_iter()),
+            (second.tree, &second.verified),
+            &std::env::temp_dir(),
+            STREAM_LIMIT,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(skipped.copy_details().unwrap().0, first_copy);
+    skipped.install(&late, &ChatTrees::default()).unwrap();
+    assert_eq!(
+        late.read_conversation(&first_copy).unwrap().unwrap().draft,
+        "Second"
+    );
+    if advanced {
+        edit(&early, &second_copy, "Further edit");
+    }
+    let published = capture(&early);
+    let repo = published.open().unwrap();
+    for tree in [&base, &first, &second] {
+        tree.install(&repo).unwrap();
+    }
+    for _ in 0..3 {
+        let reopened = c.storage();
+        let receive = capture(&reopened)
+            .plan_batch(
+                repo.path(),
+                (
+                    second.tree,
+                    [second.tree, first.tree, base.tree].into_iter(),
+                ),
+                (published.tree, &published.verified),
+                &std::env::temp_dir(),
+                STREAM_LIMIT,
+                &[],
+            )
+            .unwrap()
+            .expect("reconcile both published drafts");
+        let done = receive.complete;
+        receive.install(&reopened, &ChatTrees::default()).unwrap();
+        if done {
+            break;
+        }
+    }
+    let installed = capture(&c.storage());
+    assert_eq!(installed.digest(), published.digest());
+    assert_eq!(
+        late.read_conversation(&first_copy).unwrap().unwrap().draft,
+        if advanced { "Further edit" } else { "Second" }
+    );
+    assert_eq!(
+        late.read_conversation(installed.identities.physical(&first_copy))
+            .unwrap()
+            .unwrap()
+            .draft,
+        "Independent"
+    );
+    assert!(step(&installed, &published, &published).is_none());
+}
+
+#[test]
 fn deletions_from_different_publications_converge_on_one_preserved_chat() {
     for (earlier_publishes, archived) in [
         (true, None),

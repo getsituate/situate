@@ -575,7 +575,7 @@ pub(super) fn link_origins(
                 PendingChat {
                     id: id.to_owned(),
                     position: None,
-                    existed: true,
+                    title_copy: None,
                     shared_empty_history: false,
                     current: Some(entry.id()),
                     next: Some(next),
