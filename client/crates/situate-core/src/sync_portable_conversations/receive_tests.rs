@@ -2221,6 +2221,77 @@ fn submit_first(store: &Storage, chat: &str, id: &str) {
 }
 
 #[test]
+fn a_saved_draft_edit_merges_with_a_rename_receipt_in_both_directions() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let local = a.storage();
+    let remote = b.storage();
+    for store in [&local, &remote] {
+        store
+            .create_conversation_with_draft(
+                "shared",
+                "Garden",
+                "Before".into(),
+                Default::default(),
+                None,
+                false,
+            )
+            .unwrap();
+    }
+    let left = ChatTrees::default();
+    let right = ChatTrees::default();
+    let base = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    let action = crate::conversation_history::HistoryEntry::new(
+        "rename-entry",
+        None,
+        "action",
+        json!({"actionId":"rename","action":{"version":1,"type":"renameTitle","expected":"Garden","title":"My garden"}}),
+    );
+    let chat = local.read_conversation_metadata("shared").unwrap().unwrap();
+    local
+        .append_conversation_entries(
+            "shared",
+            chat.revision,
+            std::slice::from_ref(&action),
+            Some("rename-entry"),
+        )
+        .unwrap();
+    rename(&local, "shared", "My garden");
+    let mut draft = remote
+        .read_conversation_metadata("shared")
+        .unwrap()
+        .unwrap();
+    draft.legacy_draft.as_mut().unwrap()["text"] = json!("Edited");
+    remote
+        .update_conversation_metadata(&draft, draft.revision)
+        .unwrap();
+    let renamed = left.git_snapshot(&local, STREAM_LIMIT).unwrap();
+    let edited = right.git_snapshot(&remote, STREAM_LIMIT).unwrap();
+    for (store, here, there) in [(&local, &renamed, &edited), (&remote, &edited, &renamed)] {
+        let change = step(here, &base, there).expect("merge the title and draft");
+        assert!(change.complete && change.copy_details().is_none());
+        change.install(store, &ChatTrees::default()).unwrap();
+        let record = store.read_conversation("shared").unwrap().unwrap();
+        assert_eq!(record.title, "My garden");
+        assert_eq!(record.draft, "Edited");
+        assert_eq!(
+            store
+                .read_conversation_entry("shared", "rename-entry")
+                .unwrap()
+                .as_ref(),
+            Some(&action)
+        );
+        let installed = capture(store);
+        assert_eq!(
+            step(&installed, &base, there).unwrap().after,
+            installed.digest()
+        );
+    }
+    assert_eq!(snapshot(&local), snapshot(&remote));
+}
+
+#[test]
 fn an_edited_draft_survives_a_submission_with_a_displaced_rename() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -2307,6 +2378,48 @@ fn an_edited_draft_survives_a_submission_with_a_displaced_rename() {
         step(&installed, &renamed, &published).unwrap().after,
         installed.digest()
     );
+}
+
+#[test]
+fn receiving_an_offline_edit_after_deletion_does_not_visit_older_publications() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let c = Fixture::new();
+    let writer = a.storage();
+    let editor = b.storage();
+    let receiver = c.storage();
+    let data = tempfile::tempdir().unwrap();
+    let _device =
+        crate::ai_storage::ConversationDevice::prepare(c.root.path(), data.path()).unwrap();
+    let peer = ChatTrees::default();
+    let base = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    writer.delete_conversation("retained").unwrap();
+    receiver.delete_conversation("retained").unwrap();
+    let deleted = peer.git_snapshot(&writer, STREAM_LIMIT).unwrap();
+    rename(&editor, "retained", "Edited offline");
+    let preserve = step(&capture(&editor), &base, &deleted).unwrap();
+    preserve.install(&editor, &ChatTrees::default()).unwrap();
+    let publication = capture(&editor);
+    let repo = publication.open().unwrap();
+    base.install(&repo).unwrap();
+    deleted.install(&repo).unwrap();
+    let visits = std::cell::Cell::new(0);
+    let history = std::iter::once(deleted.tree)
+        .chain(std::iter::repeat_n(base.tree, 100).inspect(|_| visits.set(visits.get() + 1)));
+    let change = capture(&receiver)
+        .plan_batch(
+            repo.path(),
+            (deleted.tree, history),
+            (publication.tree, &publication.verified),
+            &std::env::temp_dir(),
+            STREAM_LIMIT,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    change.install(&receiver, &ChatTrees::default()).unwrap();
+    assert_eq!(snapshot(&receiver), snapshot(&editor));
+    assert_eq!(visits.get(), 0);
 }
 
 #[test]

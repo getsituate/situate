@@ -711,7 +711,7 @@ fn next_chat(
         let sources = deletion::copy_sources(
             repo,
             prior.as_ref(),
-            left.as_ref(),
+            (snapshot, left.as_ref()),
             right,
             publications.clone(),
         )?;

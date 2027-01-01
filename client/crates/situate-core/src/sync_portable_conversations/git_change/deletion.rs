@@ -183,7 +183,8 @@ pub(super) fn skipped_deletions(
                 continue;
             }
             let earlier = publications.clone().skip(index + 1);
-            let sources = copy_sources(repo, prior, Some(local), &tree, earlier.clone())?;
+            let sources =
+                copy_sources(repo, prior, (snapshot, Some(local)), &tree, earlier.clone())?;
             for (id, (original, offset)) in sources {
                 let Some((wire, published)) = equivalent_copies(
                     repo,
@@ -220,7 +221,7 @@ pub(super) fn skipped_deletions(
 pub(super) fn copy_sources(
     repo: &Repository,
     prior: Option<&git2::Tree<'_>>,
-    local: Option<&git2::Tree<'_>>,
+    (snapshot, local): (&ChatSnapshot, Option<&git2::Tree<'_>>),
     target: &git2::Tree<'_>,
     publications: impl Iterator<Item = Oid>,
 ) -> io::Result<std::collections::BTreeMap<String, (Oid, usize)>> {
@@ -236,8 +237,27 @@ pub(super) fn copy_sources(
             pending.insert(id.to_owned());
         }
     }
-    let mut latest = std::collections::BTreeMap::new();
     let mut sources = std::collections::BTreeMap::new();
+    if pending.is_empty() {
+        return Ok(sources);
+    }
+    // A published copy only needs a common source if we independently
+    // preserved or deleted a version that the signed base does not contain.
+    let counterpart = local.is_some_and(|tree| {
+        tree.iter().any(|entry| {
+            entry.name().is_ok_and(|id| {
+                may_have_tree_source(id)
+                    && prior.is_none_or(|tree| tree.get_name(id).is_none())
+                    && target
+                        .get_name(id)
+                        .is_none_or(|other| other.id() != entry.id())
+            })
+        })
+    });
+    if !counterpart && !snapshot.has_copy_deletions()? {
+        return Ok(sources);
+    }
+    let mut latest = std::collections::BTreeMap::new();
     let mut previous = None;
     for (offset, tree) in std::iter::once(Ok(prior.cloned()))
         .chain(publications.map(|root| {

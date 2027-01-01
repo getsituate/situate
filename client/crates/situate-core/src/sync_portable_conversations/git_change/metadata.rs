@@ -110,6 +110,34 @@ pub(super) fn merge_title(
         start
             .selected_entry_id
             .clone_from(&rename.selected_entry_id);
+        if (rename.legacy_draft != old.legacy_draft || other.legacy_draft != old.legacy_draft)
+            && (history(continued)? == base_history || local_history == remote_history)
+            && (history(tree)? == base_history
+                || stream::git_tree::only_renames_since(repo, base, tree)?)
+        {
+            let mut draft = if history(continued)? == base_history {
+                old.clone()
+            } else {
+                rename.clone()
+            };
+            draft.legacy_draft.clone_from(&other.legacy_draft);
+            draft.revision = other.revision;
+            start.legacy_draft.clone_from(&rename.legacy_draft);
+            if draft == *other
+                && rename_only(&start, rename)
+                && (rename.legacy_draft == old.legacy_draft
+                    || other.legacy_draft == old.legacy_draft
+                    || rename.legacy_draft == other.legacy_draft)
+            {
+                let mut merged = rename.clone();
+                if merged.legacy_draft == old.legacy_draft {
+                    merged.legacy_draft.clone_from(&other.legacy_draft);
+                }
+                if merged.legacy_draft.is_some() {
+                    return merge_record(tree, rename, merged);
+                }
+            }
+        }
         if other.message_count > old.message_count
             && history(tree)? != base_history
             && rename_only(&start, rename)
