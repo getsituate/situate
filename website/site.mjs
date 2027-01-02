@@ -278,7 +278,7 @@ export async function readBlog(root = website) {
   const posts = await Promise.all(
     files
       .filter((file) => !file.startsWith("."))
-      .sort()
+      .sort((a, b) => a.localeCompare(b, "en"))
       .map(async (file) => {
         if (!file.endsWith(".en.md"))
           throw new Error(`${file}: expected <slug>.en.md`);
