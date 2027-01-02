@@ -71,7 +71,7 @@ test(
     writeFileSync(join(data, "public-pages/style.css"), "body {}", {
       mode: 0o644,
     });
-    writeFileSync(join(directory, "site/guides/other.xml"), "<private/>", {
+    writeFileSync(join(directory, "site/guides/feed.xml"), "<feed/>", {
       mode: 0o644,
     });
     writeFileSync(
@@ -246,6 +246,12 @@ test(
         "guides/assets/workspace-create.webp",
         "image/webp",
       ],
+      [
+        "examples/engineering-radar.zip",
+        "examples/engineering-radar.zip",
+        "application/zip",
+      ],
+      ["guides/feed.xml", "guides/feed.xml", "text/xml"],
       ["guides/sitemap.xml", "guides/sitemap.xml", "application/xml"],
       ["sitemap.xml", "sitemap.xml", "application/xml"],
     ]) {
@@ -327,7 +333,6 @@ test(
       "/.env",
       "/.git/config",
       "/site.mjs",
-      "/guides/other.xml",
       "/messages.en.json",
       "/publish.pending",
       "/releases/",

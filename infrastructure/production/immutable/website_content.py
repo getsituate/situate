@@ -23,8 +23,6 @@ ORIGIN = 'https://getsituate.com'
 SSH_TARGET = 'situate-website@state.getsituate.com'
 KEY_FILE = Path('/var/lib/situate-website/.ssh/authorized_keys')
 LIMIT = 16 * 1024 * 1024
-EXTENSIONS = {'.html', '.css', '.js', '.svg', '.webp', '.png', '.jpg', '.txt'}
-SITEMAPS = {'sitemap.xml', 'guides/sitemap.xml'}
 ROBOTS = f'User-agent: *\nDisallow:\nSitemap: {ORIGIN}/sitemap.xml\n'.encode('ascii')
 FEEDS = ('/releases/current/download.json', '/releases/current/update.json')
 
@@ -46,9 +44,7 @@ def send_line(stream, value):
 def validate_path(name):
     parts = name.split('/')
     if (len(parts) > 12 or any(not website.NAME.fullmatch(part) or len(part) > 120 for part in parts)
-            or parts[0] in {'releases', 'robots.txt', 'healthz', 'system'}
-            or (Path(name).suffix not in EXTENSIONS and name not in SITEMAPS
-                and name != 'examples/engineering-radar.zip')):
+            or parts[0] in {'releases', 'robots.txt', 'healthz', 'system'}):
         raise ValueError('The package contains a path outside the static website namespace.')
 
 
