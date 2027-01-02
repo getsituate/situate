@@ -13,6 +13,7 @@ fn webview_cannot_reach_native_commands_even_with_accidental_acl_grants() {
         "key_set",
         "key_delete",
         "openBrowser",
+        "openPluginLink",
         "open_browser",
         "openAuthBrowser",
         "finishAuthBrowser",

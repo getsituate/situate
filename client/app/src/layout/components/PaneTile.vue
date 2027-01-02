@@ -2,6 +2,8 @@
 import { computed, provide, shallowRef, watch } from "vue";
 import { SituateIcon, SituateTooltip } from "@situate/ui";
 import { t } from "@situate/localization";
+import { invoke } from "@tauri-apps/api/core";
+import ErrorDialog from "../../errors/ErrorDialog.vue";
 import PaneControls from "./PaneControls.vue";
 import type { Pane, TopicTab, LayoutIntent } from "../model";
 import { currentEntry, type ViewTarget } from "../navigation";
@@ -57,6 +59,21 @@ const pluginView = computed(() => {
   const { target } = entry.value;
   return target.kind === "view" && target.viewId.includes(":");
 });
+const linkError = shallowRef(false);
+async function followPluginLink(event: MouseEvent) {
+  if (!pluginView.value || event.defaultPrevented || event.button > 1) return;
+  const href =
+    event.target instanceof Element
+      ? event.target.closest("a[href]")?.getAttribute("href")?.trim()
+      : undefined;
+  if (!href || !/^[a-z][a-z0-9+.-]*:/i.test(href)) return;
+  event.preventDefault();
+  try {
+    await invoke("open_plugin_link", { href });
+  } catch {
+    linkError.value = true;
+  }
+}
 function dragStart(event: DragEvent) {
   event.dataTransfer?.setData("application/x-situate-pane", props.pane.id);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
@@ -141,10 +158,18 @@ function activate() {
         :role="pluginView ? 'group' : undefined"
         :aria-label="pluginView ? t('layoutUi.title', { title }) : undefined"
         :tabindex="pluginView ? 0 : undefined"
+        @click="followPluginLink"
+        @auxclick="followPluginLink"
       >
         <slot name="pane" :pane="pane" :tab="tab" :active="active" />
       </div>
     </div>
+    <ErrorDialog
+      v-if="linkError"
+      :open="linkError"
+      :message="t('native.files.external.openFailed')"
+      @dismiss="linkError = false"
+    />
     <div
       v-if="dragging && dragging !== pane.id && !maximized"
       class="drop-targets"

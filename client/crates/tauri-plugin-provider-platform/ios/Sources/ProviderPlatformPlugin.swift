@@ -89,6 +89,19 @@ class ProviderPlatformPlugin: Plugin {
             invoke.reject("native.ai.browser.invalidUrl")
             return
         }
+        open(url, invoke)
+    }
+
+    @objc public func openPluginLink(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(BrowserArgs.self)
+        guard let url = URL(string: args.url), url.scheme != nil, !url.isFileURL else {
+            invoke.reject("native.files.external.openFailed")
+            return
+        }
+        open(url, invoke)
+    }
+
+    private func open(_ url: URL, _ invoke: Invoke) {
         DispatchQueue.main.async {
             UIApplication.shared.open(url, options: [:]) { success in
                 if success {

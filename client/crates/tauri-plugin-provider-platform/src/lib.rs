@@ -35,6 +35,17 @@ impl Platform {
             .map(|_| ())
             .map_err(|error| localized_error(error, "native.ai.permission.localNetworkDenied"))
     }
+    #[cfg(target_os = "ios")]
+    pub async fn open_plugin_link(&self, url: &str) -> Result<(), String> {
+        self.0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "openPluginLink",
+                serde_json::json!({"url":url}),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| "native.files.external.openFailed".into())
+    }
     pub async fn open_browser(&self, url: &str) -> Result<(), String> {
         self.0
             .run_mobile_plugin_async::<serde_json::Value>(

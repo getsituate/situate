@@ -24,6 +24,9 @@ import {
 } from "../model";
 import type { ViewTarget } from "../navigation";
 
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
 enableAutoUnmount(afterEach);
 const observations = new Map<Element, Set<ResizeObserverCallback>>();
 function measure(element: Element, width: number, height: number) {
@@ -229,6 +232,49 @@ afterEach(() => {
 });
 
 describe("workspace layout rendering", () => {
+  it("hands plugin links to the system without navigating the pane", async () => {
+    const state = reduceLayout(
+      fixture(false),
+      { type: "open", target: { kind: "view", viewId: "garden-plan:main" } },
+      () => "plugin-entry",
+    );
+    const wrapper = render(state);
+    const link = document.createElement("a");
+    const label = link.appendChild(document.createElement("span"));
+    wrapper.get(".plugin-view-scroll").element.append(link);
+    const click = () =>
+      label.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      );
+    for (const href of [
+      "https://example.org/map?q=roses#bed",
+      "mailto:garden@example.org?subject=Garden%20plan",
+      "tel:+15550100",
+      "garden://beds/2",
+    ]) {
+      invoke.mockClear();
+      link.href = href;
+      if (href.startsWith("https:")) link.target = "_blank";
+      else link.removeAttribute("target");
+      expect(click()).toBe(false);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("open_plugin_link", {
+        href,
+      });
+    }
+    invoke.mockClear();
+    link.addEventListener("click", (event) => event.preventDefault(), {
+      once: true,
+    });
+    click();
+    expect(invoke).not.toHaveBeenCalled();
+    invoke.mockRejectedValueOnce("native.files.external.openFailed");
+    click();
+    await flushPromises();
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "native.files.external.openFailed",
+    );
+  });
+
   it("adds a named keyboard scroll target only for plugin views", async () => {
     const state = fixture(false);
     const wrapper = render(state);

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-links",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-links",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Open links from plugin views",
+          "paragraphs": [
+            "Web links open in your default browser. Email links and other app links open in the app assigned to them."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-links",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Links aus Plugin-Ansichten öffnen",
+          "paragraphs": [
+            "Weblinks öffnen sich im Standardbrowser. E-Mail-Links und andere App-Links öffnen sich in der jeweils zugeordneten App."
+          ]
+        }
+      ]
+    }
+  }
+}
