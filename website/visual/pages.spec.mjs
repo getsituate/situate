@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { createBuildServer } from "../site.mjs";
+import { siteOrigin } from "../sitemap.mjs";
 import { renderBlog } from "../blog/render.mjs";
 import shared from "../messages.en.json" with { type: "json" };
 import {
@@ -15,6 +16,7 @@ const { test, expect } = createRequire(
   new URL("../../client/package.json", import.meta.url),
 )("@playwright/test");
 const build = process.env.WEBSITE_BUILD;
+const macInstaller = `${siteOrigin}/releases/2.4.6/Situate.dmg`;
 const routes = readdirSync(build, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile() && entry.name.endsWith(".html"))
   .map((entry) => join(entry.parentPath.slice(build.length), entry.name))
@@ -66,7 +68,7 @@ for (const [index, file] of routes.entries()) {
         return route.fulfill({
           json: {
             version: "2.4.6",
-            url: "https://getsituate.com/releases/2.4.6/Situate.dmg",
+            url: macInstaller,
             sha256: "12".repeat(32),
             size: 12345678,
             minimumSystemVersion: "12.0",
@@ -105,7 +107,8 @@ for (const [index, file] of routes.entries()) {
     });
     for (const link of new Set(links)) {
       const url = new URL(link);
-      if (url.origin !== origin) continue;
+      if (url.origin !== origin && url.origin !== siteOrigin) continue;
+      if (path === "/" && link === macInstaller) continue;
       if (url.hash && url.pathname === path) {
         const id = decodeURIComponent(url.hash.slice(1));
         expect(
@@ -121,7 +124,9 @@ for (const [index, file] of routes.entries()) {
         ).toBe(true);
         continue;
       }
-      const response = await context.request.get(url.href);
+      const response = await context.request.get(
+        origin + url.pathname + url.search,
+      );
       expect(response.ok(), link).toBe(true);
       if (
         url.hash &&

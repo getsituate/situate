@@ -712,7 +712,7 @@ test("blog bylines and structured data lead to the same author profile", async (
   assert.deepEqual(
     data.blogPost.map(({ url }) => new URL(url).pathname).sort(),
     sources
-      .filter((file) => file.endsWith(".en.md"))
+      .filter((file) => !file.startsWith("."))
       .map((file) => "/blog/" + file.replace(/\.en\.md$/, ".html"))
       .sort(),
   );
@@ -829,6 +829,22 @@ test("a Markdown post with a cover appears on the blog and author page", async (
   }
 });
 
+test("post discovery rejects misnamed articles instead of omitting them", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "situate-blog-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "blog/posts"), { recursive: true });
+  await writeFile(join(root, "blog/authors.en.json"), "{}");
+  await mkdir(join(root, "media/blog"), { recursive: true });
+  for (const name of ["walk.md", "walk.en.MD"]) {
+    const path = join(root, "blog/posts", name);
+    await writeFile(path, samplePost);
+    await assert.rejects(readBlog(root), {
+      message: `${name}: expected <slug>.en.md`,
+    });
+    await rm(path);
+  }
+});
+
 test("incomplete or ambiguous article sources identify the offending file", () => {
   for (const [source, error] of [
     ["Just a paragraph", /walk.en.md: missing YAML/],
@@ -853,10 +869,15 @@ test("incomplete or ambiguous article sources identify the offending file", () =
       samplePost.replace("title:", "title: Other\ntitle:"),
       /walk.en.md: .*unique/,
     ],
-    [
-      samplePost.slice(0, samplePost.indexOf("##")),
-      /walk.en.md: missing article text/,
-    ],
+    ...[
+      "",
+      "[link]: https://example.com",
+      "<!-- notes -->",
+      "<p>&nbsp;</p>",
+    ].map((body) => [
+      samplePost.slice(0, samplePost.indexOf("##")) + body,
+      /walk\.en\.md: missing article text/,
+    ]),
   ])
     assert.throws(() => parsePost("walk.en.md", source), error);
 });

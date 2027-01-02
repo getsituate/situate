@@ -30,6 +30,8 @@ This prints the local URL and keeps serving until stopped. It chooses an availab
 Create `website/blog/posts/<slug>.en.md`. The filename sets the public URL:
 `finding-old-notes.en.md` becomes `/blog/finding-old-notes.html`. Use lowercase
 letters, digits and hyphens. Keep the filename when editing a published post.
+Reserve this directory for posts. The build rejects other filenames and
+articles that render without text.
 
 ```markdown
 ---

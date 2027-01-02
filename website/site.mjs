@@ -277,9 +277,13 @@ export async function readBlog(root = website) {
   const files = await readdir(resolve(directory, "posts"));
   const posts = await Promise.all(
     files
-      .filter((file) => file.endsWith(".en.md"))
+      .filter((file) => !file.startsWith("."))
       .sort()
-      .map(async (file) => parsePost(file, await read(`posts/${file}`))),
+      .map(async (file) => {
+        if (!file.endsWith(".en.md"))
+          throw new Error(`${file}: expected <slug>.en.md`);
+        return parsePost(file, await read(`posts/${file}`));
+      }),
   );
   const images = await readdir(resolve(root, "media/blog"), {
     withFileTypes: true,

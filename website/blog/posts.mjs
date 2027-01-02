@@ -5,11 +5,19 @@ const require = createRequire(
 );
 const fields = ["title", "author", "date", "description", "cover", "coverAlt"];
 
+function hasArticleText(node) {
+  if (node.nodeName === "#text") return node.value.trim().length > 0;
+  if (
+    ["style", "script", "template"].includes(node.tagName) ||
+    node.attrs?.some(({ name }) => name === "hidden")
+  )
+    return false;
+  return node.childNodes?.some(hasArticleText);
+}
+
 export function parsePost(file, source) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   if (!match) throw new Error(`${file}: missing YAML front matter`);
-  const body = source.slice(match[0].length);
-  if (!body.trim()) throw new Error(`${file}: missing article text`);
 
   const { parse } = require("yaml");
   const { marked } = require("marked");
@@ -27,9 +35,9 @@ export function parsePost(file, source) {
       throw new Error(`${file}: missing or invalid ${key}`);
     metadata[key] = metadata[key].trim();
   }
-  return {
-    ...metadata,
-    slug: file.slice(0, -".en.md".length),
-    body: marked.parse(body),
-  };
+  const { parseFragment } = require("parse5");
+  const body = marked.parse(source.slice(match[0].length));
+  if (!hasArticleText(parseFragment(body)))
+    throw new Error(`${file}: missing article text`);
+  return { ...metadata, slug: file.slice(0, -".en.md".length), body };
 }
