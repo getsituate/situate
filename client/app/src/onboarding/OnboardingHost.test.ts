@@ -6,6 +6,7 @@ import { reactive, shallowReactive } from "vue";
 import type { FirstDaySnapshot, FirstDayStage } from "./first-day";
 import type { Status } from "../ai/api";
 import { newOnboardingRecord } from "./types";
+import ChatModelPicker from "../ai/ChatModelPicker.vue";
 import OnboardingHost from "./OnboardingHost.vue";
 import OnboardingView from "./OnboardingView.vue";
 
@@ -94,7 +95,7 @@ vi.mock("../dictation/runtime", () => ({
 vi.mock("../ai/AiSetup.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("../ai/ChatModelPicker.vue", () => ({
   default: {
-    props: ["appearance", "saving", "selectModel"],
+    props: ["appearance", "saving", "selectModel", "status"],
     template:
       '<div class="picker" :data-appearance="appearance" :aria-disabled="saving"><button v-if="selectModel" data-alternate-model @click="selectModel(\'alternate-model\')">Alternate model</button></div>',
   },
@@ -323,6 +324,33 @@ it("refreshes model availability for this workspace and unsubscribes on unmount"
   wrapper.unmount();
   expect(stop).toHaveBeenCalledOnce();
 });
+it.each([false, true])(
+  "catalog retry recovers once with a notification listener: %s",
+  async (listening) => {
+    if (!listening)
+      mock.listen.mockRejectedValueOnce(new Error("listener unavailable"));
+    mock.getStatus.mockResolvedValueOnce({
+      ...connectedStatus,
+      selectedModel: null,
+      catalog: { source: "unknown", models: [] },
+    });
+    const wrapper = await host();
+    const picker = wrapper.getComponent(ChatModelPicker);
+    expect(picker.props("status")?.catalog?.source).toBe("unknown");
+    const refreshed: Status = {
+      ...connectedStatus,
+      catalog: { source: "account", models: ["test-model"] },
+    };
+    mock.getStatus.mockResolvedValue(refreshed);
+    if (listening) mock.listen.mock.calls[0]![1]({ payload: "test-workspace" });
+    picker.vm.$emit("catalog-refreshed");
+    await flushPromises();
+    expect(picker.props("status")?.catalog).toEqual(refreshed.catalog);
+    expect(wrapper.getComponent(OnboardingView).props("connected")).toBe(true);
+    expect(mock.getStatus).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("keeps the last selection and reports a failed model refresh", async () => {
   const wrapper = await host();
   const failure = new Error("Catalog refresh failed");

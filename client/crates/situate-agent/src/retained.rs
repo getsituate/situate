@@ -33,6 +33,8 @@ pub(super) async fn load_state<H: Host>(
     let state = State {
         snapshot: Snapshot {
             context_estimate: None,
+            draft_too_large: false,
+            draft_stored: context.metadata.legacy_draft.is_some(),
             phase: if last_run.is_some_and(|run| run.state != "completed") {
                 Phase::Interrupted
             } else {
@@ -57,6 +59,7 @@ pub(super) async fn load_state<H: Host>(
         },
         cancel: CancellationToken::new(),
         pending: None,
+        resume_after_draft: None,
         deferred: None,
         cleanup_required: false,
         title_epoch: 0,
@@ -91,12 +94,87 @@ pub(super) fn receipts(record: &ConversationRecord) -> impl Iterator<Item = (Str
 }
 
 impl<H: Host> Owner<H> {
+    /// Save unsent input before deriving a conflict copy from the portable chat.
+    pub async fn checkpoint_retained_draft(&self) -> Result<bool, String> {
+        let _action = self
+            .actions
+            .try_lock()
+            .map_err(|_| "native.ai.conversation.conflict")?;
+        let mut state = self
+            .state
+            .try_lock()
+            .map_err(|_| "native.ai.conversation.conflict")?;
+        self.host.validate_session()?;
+        if self.quiescence_for(&state) != Quiescence::Idle {
+            return Err("native.ai.conversation.conflict".into());
+        }
+        let input = actions::draft(&state.snapshot.record);
+        if input == Input::default() {
+            return Ok(false);
+        }
+        let changed = self.save_retained_input(&mut state, &input).await?;
+        if changed || state.snapshot.draft_too_large {
+            self.publish(&mut state);
+        }
+        if state.snapshot.draft_too_large {
+            return Err("native.ai.conversation.tooLargeToSave".into());
+        }
+        Ok(changed)
+    }
+
+    pub(super) async fn save_retained_input(
+        &self,
+        state: &mut State,
+        input: &Input,
+    ) -> Result<bool, String> {
+        let draft = persistence::updated_draft(&state.metadata, input)?;
+        if state.metadata.legacy_draft.as_ref() == Some(&draft) {
+            state.snapshot.draft_too_large = false;
+            return Ok(false);
+        }
+        let mut metadata = state.metadata.clone();
+        metadata.legacy_draft = Some(draft);
+        let saved = match self
+            .host
+            .update_metadata(metadata, state.metadata.revision)
+            .await
+        {
+            Ok(saved) => saved,
+            Err(failure) if failure.error == "native.ai.conversation.tooLargeToSave" => {
+                state.snapshot.draft_too_large = true;
+                return Ok(false);
+            }
+            Err(failure) => return Err(failure.error),
+        };
+        state.snapshot.draft_too_large = false;
+        state.snapshot.record.revision = saved.revision;
+        state.saved.revision = saved.revision;
+        actions::set_draft(&mut state.saved, input.clone());
+        state.metadata = saved;
+        Ok(true)
+    }
+
+    pub(super) async fn save_competing_drafts(&self, state: &mut State) -> Result<(), String> {
+        let incoming = state
+            .metadata
+            .legacy_draft
+            .clone()
+            .ok_or("native.ai.conversation.versionInvalid")?;
+        self.host.preserve_draft(incoming).await?;
+        let local = actions::draft(&state.snapshot.record);
+        self.save_retained_input(state, &local).await?;
+        Ok(())
+    }
+
     /// Update the existing subscription after another writer installs a newer
     /// history. Reading past runs does not resume them or write recovery records.
     pub async fn refresh_retained(&self) -> Result<(), String> {
         self.host.validate_session()?;
-        let revision = self.state.lock().await.metadata.revision;
-        let Some(context) = self.host.load_after(revision).await? else {
+        let (revision, development) = {
+            let state = self.state.lock().await;
+            (state.metadata.revision, state.metadata.development.clone())
+        };
+        let Some(context) = self.host.load_after(revision, development.clone()).await? else {
             return Ok(());
         };
         let (mut fresh, _) = load_state(self.host.as_ref(), context).await?;
@@ -110,20 +188,42 @@ impl<H: Host> Owner<H> {
                 if fresh.metadata.id != state.metadata.id {
                     return Err("native.ai.conversation.invalidId".into());
                 }
-                if fresh.metadata.revision <= state.metadata.revision {
+                // An origin translation changes the relationship, not the transcript
+                // revision. Never apply a stale read over a later translation.
+                if fresh.metadata.revision < state.metadata.revision
+                    || (fresh.metadata.revision == state.metadata.revision
+                        && (state.metadata.revision != revision
+                            || state.metadata.development != development
+                            || fresh.metadata.development == development))
+                {
                     return Ok(());
                 }
                 match self.quiescence_for(&state) {
                     Quiescence::Active => (),
                     Quiescence::CleanupRequired | Quiescence::PersistenceFailed => return Ok(()),
                     Quiescence::Idle => {
+                        let draft = actions::draft(&state.snapshot.record);
+                        let base = persistence::stored_draft(&state.metadata)?;
+                        let mut result = Ok(());
+                        if state.snapshot.draft_too_large || draft != base {
+                            fresh.snapshot.draft_too_large = state.snapshot.draft_too_large;
+                            let incoming = actions::draft(&fresh.snapshot.record);
+                            let competing = incoming != base
+                                && incoming != draft
+                                && incoming != Input::default();
+                            actions::set_draft(&mut fresh.snapshot.record, draft);
+                            if competing {
+                                result = self.save_competing_drafts(&mut fresh).await;
+                                if let Err(error) = &result {
+                                    state.resume_after_draft = Some(fresh.snapshot.phase);
+                                    fresh.snapshot.phase = Phase::PersistenceFailed;
+                                    fresh.snapshot.error = Some(error.clone());
+                                }
+                            }
+                        }
                         let mut accepted = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, receipt) in receipts(&fresh.snapshot.record) {
                             accepted.entry(id).or_insert(receipt);
-                        }
-                        let draft = actions::draft(&state.snapshot.record);
-                        if draft != actions::draft(&state.saved) {
-                            actions::set_draft(&mut fresh.snapshot.record, draft);
                         }
                         fresh.snapshot.position = state.snapshot.position;
                         state.snapshot = fresh.snapshot;
@@ -133,7 +233,7 @@ impl<H: Host> Owner<H> {
                         state.input_entry_ids = fresh.input_entry_ids;
                         state.resolved_inputs.clear();
                         self.publish(&mut state);
-                        return Ok(());
+                        return result;
                     }
                 }
             }

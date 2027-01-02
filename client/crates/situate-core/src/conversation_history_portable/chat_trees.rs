@@ -10,7 +10,28 @@ mod worktree;
 
 /// The private Git index and scratch objects cannot authorize a workspace update.
 #[derive(Clone, Default)]
-pub struct ChatTrees(Arc<Mutex<Option<Index>>>);
+pub struct ChatTrees {
+    index: Arc<Mutex<Option<Index>>>,
+    retained: Retained,
+}
+
+type Retained = Arc<Mutex<BTreeMap<String, std::sync::Weak<dyn RetainedChat>>>>;
+
+pub trait RetainedChat: Send + Sync {
+    fn has_draft(&self) -> io::Result<bool>;
+
+    /// A changed checkpoint invalidates the captured tree and its copy ID.
+    fn checkpoint_draft(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<bool>> + Send + '_>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Block new actions until the caller confirms removal or drops the guard.
+    fn begin_removal(&self) -> io::Result<Box<dyn FnOnce()>> {
+        Ok(Box::new(|| ()))
+    }
+}
 
 struct Index {
     cursor: Option<Cursor>,
@@ -24,10 +45,14 @@ struct Index {
 
 #[derive(Clone)]
 pub struct ChatSnapshot {
+    retained: Retained,
     objects: Arc<tempfile::TempDir>,
     backing: Option<Arc<(GitHistoryReader, Dir)>>,
+    initialized: bool,
     pub(crate) tree: Oid,
     pub(crate) verified: Arc<VerifiedChats>,
+    pub(crate) identities: Arc<identities::Identities>,
+    runtime: Option<Arc<Dir>>,
     digest: [u8; 32],
     pub(crate) length: u64,
 }
@@ -101,9 +126,15 @@ impl<'a> Store<'a> {
 }
 
 impl ChatTrees {
+    pub fn watch_retained(&self, id: &str, chat: Arc<dyn RetainedChat>) {
+        let mut owners = self.retained.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, owner| owner.strong_count() != 0);
+        owners.insert(id.to_owned(), Arc::downgrade(&chat));
+    }
+
     #[cfg(test)]
     pub(crate) fn tracked_files(&self) -> Vec<String> {
-        self.0
+        self.index
             .lock()
             .unwrap()
             .as_ref()
@@ -141,9 +172,11 @@ impl ChatTrees {
         let receiving = matches!(scan, Scan::Destination(_));
         let mut slot = if receiving {
             // Receive holds the writer lock. Do not queue behind a background scan.
-            self.0.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?
+            self.index
+                .try_lock()
+                .map_err(|_| io::ErrorKind::WouldBlock)?
         } else {
-            self.0.lock().map_err(|_| invalid())?
+            self.index.lock().map_err(|_| invalid())?
         };
         let mut cursor = slot.as_ref().and_then(|old| old.cursor.clone());
         let registered = cursor.is_some();
@@ -433,17 +466,25 @@ impl ChatTrees {
         let tree = store.finish()?;
         let (length, digest) = verified.fingerprint(tree, limit)?;
         let snapshot = ChatSnapshot {
+            retained: self.retained.clone(),
             objects,
             backing,
+            initialized: root.is_some(),
             tree,
             verified: Arc::new(verified),
+            identities: Arc::new(identities),
+            runtime: crate::ai_storage::ConversationDevice::directory(
+                &storage.location,
+                &storage.dir,
+            )
+            .map_err(io::Error::other)?,
             length,
             digest,
         };
         if cursor.as_ref().is_some_and(|c| !c.current()) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if !identities.is_mapped() {
+        if !snapshot.identities.is_mapped() {
             // A targeted update cannot certify membership for the next full scan.
             let directory = if direct {
                 prior.and_then(|old| old.directory)
@@ -465,9 +506,65 @@ impl ChatTrees {
 }
 
 impl ChatSnapshot {
+    pub(crate) fn retained_chat(&self, wire: &str) -> io::Result<Option<Arc<dyn RetainedChat>>> {
+        Ok(self
+            .retained
+            .lock()
+            .map_err(|_| invalid())?
+            .get(self.identities.physical(wire))
+            .and_then(std::sync::Weak::upgrade))
+    }
+
+    pub(crate) fn has_draft(&self, wire: &str) -> io::Result<bool> {
+        self.retained_chat(wire)?
+            .map_or(Ok(false), |chat| chat.has_draft())
+    }
+
+    pub fn initialized(&self) -> bool {
+        self.initialized
+    }
+
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
+    pub(crate) fn has_copy_deletions(&self) -> io::Result<bool> {
+        if let Some(dir) = &self.runtime {
+            for entry in dir.entries()? {
+                if entry?
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b"deleted-copy-")
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn deleted_copy(&self, id: &str) -> io::Result<Option<[u8; 32]>> {
+        self.runtime.as_ref().map_or(Ok(None), |dir| {
+            crate::conversation_history::device::deleted_copy(dir, id).map_err(io::Error::other)
+        })
+    }
+
+    pub(crate) fn installed_copy(&self, id: &str) -> io::Result<Option<[u8; 32]>> {
+        self.runtime.as_ref().map_or(Ok(None), |dir| {
+            crate::conversation_history::device::installed_copy(dir, id).map_err(io::Error::other)
+        })
+    }
+
+    pub fn received_identity(&self, digest: &[u8; 32]) -> bool {
+        let matches = |id: &String| {
+            ring::digest::digest(&ring::digest::SHA256, id.as_bytes()).as_ref() == digest
+        };
+        self.verified
+            .chats
+            .keys()
+            .chain(self.identities.assigned())
+            .any(matches)
+    }
+
     pub fn stream_digest(&self) -> io::Result<[u8; 32]> {
         let mut meter = Meter::new(io::sink());
         self.write_stream(&mut meter)?;

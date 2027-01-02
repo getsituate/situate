@@ -1,0 +1,32 @@
+[[adr-0044]]
+= ADR-0044: Overlap compatible backends and let clients recover interrupted streams
+:lang: en
+
+Status:: Accepted for blue-green delivery. Amends the single-process rule in <<adr-0032>> and <<adr-0038>>, update admission in <<adr-0039>> and listener placement in <<adr-0035>>.
+Date:: 2026-12-31
+
+== Context
+
+The service normally takes an exclusive PostgreSQL session lock. Closing admission and stopping that process before testing its replacement interrupts account and record requests.
+Waiting for every connection to finish would let an idle server-sent events (SSE) stream prevent retirement indefinitely.
+
+== Decision
+
+Allow a bounded overlap only for compatible hosted binaries on the same initialized store.
+Keep exclusive startup for initialization and incompatible versions. Check store identity, format, limits and compatibility before admission.
+Serialize conflicting mutations in PostgreSQL, including work previously serialized only by a process mutex. Keep cleanup single-owner and preserve shared admission budgets.
+Exercise both versions against committed writes before relying on rollback. Expand the schema compatibly before changing readers or writers; remove old fields only after rollback no longer requires them.
+
+Withdraw a draining instance from new traffic. Let ordinary requests finish and close its event streams.
+A stream is a wake-up hint, not a record transport. The client continues the ordinary HTTPS records exchange while disconnected and checks again when the stream is ready.
+Reconnect with backoff and jitter. A lost stream alone must not change the visible synchronization status. Report actual exchange or authorization failures as before.
+
+Do not relay, persist or replay hints between instances. A client on the other host may discover a change at its next check rather than immediately.
+Keep the separate process-local staff credentials of <<adr-0041>>. A staff session is not a customer device session and may require a new sign-in after replacement.
+
+== Alternatives and consequences
+
+Forwarding hints through a broker or database notifications would add delivery machinery without removing the need for client reconciliation.
+Dropping the startup lock unconditionally would allow incompatible writers and concurrent initialization.
+If the pair cannot safely overlap, refuse promotion. A migration outside this contract needs a separate maintenance procedure.
+Test interrupted streams with a missed publication, a failed reconnect and a later successful connection. Verify that rollback neither loses a committed operation nor reactivates a revoked session.

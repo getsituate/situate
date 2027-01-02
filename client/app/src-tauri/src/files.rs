@@ -37,6 +37,7 @@ use tauri::{Emitter, Manager};
 #[derive(Default)]
 pub struct Session {
     inner: Mutex<ContentSession>,
+    plugin_check_root: Option<PathBuf>,
     pub detached: AtomicBool,
     pub close_ready: AtomicBool,
     #[cfg(any(target_vendor = "apple", windows))]
@@ -58,8 +59,15 @@ struct ContentSession {
     revision: u64,
 }
 
-#[cfg(any(target_os = "macos", windows))]
 impl Session {
+    pub(crate) fn for_plugin_check(root: &tempfile::TempDir) -> Self {
+        Self {
+            plugin_check_root: Some(root.path().to_owned()),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn idle_for_update(&self) -> bool {
         self.inner
             .try_lock()
@@ -1753,7 +1761,10 @@ pub(crate) fn agent_request(
         }
     };
     check_cancelled()?;
-    let root = local_root(app, &location)?;
+    let root = match &session.plugin_check_root {
+        Some(path) => Some(path.clone()),
+        None => local_root(app, &location)?,
+    };
     let _coordination = CoordinatedAccess::begin(app, &location)?;
     if let Some(root) = &root {
         content.root = Some(root.clone());

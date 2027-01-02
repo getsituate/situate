@@ -1,6 +1,7 @@
 pub mod account;
 pub mod admin;
 pub mod events;
+mod overlap;
 pub mod reports;
 mod schema;
 mod sync;
@@ -17,6 +18,8 @@ use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use overlap::RollingBudget;
+use schema::Access;
 pub use sync::{
     V1AccountScope, V1CreatorLog, V1GenesisOutcome, V1ProvisionalGenesis, V1PublicationOutcome,
     V1PublicationRejection, V1RecoveryLogPage, V1RecoveryOpening,
@@ -140,6 +143,8 @@ pub struct Store {
     allowed_emails: Option<Arc<HashSet<String>>>,
     limits: Limits,
     namespace: Digest,
+    overlap: Option<Digest>,
+    maintenance_owner: bool,
     published_cleanup_after: String,
     retired_cleanup_after: String,
 }
@@ -147,7 +152,7 @@ pub struct Store {
 impl Store {
     /// Initializes only an empty database. Open an initialized store with `initialize` false.
     pub fn open(database_url: &str, initialize: bool) -> Result<Self> {
-        Self::connect(database_url, initialize, Limits::default(), false)
+        Self::connect(database_url, initialize, Limits::default(), Access::Direct)
     }
 
     /// Keep this connection alive while serving to exclude other service instances.
@@ -167,8 +172,22 @@ impl Store {
             database_url,
             limits.is_some(),
             limits.unwrap_or_default(),
-            true,
+            Access::Exclusive,
         )
+    }
+
+    /// Only for hosted services with the same code key and access policy.
+    pub fn open_for_overlap(database_url: &str, policy: Digest) -> Result<Self> {
+        Self::connect(
+            database_url,
+            false,
+            Limits::default(),
+            Access::Overlap(policy),
+        )
+    }
+
+    pub fn overlaps(&self) -> bool {
+        self.overlap.is_some()
     }
 
     /// An existing store must already have the requested limits.
@@ -176,7 +195,7 @@ impl Store {
         if !limits.valid() {
             return Err(Error::Invalid("ciphertext limits"));
         }
-        let store = Self::connect(database_url, initialize, limits, false)?;
+        let store = Self::connect(database_url, initialize, limits, Access::Direct)?;
         if limits != store.limits {
             return Err(Error::Invalid("ciphertext limits do not match the store"));
         }
@@ -187,9 +206,9 @@ impl Store {
         database_url: &str,
         initialize: bool,
         limits: Limits,
-        service: bool,
+        access: Access,
     ) -> Result<Self> {
-        let (db, limits, namespace) = schema::open(database_url, initialize, limits, service)?;
+        let (db, limits, namespace) = schema::open(database_url, initialize, limits, access)?;
         Ok(Self {
             db: RefCell::new(db),
             events: events::Registry::default(),
@@ -197,6 +216,11 @@ impl Store {
             allowed_emails: None,
             limits,
             namespace,
+            overlap: match access {
+                Access::Overlap(policy) => Some(policy),
+                _ => None,
+            },
+            maintenance_owner: !matches!(access, Access::Overlap(_)),
             published_cleanup_after: String::new(),
             retired_cleanup_after: String::new(),
         })

@@ -34,11 +34,27 @@ fn device_write_denial_preserves_previous_and_metadata_denial_recovers_after_res
         false,
     );
     let previous = storage.load(&keys).unwrap().unwrap();
+    let catalog_key = CatalogKey::new().unwrap();
+    storage
+        .save_connection_catalog(&account, &catalog_key, b"previous")
+        .unwrap();
     let new_config = config(&account, Some("https://two.invalid/v1"));
     let new_bytes =
         serde_json::to_vec(&serde_json::json!({"config":new_config,"key":"newly-issued"})).unwrap();
     {
         let _denied = ReadOnly::new(device.path());
+        assert!(
+            storage
+                .save_connection_catalog(&account, &catalog_key, b"new")
+                .is_err()
+        );
+        assert_eq!(
+            *storage
+                .load_connection_catalog(&account, &catalog_key)
+                .unwrap()
+                .unwrap(),
+            b"previous"
+        );
         assert!(
             storage
                 .save_connection(&keys, &account, new_config.clone(), &new_bytes, true)

@@ -9,12 +9,22 @@ pub(crate) struct Fork {
     pub(crate) attachments: Vec<String>,
 }
 
+fn fork_id(digest: ring::digest::Digest) -> String {
+    // Released clients require a UUID if either branch later enters development.
+    let bytes = digest.as_ref()[..16].try_into().expect("SHA-256");
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
 /// Adds one branch to a private, canonical copy of the local export. Neither
 /// the remote export nor the installed conversations are modified here.
 pub(crate) fn stage_fork(
     local: &Storage,
     remote: &Storage,
     limit: u64,
+    title_copy: Option<String>,
+    shared_empty_history: bool,
 ) -> io::Result<Option<Fork>> {
     let (Some(left), Some(right)) = (portable_root(local)?, portable_root(remote)?) else {
         return Ok(None);
@@ -51,32 +61,42 @@ pub(crate) fn stage_fork(
         }
         let incoming: ConversationMetadata =
             serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-        if metadata.development != incoming.development
-            || metadata.active_development() != incoming.active_development()
+        // Independently preserved origins can split the same assignment.
+        // Keep each link with its own branch rather than rewriting either one.
+        let split_origin = title_copy.is_some() && competing_origins(&metadata, &incoming);
+        if !split_origin
+            && !super::addition::compatible_mode(&metadata, &incoming, true)
+            && !super::addition::compatible_mode(&incoming, &metadata, true)
         {
             return Ok(None);
         }
-        let Some(child) = divergent_child(old.lines()?, next.lines()?, &metadata, &incoming)?
-        else {
-            return Ok(None);
-        };
-        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        hash.update(b"situate-conversation-fork-v1\0");
-        hash.update(id.as_bytes());
-        hash.update(b"\0");
-        hash.update(child.as_bytes());
-        let digest = hash.finish();
-        let fork_id = if metadata.development.is_some() {
-            let bytes = digest.as_ref()[..16].try_into().map_err(|_| invalid())?;
-            uuid::Builder::from_custom_bytes(bytes)
-                .into_uuid()
-                .to_string()
+        let fork_id = if let Some(copy) = title_copy.as_ref()
+            && (split_origin
+                || metadata.title != incoming.title
+                || metadata.legacy_draft != incoming.legacy_draft)
+            && if old.length <= next.length {
+                related_histories(&mut old, &mut next, &metadata)?
+            } else {
+                related_histories(&mut next, &mut old, &incoming)?
+            } {
+            copy.clone()
         } else {
-            digest
-                .as_ref()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
+            let Some(child) = divergent_child(
+                old.lines()?,
+                next.lines()?,
+                &metadata,
+                &incoming,
+                shared_empty_history,
+            )?
+            else {
+                return Ok(None);
+            };
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+            hash.update(b"situate-conversation-fork-v1\0");
+            hash.update(id.as_bytes());
+            hash.update(b"\0");
+            hash.update(child.as_bytes());
+            fork_id(hash.finish())
         };
         if ids.binary_search(&fork_id).is_ok() {
             return Ok(None);
@@ -86,7 +106,9 @@ pub(crate) fn stage_fork(
     let Some((id, fork_id, mut next, title)) = changed else {
         return Ok(None);
     };
-    if dependents.contains(id) || dependents.contains(&fork_id) {
+    // With a shared base the local alias also translates dependent origins
+    // on export. Without one we cannot assign them to either branch.
+    if (dependents.contains(id) && title_copy.is_none()) || dependents.contains(&fork_id) {
         return Ok(None);
     }
     let mut attachments = Attachments::new();
@@ -135,67 +157,139 @@ pub(crate) fn stage_fork(
     }))
 }
 
+fn competing_origins(left: &ConversationMetadata, right: &ConversationMetadata) -> bool {
+    let (Some(a), Some(b)) = (&left.development, &right.development) else {
+        return false;
+    };
+    let copy = |id: &Option<String>| {
+        id.as_deref()
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok_and(|v| v.get_version_num() == 8))
+    };
+    a.version == b.version
+        && a.plugin_id == b.plugin_id
+        && a.origin_conversation_id != b.origin_conversation_id
+        && copy(&a.origin_conversation_id)
+        && copy(&b.origin_conversation_id)
+}
+
+fn related_histories(
+    shorter: &mut stream::Chat,
+    longer: &mut stream::Chat,
+    before: &ConversationMetadata,
+) -> io::Result<bool> {
+    Ok(super::addition::matches_prefix(shorter, longer)?
+        || (shorter.length < longer.length
+            && super::addition::displaced_renames(shorter.lines()?, longer.lines()?, before)?
+                .is_some()))
+}
+
 fn divergent_child(
     mut left: stream::Lines<impl Read>,
     mut right: stream::Lines<impl Read>,
     old: &ConversationMetadata,
     incoming: &ConversationMetadata,
+    shared_empty_history: bool,
 ) -> io::Result<Option<String>> {
-    let parse_entry =
-        |line: &[u8]| serde_json::from_slice::<HistoryEntry>(line).map_err(|_| invalid());
-    let mut common = Vec::new();
+    let mut common = false;
     let (first_left, first_right) = loop {
         match (left.next()?, right.next()?) {
-            (Some(local), Some(remote)) if local == remote => {
-                common.clear();
-                common.extend_from_slice(local);
-            }
-            (Some(local), Some(remote)) => break (parse_entry(local)?, parse_entry(remote)?),
+            (Some(local), Some(remote)) if local == remote => common = true,
+            (Some(local), Some(remote)) => break (tail_entry(local)?, tail_entry(remote)?),
             _ => return Ok(None),
         }
     };
-    if common.is_empty() {
+    let metadata_action = |entry: &HistoryEntry| {
+        entry.kind == "action"
+            && matches!(
+                entry.data["action"]["type"].as_str(),
+                Some("renameTitle" | "setDevelopmentMode")
+            )
+    };
+    let mut related = common
+        || shared_empty_history
+        || (metadata_action(&first_left.0) && metadata_action(&first_right.0));
+    // Both graphs have already verified parent-before-child ordering.
+    // The last shared line can be a receipt on an unselected sibling.
+    let first = if first_left.1.is_some() {
+        &first_right
+    } else {
+        &first_left
+    };
+    let parent = first.0.parent_id.clone();
+    if common != parent.is_some() {
         return Ok(None);
     }
-    let parent = parse_entry(&common)?.id;
-    let child = first_left.id.clone();
-    let mut seen = std::collections::HashSet::new();
-    if linear_tail(
-        first_left,
-        left,
-        &parent,
-        old.selected_entry_id.as_deref(),
-        |id| seen.insert(id.to_owned()),
-    )? && linear_tail(
+    let mut seen = std::collections::HashMap::new();
+    let mut remote_entries = 0usize;
+    if !linear_tail(
         first_right,
         right,
-        &parent,
+        parent.as_deref(),
         incoming.selected_entry_id.as_deref(),
-        |id| !seen.contains(id),
+        |id, receipt, selected| {
+            remote_entries += usize::from(selected);
+            seen.insert(id.to_owned(), (receipt, selected)).is_none()
+        },
     )? {
-        Ok(Some(child))
-    } else {
-        Ok(None)
+        return Ok(None);
     }
+    // A published rename can be on the selected path here and on a sibling
+    // path there. It is shared history only when the complete lines match.
+    let mut child = None;
+    let valid = linear_tail(
+        first_left,
+        left,
+        parent.as_deref(),
+        old.selected_entry_id.as_deref(),
+        |id, receipt, selected| {
+            if let Some((other, active)) = seen.remove(id) {
+                if receipt.is_none() || receipt != other {
+                    return false;
+                }
+                related = true;
+                remote_entries -= usize::from(active);
+            } else if selected {
+                child.get_or_insert_with(|| id.to_owned());
+            }
+            true
+        },
+    )?;
+    Ok(child.filter(|_| valid && related && remote_entries != 0))
+}
+
+type TailEntry = (HistoryEntry, Option<[u8; 32]>);
+
+fn tail_entry(line: &[u8]) -> io::Result<TailEntry> {
+    let entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+    let receipt = super::addition::rename_action(&entry).then(|| {
+        ring::digest::digest(&ring::digest::SHA256, line)
+            .as_ref()
+            .try_into()
+            .expect("SHA-256")
+    });
+    Ok((entry, receipt))
 }
 
 fn linear_tail(
-    mut entry: HistoryEntry,
+    (mut entry, mut receipt): TailEntry,
     mut lines: stream::Lines<impl Read>,
-    parent: &str,
+    parent: Option<&str>,
     tip: Option<&str>,
-    mut accept: impl FnMut(&str) -> bool,
+    mut accept: impl FnMut(&str, Option<[u8; 32]>, bool) -> bool,
 ) -> io::Result<bool> {
-    let mut previous = parent.to_owned();
+    let mut previous = parent.map(str::to_owned);
     loop {
-        if entry.parent_id.as_deref() != Some(&previous) || !accept(&entry.id) {
+        let selected = entry.parent_id == previous;
+        if (!selected && receipt.is_none()) || !accept(&entry.id, receipt, selected) {
             return Ok(false);
         }
-        previous = entry.id;
+        if selected {
+            previous = Some(entry.id);
+        }
         let Some(line) = lines.next()? else {
-            return Ok(Some(previous.as_str()) == tip);
+            return Ok(previous.as_deref() == tip);
         };
-        entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        (entry, receipt) = tail_entry(line)?;
     }
 }
 

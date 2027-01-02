@@ -539,7 +539,7 @@ pub(crate) fn mobile_smoke_shell_close_ready() -> Result<bool, String> {
 }
 
 fn check_login_coordination(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
-    let storage = crate::ai::login::login_storage(app, location)?;
+    let storage = crate::ai::credential_storage(app, location)?;
     let _credentials = storage.lock_credentials()?;
     let (send, receive) = std::sync::mpsc::channel();
     let (app, location) = (app.clone(), location.clone());
@@ -639,7 +639,7 @@ pub(crate) async fn mobile_smoke_prepare(
                 // The inactive probe must not open a setup dialog over the workspace on relaunch.
                 situate_core::plugins::device_setup::defer(&root, &sources::snapshot(&root, probe)?)?;
                 sources::create(&root, PLUGIN)?;
-                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
+                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","deviceSetup":false,"platforms":["ios"],"serviceEntry":"service.js","exports":["recordRun","readEffect","signIn","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
                         situate_core::content::SaveOutcome::Saved { .. } => {},
                         _ => return Err("Native iOS fixture source was not saved".into()),

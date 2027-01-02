@@ -124,6 +124,18 @@ impl ConversationMetadata {
         self.development.as_ref()
     }
 
+    pub(crate) fn can_enter_development(&self) -> bool {
+        Development::supports_conversation_id(&self.id) && self.new_development_mode()
+    }
+
+    pub(crate) fn new_development_mode(&self) -> bool {
+        self.development.as_ref().is_some_and(|development| {
+            development.version == Some(2)
+                && development.plugin_id.is_empty()
+                && development.origin_conversation_id.is_none()
+        })
+    }
+
     pub fn set_active_development(&mut self, active: Option<Development>) {
         if active.is_some() {
             if self.development.is_none() {
@@ -302,8 +314,50 @@ pub(crate) fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadat
     metadata_references(&mut checked, "validation", false)?;
     Ok(Some(value))
 }
+fn check_draft_size(storage: &Storage, value: &ConversationMetadata) -> Result<(), String> {
+    if value.legacy_draft.is_none() {
+        return Ok(());
+    }
+    let size = serde_json::to_vec(value).map_err(|_| INVALID)?.len();
+    // Only near the limit can either exported identity affect the result.
+    if size + 2 * 64 <= portable::MAX_METADATA {
+        return Ok(());
+    }
+    #[cfg(any(target_vendor = "apple", windows))]
+    let identities = storage
+        .conversations_directory(false)?
+        .as_ref()
+        .map(portable::identities::for_directory)
+        .transpose()
+        .map_err(|_| INVALID)?
+        .unwrap_or_default();
+    #[cfg(not(any(target_vendor = "apple", windows)))]
+    let _ = storage;
+    let exported_len = |id: &str| {
+        #[cfg(any(target_vendor = "apple", windows))]
+        let wire = identities.wire(id);
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        let wire = id;
+        wire.len().max(36)
+    };
+    let origin = value
+        .development
+        .as_ref()
+        .and_then(|d| d.origin_conversation_id.as_deref());
+    let exported = size - value.id.len() - origin.map_or(0, str::len)
+        + exported_len(&value.id)
+        + origin.map_or(0, exported_len);
+    if size > portable::MAX_LOCAL_METADATA || exported > portable::MAX_METADATA {
+        return Err("native.ai.conversation.tooLargeToSave".into());
+    }
+    Ok(())
+}
+
 fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| INVALID)?;
+    if value.legacy_draft.is_some() && bytes.len() > portable::MAX_LOCAL_METADATA {
+        return Err("native.ai.conversation.tooLargeToSave".into());
+    }
     replace_metadata_bytes(dir, &bytes)
 }
 fn replace_metadata_bytes(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
@@ -479,6 +533,10 @@ impl Storage {
 
     pub(crate) fn confirm_conversation_creation(&self, id: &str) -> Result<(), String> {
         let _lock = self.lock_conversation(false)?;
+        self.confirm_creation_unlocked(id)
+    }
+
+    fn confirm_creation_unlocked(&self, id: &str) -> Result<(), String> {
         let root = self.conversations_directory(false)?.ok_or(CONFLICT)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         if metadata(&dir, id)?.is_none() {
@@ -505,7 +563,10 @@ impl Storage {
         {
             return Err(INVALID.into());
         }
+        let mut stored = value.clone();
+        metadata_references(&mut stored, &self.scope, true)?;
         let _lock = self.lock_conversation(true)?;
+        check_draft_size(self, &stored)?;
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(&value.id)?;
         let root = self.conversations_directory(true)?.ok_or(STORAGE)?;
@@ -520,8 +581,6 @@ impl Storage {
             return Err(CONFLICT.into());
         }
         history.sync_all().map_err(|_| DURABILITY)?;
-        let mut stored = value.clone();
-        metadata_references(&mut stored, &self.scope, true)?;
         self.validate_draft_attachments(value)?;
         replace_metadata(&dir, &stored)?;
         Ok(value.clone())
@@ -531,6 +590,14 @@ impl Storage {
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
         let _lock = self.lock_conversation(true)?;
+        self.delete_conversation_unlocked(id, |_, _| Ok(()))
+    }
+
+    pub(crate) fn delete_conversation_unlocked(
+        &self,
+        id: &str,
+        verify: impl FnOnce(&Dir, &str) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(());
         };
@@ -538,21 +605,26 @@ impl Storage {
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             return Ok(());
         }
+        self.record_copy_deletion(id)?;
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(id)?;
         let retired = format!("conversation-delete-{}", uuid::Uuid::new_v4());
-        self.navigation_directory_change(&root, id, || root.rename(id, &self.dir, &retired))
-            .map_err(|_| STORAGE)?;
+        self.navigation_directory_change(&root, id, || {
+            crate::durable_storage::rename_noreplace(&root, id, &self.dir, &retired)
+        })
+        .map_err(|_| STORAGE)?;
         let durable = (|| {
             #[cfg(test)]
             fail_if(|fault| matches!(fault, Fault::DirectorySync))?;
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
-            crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)
+            crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)?;
+            verify(&self.dir, &retired).map_err(|_| CONFLICT)
         })();
         if let Err(error) = durable {
-            self.dir
-                .rename(&retired, &root, id)
-                .map_err(|_| DURABILITY)?;
+            self.navigation_directory_change(&root, id, || {
+                crate::durable_storage::rename_noreplace(&self.dir, &retired, &root, id)
+            })
+            .map_err(|_| DURABILITY)?;
             crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
             crate::durable_storage::sync_directory(&self.dir).map_err(|_| DURABILITY)?;
             return Err(error.into());
@@ -577,6 +649,99 @@ impl Storage {
         }
         Ok(value)
     }
+    #[cfg(any(target_vendor = "apple", windows))]
+    pub fn check_development_identity(&self, id: &str) -> Result<(), String> {
+        let _lock = self.lock_conversation(false)?;
+        self.check_development_identity_unlocked(id)
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn check_development_identity_unlocked(&self, id: &str) -> Result<(), String> {
+        let root = self.conversations_directory(false)?.ok_or(CONFLICT)?;
+        let identities = portable::identities::for_directory(&root).map_err(|_| INVALID)?;
+        if !Development::supports_conversation_id(identities.wire(id)) {
+            return Err("pluginDevelopment.modeUnavailable".into());
+        }
+        Ok(())
+    }
+
+    pub fn preserve_conversation_draft(
+        &self,
+        source: &str,
+        draft: Value,
+    ) -> Result<String, String> {
+        // Hash portable references and the published ID, not device-local bindings.
+        let mut portable = draft.clone();
+        references(&mut portable, &self.scope, true)?;
+        let lock = self.lock_conversation(false)?;
+        let ids = {
+            let dir = self.conversations_directory(false)?.ok_or(CONFLICT)?;
+            portable::identities::for_directory(&dir).map_err(|_| INVALID)?
+        };
+        let source = ids.wire(source);
+        let bytes = serde_json::to_vec(&("situate-preserved-draft-v1", source, &portable))
+            .map_err(|_| INVALID)?;
+        let copy_id = |bytes: &[u8]| {
+            let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+            uuid::Builder::from_custom_bytes(digest.as_ref()[..16].try_into().expect("SHA-256"))
+                .into_uuid()
+                .to_string()
+        };
+        let id = copy_id(&bytes);
+        let mut copy = ConversationMetadata::new(&id, "");
+        copy.legacy_draft = Some(draft);
+        let id = {
+            let runtime = device::ConversationDevice::directory(&self.location, &self.dir)?;
+            let mut wire = id;
+            loop {
+                if let Some(dir) = &runtime
+                    && device::deleted_copy(dir, &wire)?.is_some()
+                {
+                    wire = copy_id(wire.as_bytes());
+                    continue;
+                }
+                copy.id = ids.physical(&wire).to_owned();
+                if ids.wire(&copy.id) != wire {
+                    wire = copy_id(wire.as_bytes());
+                    continue;
+                }
+                let Some(existing) = self.read_conversation_metadata_unlocked(&copy.id)? else {
+                    self.record_copy_base(&wire, || {
+                        let mut initial = ConversationMetadata::new(&wire, "");
+                        initial.legacy_draft = Some(portable.clone());
+                        let metadata = serde_json::to_string(&initial).map_err(|_| INVALID)?;
+                        portable::stream::initial_copy_digest(&wire, &metadata)
+                            .map_err(|_| INVALID.into())
+                    })?;
+                    break copy.id.clone();
+                };
+                // The first received version may already have a different title or input.
+                if existing.legacy_draft.as_ref() == Some(&portable) {
+                    self.confirm_creation_unlocked(&copy.id)?;
+                    return Ok(copy.id);
+                }
+                wire = copy_id(wire.as_bytes());
+            }
+        };
+        drop(lock);
+        if let Err(error) = self.create_conversation_metadata(&copy) {
+            if self.read_conversation_metadata(&id)?.as_ref() != Some(&copy) {
+                return Err(error);
+            }
+            self.confirm_conversation_creation(&id)?;
+        }
+        Ok(id)
+    }
+
+    pub fn check_conversation_draft_size(
+        &self,
+        mut metadata: ConversationMetadata,
+    ) -> Result<(), String> {
+        let _lock = self.lock_conversation(false)?;
+        metadata_references(&mut metadata, &self.scope, true)?;
+        check_draft_size(self, &metadata)
+    }
+
     pub fn update_conversation_metadata(
         &self,
         value: &ConversationMetadata,
@@ -602,13 +767,11 @@ impl Storage {
             metadata_references(&mut desired, &self.scope, false)?;
             return Ok(desired);
         }
-        let entering_development = old.development.is_none()
-            && Development::supports_conversation_id(&value.id)
-            && value.development.as_ref().is_some_and(|development| {
-                development.version == Some(2)
-                    && development.plugin_id.is_empty()
-                    && development.origin_conversation_id.is_none()
-            });
+        let entering_development = old.development.is_none() && value.can_enter_development();
+        #[cfg(any(target_vendor = "apple", windows))]
+        if entering_development {
+            self.check_development_identity_unlocked(&value.id)?;
+        }
         if old.revision != expected_revision
             || value.revision != expected_revision
             || (old.development != value.development && !entering_development)
@@ -623,6 +786,7 @@ impl Storage {
         metadata_references(&mut saved, &self.scope, true)?;
         self.validate_draft_attachments(value)?;
         saved.revision = expected_revision.checked_add(1).ok_or(CONFLICT)?;
+        check_draft_size(self, &saved)?;
         self.invalidate_navigation(&value.id);
         #[cfg(any(target_vendor = "apple", windows))]
         let _write = self.begin_chat_write(&value.id)?;
@@ -637,6 +801,26 @@ impl Storage {
         entries: &[HistoryEntry],
         selected_entry_id: Option<&str>,
     ) -> Result<ConversationMetadata, String> {
+        self.append_conversation_batch(id, expected_revision, entries, selected_entry_id, false)
+    }
+
+    pub fn append_conversation_batch(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        entries: &[HistoryEntry],
+        selected_entry_id: Option<&str>,
+        clear_draft: bool,
+    ) -> Result<ConversationMetadata, String> {
+        if clear_draft
+            && !entries.iter().any(|entry| {
+                entry.kind == "message"
+                    && entry.data["message"]["role"] == "user"
+                    && entry.data["input"]["id"].is_string()
+            })
+        {
+            return Err(INVALID.into());
+        }
         let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         let mut value = metadata(&dir, id)?.ok_or(CONFLICT)?;
@@ -767,6 +951,11 @@ impl Storage {
                         Some(value.last_user_message_at.map_or(at, |old| old.max(at)));
                 }
             }
+            // Publish the submitted message and retire its draft in one metadata swap.
+            if clear_draft {
+                value.legacy_draft = None;
+            }
+            check_draft_size(self, &value)?;
             self.invalidate_navigation(id);
             replace_metadata(&dir, &value)?;
             metadata_references(&mut value, &self.scope, false)?;

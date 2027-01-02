@@ -13,6 +13,10 @@ enum Action {
     Draft {
         expected: Input,
         input: Input,
+        #[serde(default)]
+        retain: bool,
+        #[serde(default)]
+        preserve_expected: bool,
     },
     Submit {
         input: Input,
@@ -224,7 +228,15 @@ impl<H: Host> Owner<H> {
             _ => {}
         }
         if matches!(action, Action::RetryPersistence) {
-            self.retry_checkpoint().await?;
+            let retry_history = {
+                let state = self.state.lock().await;
+                state.snapshot.phase == Phase::PersistenceFailed
+                    && state.resume_after_draft.is_none()
+            };
+            let recovered = self.retry_checkpoint().await?;
+            if !retry_history {
+                return Ok(recovered);
+            }
             let mut state = self.state.lock().await;
             if !state
                 .snapshot
@@ -285,9 +297,24 @@ impl<H: Host> Owner<H> {
         }
         let mut record = state.snapshot.record.clone();
         match action {
-            Action::Draft { expected, input } => {
+            Action::Draft {
+                expected,
+                input,
+                retain,
+                preserve_expected,
+            } => {
                 if draft(&record) != expected {
                     return Err("native.ai.conversation.conflict".into());
+                }
+                if preserve_expected && expected != Input::default() && expected != input {
+                    self.host
+                        .preserve_draft(persistence::updated_draft(&state.metadata, &expected)?)
+                        .await?;
+                }
+                if retain || state.metadata.legacy_draft.is_some() || state.snapshot.draft_too_large
+                {
+                    self.save_retained_input(&mut state, &input).await?;
+                    record.revision = state.metadata.revision;
                 }
                 set_draft(&mut record, input);
                 if state.draft_receipts.len() >= 256 {
@@ -410,7 +437,9 @@ impl<H: Host> Owner<H> {
                 if state.snapshot.task_active || state.snapshot.question_busy {
                     return Err("pluginDevelopment.modeBusy".into());
                 }
-                if !Development::supports_conversation_id(&record.id) {
+                if !Development::supports_conversation_id(&record.id)
+                    && (enabled || record.development.is_none())
+                {
                     return Err("pluginDevelopment.modeUnavailable".into());
                 }
                 record.development = enabled.then(|| {
@@ -474,7 +503,8 @@ impl<H: Host> Owner<H> {
             _ => unreachable!(),
         }
         append_event(&mut record, &id, "action_accepted", json!({"action":raw}));
-        self.persist(&mut state, record).await?;
+        let batch = self.prepare_draft_action(&state, &record).await?;
+        self.persist_prepared(&mut state, record, batch).await?;
         Ok(state.snapshot.clone())
     }
 }

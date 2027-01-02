@@ -4,7 +4,7 @@
 Status:: Accepted
 Date:: 2026-11-20
 Hosting gate:: Revised by <<adr-0024,ADR-0024>>.
-Implementation:: Hosting image and release tooling updated; production rollout and native qualification are separate gates.
+Implementation:: Under <<adr-0043>>, the state host runs the private listener separately from public TLS on the application hosts. Native qualification remains a separate gate.
 
 == Context
 
@@ -30,4 +30,4 @@ A separate privileged listener would require its own control interface and certi
 Reusing the existing TLS proxy avoids both, but makes rollout of the serving image a prerequisite for release qualification.
 
 Verify that the loopback route presents valid TLS, that the public feed and public release routes never serve candidates, and that retiring the view stops serving it.
-See the link:{architecture-repository-root}/infrastructure/production/immutable/README.md[immutable hosting runbook] for rollout.
+See the link:{architecture-repository-root}/infrastructure/production/blue-green/state/README.md#prepare-the-host[private listener configuration].

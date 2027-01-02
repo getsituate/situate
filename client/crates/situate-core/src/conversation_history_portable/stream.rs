@@ -52,6 +52,36 @@ pub(crate) fn digest(storage: &Storage, byte_limit: u64) -> io::Result<[u8; 32]>
     view_digest(storage, root.as_ref(), ids.as_deref(), byte_limit)
 }
 
+pub(crate) fn initial_copy_digest(id: &str, metadata: &str) -> io::Result<[u8; 32]> {
+    let mut meter = Meter::new(io::sink());
+    write_chat_header(&mut meter, id, metadata, None, 0)?;
+    Ok(meter.finish().1)
+}
+
+pub(crate) fn copy_digest(
+    root: &Dir,
+    physical: &str,
+    identities: &super::identities::Identities,
+) -> io::Result<[u8; 32]> {
+    let mut budget = usize::MAX;
+    let mut chat = Chat::read(root, physical, &mut budget)?;
+    if identities.is_mapped() {
+        super::identities::reidentify(&mut chat.metadata, |id| identities.wire(id).to_owned())?;
+    }
+    let mut meter = Meter::new(io::sink());
+    write_chat_header(
+        &mut meter,
+        identities.wire(physical),
+        &chat.metadata,
+        chat.archive,
+        chat.length,
+    )?;
+    if io::copy(&mut chat.history, &mut meter)? != chat.length {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(meter.finish().1)
+}
+
 fn write_view(
     storage: &Storage,
     root: Option<&super::Dir>,
@@ -277,7 +307,12 @@ impl Chat {
             .map_err(io::Error::other)?
             .ok_or_else(invalid)?;
         let archive = read_archive(&dir, remaining)?;
-        let metadata = text(read(&dir, "metadata.json", MAX_METADATA, remaining)?)?;
+        let metadata = text(read(
+            &dir,
+            "metadata.json",
+            super::MAX_LOCAL_METADATA,
+            remaining,
+        )?)?;
         let (history, length) = history_file(&dir)?;
         let bytes = u32::try_from(length).map_err(|_| too_large())? as usize;
         *remaining = remaining.checked_sub(bytes).ok_or_else(too_large)?;
@@ -470,6 +505,9 @@ fn write_chat_header(
     archive: Option<bool>,
     length: u64,
 ) -> io::Result<()> {
+    if metadata.len() > MAX_METADATA {
+        return Err(invalid());
+    }
     out.write_all(&[b'C', archive_byte(archive)])?;
     write_field(out, id.as_bytes())?;
     write_field(out, metadata.as_bytes())?;

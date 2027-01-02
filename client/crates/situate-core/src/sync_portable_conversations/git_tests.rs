@@ -1,6 +1,10 @@
 use super::*;
 use git2::{Oid, Repository};
 
+#[cfg(any(target_vendor = "apple", windows))]
+#[path = "receive_tests.rs"]
+mod receive_tests;
+
 pub(super) fn roundtrip(bytes: &[u8]) -> Vec<u8> {
     let private = tempfile::tempdir().unwrap();
     let repo = Repository::init_bare(private.path()).unwrap();
@@ -285,20 +289,22 @@ fn a_remote_continuation_keeps_local_chats_but_cannot_replace_a_local_edit() {
         .unwrap();
     assert_eq!(reopened.digest(), expected);
     assert_ne!(expected, target.digest());
-    assert!(plan(&reopened).is_none());
+    let receipt = plan(&reopened).unwrap();
+    assert!(receipt.complete && receipt.copy_details().is_none());
+    assert_eq!(receipt.after, reopened.digest());
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 const DEVELOPMENT: &str = "11111111-2222-4333-8444-555555555555";
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 fn development_chat(storage: &Storage) {
     storage
         .create_development_conversation(DEVELOPMENT, "garden", Some("retained"), "Garden", "", "")
         .unwrap();
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 fn append_messages(storage: &Storage, ids: impl IntoIterator<Item = String>) {
     let chat = storage
         .read_conversation_metadata(DEVELOPMENT)
@@ -445,18 +451,18 @@ fn archive_and_continuation_cross_in_both_directions_without_a_second_chat() {
         merged.digest(),
         right.git_snapshot(&remote, STREAM_LIMIT).unwrap().digest()
     );
-    assert!(
-        merged
-            .plan_independent_tree(
-                continued.open().unwrap().path(),
-                base.tree,
-                (continued.tree, &continued.verified),
-                scratch.path(),
-                STREAM_LIMIT
-            )
-            .unwrap()
-            .is_none()
-    );
+    let receipt = merged
+        .plan_independent_tree(
+            continued.open().unwrap().path(),
+            base.tree,
+            (continued.tree, &continued.verified),
+            scratch.path(),
+            STREAM_LIMIT,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(receipt.complete && receipt.copy_details().is_none());
+    assert_eq!(receipt.after, merged.digest());
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -652,7 +658,9 @@ fn unrelated_chats_and_two_concurrent_branches_are_integrated_once_each() {
     let reopened = ChatTrees::default()
         .git_snapshot(&local, STREAM_LIMIT)
         .unwrap();
-    assert!(plan(&reopened).is_none());
+    let receipt = plan(&reopened).unwrap();
+    assert!(receipt.complete && receipt.copy_details().is_none());
+    assert_eq!(receipt.after, reopened.digest());
     assert_eq!(local.list_conversations_for_navigation().unwrap().len(), 7);
     for id in ["garden", "travel", "mine", "theirs"] {
         assert!(local.read_conversation_metadata(id).unwrap().is_some());

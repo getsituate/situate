@@ -1,6 +1,6 @@
+use super::connections::CatalogRead;
 use super::*;
 use crate::workspaces::{AuthorizationSession, with_authorization_session};
-use sha2::{Digest, Sha256};
 use situate_core::ai_storage::connections::Record;
 use std::collections::HashSet;
 
@@ -176,18 +176,19 @@ pub(super) fn catalog(connection: &Connection) -> Catalog {
 }
 
 pub(super) fn observed(connection: &Connection) -> Catalog {
-    connection
-        .catalog
-        .as_ref()
-        .filter(|catalog| catalog.source != Source::Static)
-        .cloned()
-        .unwrap_or_default()
+    match &connection.catalog {
+        Some(catalog) if catalog.source == Source::Static => Catalog {
+            checked_at: catalog.checked_at,
+            ..Catalog::default()
+        },
+        catalog => catalog.clone().unwrap_or_default(),
+    }
 }
 #[path = "ai_model_sources.rs"]
 mod sources;
+use sources::fetch;
 #[cfg(test)]
-use sources::{Protocol, Request, collect, observe, request};
-use sources::{fetch, strategy};
+use sources::{Protocol, Request, collect, observe, request, strategy};
 
 pub(super) fn fetch_for_app(app: &tauri::AppHandle, connection: &Connection) -> Catalog {
     tauri::async_runtime::block_on(async {
@@ -220,25 +221,31 @@ fn due(catalog: &Catalog, now: u64) -> bool {
     })
 }
 
-pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(), String> {
-    let mut next = if observed.source == Source::Unknown {
-        connection.catalog.clone().unwrap_or(observed)
-    } else {
-        observed
-    };
-    next.checked_at = Some(unix_seconds());
-    let previous = connection.catalog.replace(next);
-    if serde_json::to_vec(&connection)
-        .map_err(|_| KEY_ERROR)?
-        .len()
-        > 65_536
+fn checked(mut observed: Catalog) -> Result<Catalog, String> {
+    let checked_at = Some(unix_seconds());
+    observed.checked_at = checked_at;
+    if serde_json::to_vec(&observed).map_err(|_| KEY_ERROR)?.len()
+        > situate_core::ai_storage::connections::CATALOG_BYTES
     {
-        connection.catalog = previous;
+        return Ok(Catalog {
+            checked_at,
+            ..Catalog::default()
+        });
     }
+    Ok(observed)
+}
+
+pub(super) fn attach(connection: &mut Connection, observed: Catalog) -> Result<(), String> {
+    connection.catalog = Some(checked(observed)?);
     Ok(())
 }
-pub(super) fn status(storage: &Storage, connection: &Connection, rejected: bool) -> Status {
-    let mut status = model::status(storage, &connection.config, rejected);
+pub(super) fn status(
+    storage: &Storage,
+    connection: &Connection,
+    access: ConnectionAccess,
+) -> Status {
+    let mut status = model::status(storage, &connection.config);
+    access.decision(connection).apply(&mut status);
     status.catalog = catalog(connection);
     model::resolve_status(storage, &connection.config, status)
 }
@@ -267,32 +274,6 @@ fn capture_record(
     }
     Ok(record)
 }
-fn store_observation(
-    storage: &Storage,
-    keys: &impl KeyStore,
-    expected: &situate_core::ai_storage::connections::Record,
-    connection: &mut Connection,
-    observed: Catalog,
-) -> Result<Status, String> {
-    ensure_unchanged(storage, expected)?;
-    if expected.config != serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)? {
-        return Err("native.ai.catalog.connectionChanged".into());
-    }
-    attach(connection, observed)?;
-    storage.save_connection(
-        keys,
-        connection
-            .config
-            .connection_id
-            .as_deref()
-            .ok_or(KEY_ERROR)?,
-        serde_json::to_value(&connection.config).map_err(|_| KEY_ERROR)?,
-        &serde_json::to_vec(connection).map_err(|_| KEY_ERROR)?,
-        true,
-    )?;
-    model::initialize(storage, &connection.config, &catalog(connection))?;
-    Ok(status(storage, connection, false))
-}
 pub(super) fn finish_setup(
     storage: &Storage,
     app: &tauri::AppHandle,
@@ -300,79 +281,138 @@ pub(super) fn finish_setup(
 ) -> Result<Status, String> {
     let expected = capture_record(storage, connection)?;
     let observed = fetch_for_app(app, connection);
-    store_observation(
-        storage,
-        &OsKeys(app.clone()),
-        &expected,
-        connection,
-        observed,
-    )
+    complete_login(storage, &expected, connection, observed)
 }
-pub(super) fn schedule_refresh(
+
+fn complete_login(
+    storage: &Storage,
+    expected: &Record,
+    connection: &mut Connection,
+    observed: Catalog,
+) -> Result<Status, String> {
+    // Setup holds the credential lock. The old account's cache need not be readable.
+    ensure_unchanged(storage, expected)?;
+    attach(connection, observed)?;
+    connections::cache_after_setup(storage, connection);
+    Ok(setup_status(storage, connection))
+}
+
+pub(super) fn setup_status(storage: &Storage, connection: &Connection) -> Status {
+    let initialized = model::initialize(storage, &connection.config, &catalog(connection));
+    let mut result = status(storage, connection, ConnectionAccess::default());
+    if let Err(reason) = initialized {
+        result.model_error = Some(reason);
+    }
+    result
+}
+#[tauri::command]
+pub async fn ai_check_model_catalog(
     app: tauri::AppHandle,
-    window: &str,
+    window: tauri::WebviewWindow,
     scope: String,
-    status: &Status,
+    connection_id: String,
 ) {
+    let window = window.label().to_owned();
+    let Ok(session) = crate::workspaces::authorization_session_async(&app, &window, &scope).await
+    else {
+        return;
+    };
     super::models_dev::refresh(&app);
-    let Some(config) = status.config.as_ref().filter(|_| status.available) else {
-        return;
-    };
-    let Some(id) = config.connection_id.clone() else {
-        return;
-    };
-    if strategy(config).is_err() || !due(&status.catalog, unix_seconds()) {
-        return;
-    }
-    let Ok(session) = crate::workspaces::authorization_session(&app, window, &scope) else {
-        return;
-    };
-    let key = (scope, id);
-    let state = app.state::<Ai>();
-    let Ok(mut pending) = state.catalog_refreshes.lock() else {
-        return;
-    };
-    if !pending.insert(key.clone()) {
-        return;
-    }
-    drop(pending);
-    let window = window.to_owned();
-    tauri::async_runtime::spawn_blocking(move || {
-        let changed = matches!(
-            refresh_catalog(&app, &window, &session, &key.0, Some(&key.1), false),
-            Ok(Some((_, true)))
+    schedule_check(app, window, scope, session, connection_id);
+}
+
+pub(super) fn check_after_renewal(context: &conversations::Context, connection: &Connection) {
+    if let Some(id) = &connection.config.connection_id
+        && due(&observed(connection), unix_seconds())
+    {
+        schedule_check(
+            context.app.clone(),
+            context.window.clone(),
+            context.scope.clone(),
+            context.authorization.clone(),
+            id.clone(),
         );
-        if let Ok(mut pending) = app.state::<Ai>().catalog_refreshes.lock() {
-            pending.remove(&key);
-        }
-        if changed {
-            let _ = app.emit_to(&window, "ai-models-changed", &key.0);
-        }
+    }
+}
+
+fn schedule_check(
+    app: tauri::AppHandle,
+    window: String,
+    scope: String,
+    session: AuthorizationSession,
+    connection_id: String,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = refresh_catalog(&app, &window, &session, &scope, Some(&connection_id), false);
     });
 }
 
-fn catalog_fingerprint(
-    storage: &Storage,
-    keys: &impl KeyStore,
-    id: &str,
-) -> Result<[u8; 32], String> {
-    let bytes = storage.load_connection(keys, id)?.ok_or(KEY_ERROR)?;
-    Ok(Sha256::digest(bytes).into())
+type RefreshGate = std::sync::Mutex<()>;
+pub(super) type RefreshGates = HashMap<(String, String), std::sync::Weak<RefreshGate>>;
+
+fn refresh_gate(state: &Ai, scope: &str, id: &str) -> Result<std::sync::Arc<RefreshGate>, String> {
+    let mut pending = state.catalog_refreshes.lock().map_err(|_| ERROR)?;
+    pending.retain(|_, gate| gate.strong_count() > 0);
+    let slot = pending.entry((scope.into(), id.into())).or_default();
+    let gate = slot.upgrade().unwrap_or_default();
+    *slot = std::sync::Arc::downgrade(&gate);
+    Ok(gate)
+}
+
+#[derive(Debug, PartialEq)]
+enum RefreshResult {
+    Changed,
+    Unchanged,
+    Failed,
 }
 
 fn persist_refresh(
     storage: &Storage,
     keys: &impl KeyStore,
     record: &Record,
-    fingerprint: [u8; 32],
     connection: &mut Connection,
     observed: Catalog,
-) -> Result<Status, String> {
+) -> Result<RefreshResult, String> {
     ensure_unchanged(storage, record)?;
-    if catalog_fingerprint(storage, keys, &record.id)? != fingerprint {
-        return Err("native.ai.catalog.connectionChanged".into());
+    let observed = checked(observed)?;
+    let failed = observed.source == Source::Unknown;
+    let snapshot = if connection.catalog_key.is_none() {
+        Some(credential_snapshot(storage, connection, keys)?)
+    } else {
+        let mode = if observed.source != Source::Unknown && connection.catalog.is_none() {
+            CatalogRead::Repair
+        } else {
+            CatalogRead::Strict
+        };
+        if &connections::read_with_catalog(storage, keys, Some(&record.id), mode)? != connection {
+            return Err("native.ai.catalog.connectionChanged".into());
+        }
+        None
+    };
+    let previous = self::observed(connection);
+    if failed {
+        connection.catalog.get_or_insert_default().checked_at = observed.checked_at;
+    } else {
+        connection.catalog = Some(observed);
     }
-    store_observation(storage, keys, record, connection, observed)
+    if let Some(snapshot) = snapshot {
+        connections::migrate_catalog(storage, connection)?;
+        save_rotated_credentials(storage, keys, &snapshot, &connection.encoded()?)?;
+    } else {
+        connections::write_catalog(storage, connection)?;
+    }
+    model::initialize(storage, &connection.config, &catalog(connection))?;
+    let saved = self::observed(connection);
+    let changed = saved.source != previous.source
+        || saved.models != previous.models
+        || saved.selectable != previous.selectable;
+    Ok(if failed {
+        RefreshResult::Failed
+    } else if changed {
+        RefreshResult::Changed
+    } else {
+        RefreshResult::Unchanged
+    })
 }
 
 fn refresh_catalog(
@@ -382,79 +422,140 @@ fn refresh_catalog(
     scope: &str,
     connection_id: Option<&str>,
     manual: bool,
-) -> Result<Option<(Status, bool)>, String> {
+) -> Result<Option<Status>, String> {
     let state = app.state::<Ai>();
+    let selected;
+    let id = match connection_id {
+        Some(id) => id,
+        None => {
+            selected = with_authorization_session(app, window, session, |location| {
+                credential_storage(app, location)?
+                    .selected_connection()?
+                    .ok_or("native.ai.access.required".into())
+            })?;
+            &selected.id
+        }
+    };
+    // Never wait for catalog I/O while holding a workspace or credential lock.
+    let catalog_gate = refresh_gate(&state, scope, id)?;
+    let _refresh = if manual {
+        catalog_gate.lock().map_err(|_| ERROR)?
+    } else {
+        let Ok(guard) = catalog_gate.try_lock() else {
+            return Ok(None);
+        };
+        guard
+    };
+    let connection_id = Some(id);
     let keys = OsKeys(app.clone());
     let token = CancellationToken::new();
     let gate = || tauri::async_runtime::block_on(state.credential_guard(scope, &token));
-    let snapshot = {
-        let _gate = gate()?;
-        let (storage, _lock, mut connection) =
+    let (permit, lock, snapshot) = {
+        let permit = gate()?;
+        let (storage, lock, connection) =
             with_authorization_session(app, window, session, |location| {
-                let storage = storage(app, location)?;
+                let storage = credential_storage(app, location)?;
                 let lock = storage.lock_credentials()?;
-                let connection = load_connection_for_use(&storage, app, connection_id)?;
+                storage.upgrade_connection_for_use(&keys, connection_id)?;
+                let mode = if manual {
+                    CatalogRead::Repair
+                } else {
+                    CatalogRead::Strict
+                };
+                let connection =
+                    connections::read_with_catalog(&storage, &keys, connection_id, mode)?;
+                connection.check_renewal()?;
                 Ok((storage, lock, connection))
             })?;
         let expired = connection
             .oauth
             .as_ref()
             .is_some_and(|grant| grant.expired());
-        if !manual && (expired || !due(&catalog(&connection), unix_seconds())) {
+        model::validate_config(&connection.config)?;
+        if !manual
+            && (expired
+                || state.admit_connection(scope, &connection).is_err()
+                || !due(&observed(&connection), unix_seconds()))
+        {
             return Ok(None);
         }
-        let id = connection.config.connection_id.clone().ok_or(KEY_ERROR)?;
-        if expired {
+        let renewed = if expired {
             let context = conversations::Context::new(
                 app.clone(),
                 window.into(),
                 scope.into(),
                 session.clone(),
             );
-            connection = tauri::async_runtime::block_on(native_model::refresh(
-                &context,
-                storage,
-                connection,
-                token.clone(),
+            let diagnostic = crate::diagnostics::Operation::begin(
+                app,
+                window,
+                scope,
+                crate::diagnostics::OperationKind::OpenAiLogin,
                 None,
-            ))?;
+            );
+            let result = tauri::async_runtime::block_on(conversations::renew_for_catalog(
+                app,
+                window,
+                session,
+                &token,
+                native_model::refresh(
+                    &context,
+                    storage,
+                    connection,
+                    token.clone(),
+                    diagnostic.as_ref(),
+                ),
+            ));
+            if let Some(operation) = diagnostic {
+                operation.result(&result);
+            }
+            result
         } else {
-            // A second iOS workspace write claim waits for the first one to end.
             drop(storage);
-        }
-        with_authorization_session(app, window, session, |location| {
-            let storage = unrecovered_storage(app, location)?;
-            let record = capture_record(&storage, &connection)?;
-            let fingerprint = catalog_fingerprint(&storage, &keys, &id)?;
-            Ok((record, fingerprint, connection))
-        })?
+            Ok(connection)
+        };
+        let snapshot = renewed.and_then(|connection| {
+            if token.is_cancelled() {
+                return Err("native.ai.response.stopped".into());
+            }
+            with_authorization_session(app, window, session, |location| {
+                let storage = unrecovered_storage(app, location)?;
+                let record = capture_record(&storage, &connection)?;
+                Ok((record, connection))
+            })
+        });
+        (permit, lock, snapshot)
     };
-    let (record, fingerprint, mut connection) = snapshot;
-    let observed = fetch_for_app(app, &connection);
-    let previous = self::observed(&connection);
-    let changed = observed.source != Source::Unknown
-        && (observed.source != previous.source
-            || observed.models != previous.models
-            || observed.selectable != previous.selectable);
-    let _gate = gate()?;
-    with_authorization_session(app, window, session, |location| {
-        let storage = storage(app, location)?;
-        let _lock = storage.lock_credentials()?;
-        let _preferences = storage.lock_preferences()?;
-        let mut status = persist_refresh(
-            &storage,
-            &keys,
-            &record,
-            fingerprint,
-            &mut connection,
-            observed,
-        )?;
-        if state.is_rejected(scope, Some(&record.id))? {
-            status.available = false;
-            status.reason = Some(REJECTED.into());
-        }
-        Ok(Some((status, changed)))
-    })
+    native_model::publish_renewal(
+        lock,
+        || {
+            drop(permit);
+            let (record, mut connection) = snapshot?;
+            let observed = fetch_for_app(app, &connection);
+            let _gate = gate()?;
+            with_authorization_session(app, window, session, |location| {
+                let storage = storage(app, location)?;
+                let _lock = storage.lock_credentials()?;
+                let _preferences = storage.lock_preferences()?;
+                let result = persist_refresh(&storage, &keys, &record, &mut connection, observed)?;
+                if manual && result == RefreshResult::Failed {
+                    return Err("ai.models.lookupFailed".into());
+                }
+                if !manual && result != RefreshResult::Changed {
+                    return Ok(None);
+                }
+                state
+                    .connection_status(&storage, scope, &connection)
+                    .map(Some)
+            })
+        },
+        |result| {
+            // Preference initialization can fail after the catalog has been published.
+            if !matches!(result, Ok(None)) {
+                notify_models_changed(app, window, scope);
+            }
+        },
+    )
 }
 
 #[tauri::command]
@@ -474,7 +575,6 @@ pub async fn ai_refresh_models(
             connection_id.as_deref(),
             true,
         )?
-        .map(|(status, _)| status)
         .ok_or_else(|| ERROR.into())
     })
     .await

@@ -765,7 +765,7 @@ test("native close waits for a pending model choice without presenting it as an 
     draft: "",
   };
   const status = {
-    config: { provider: "openai", endpoint: null },
+    config: { provider: "openai", endpoint: null, connectionId: "personal" },
     available: true,
     reason: null,
     selectedModel: "gpt-4.1",
@@ -796,6 +796,7 @@ test("native close waits for a pending model choice without presenting it as an 
     return implementation(command, args);
   });
   const chat = workspaceChat("garden");
+  await chat.refresh();
   const selection = chat.selectModel("gpt-4.1");
   const wrapper = mountSetup();
   await flushPromises();

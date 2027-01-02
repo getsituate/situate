@@ -117,6 +117,8 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_estimate: Option<ContextEstimate>,
     pub record: ConversationRecord,
+    pub draft_too_large: bool,
+    pub draft_stored: bool,
     pub message_entry_ids: Vec<String>,
     pub retained_run_id: Option<String>,
     pub reply_entry_id: Option<String>,
@@ -139,6 +141,7 @@ struct State {
     snapshot: Snapshot,
     cancel: CancellationToken,
     pending: Option<ConversationRecord>,
+    resume_after_draft: Option<Phase>,
     deferred: Option<ConversationRecord>,
     cleanup_required: bool,
     title_epoch: u64,
@@ -229,6 +232,23 @@ impl<H: Host> Owner<H> {
 
     pub fn is_busy(&self) -> bool {
         self.pending_mutations.load(Ordering::SeqCst) != 0 || self.busy.load(Ordering::SeqCst)
+    }
+
+    pub fn has_unsent_input(&self) -> Option<bool> {
+        let state = self.state.try_lock().ok()?;
+        if self.is_busy() {
+            return None;
+        }
+        if state.snapshot.draft_stored {
+            return Some(false);
+        }
+        let record = &state.snapshot.record;
+        Some(
+            !record.draft.is_empty()
+                || record.runtime.as_ref().is_some_and(|runtime| {
+                    !runtime.draft_attachments.is_empty() || !runtime.draft_references.is_empty()
+                }),
+        )
     }
 
     pub fn is_working(&self) -> bool {
@@ -602,6 +622,14 @@ impl<H: Host> Owner<H> {
         if state.snapshot.phase != Phase::PersistenceFailed {
             return Ok(state.snapshot.clone());
         }
+        if let Some(phase) = state.resume_after_draft {
+            self.save_competing_drafts(&mut state).await?;
+            state.resume_after_draft = None;
+            state.snapshot.phase = phase;
+            state.snapshot.error = None;
+            self.publish(&mut state);
+            return Ok(state.snapshot.clone());
+        }
         let exact = state
             .pending
             .clone()
@@ -775,10 +803,15 @@ impl<H: Host> Owner<H> {
         }
     }
 
-    async fn persist(
+    async fn persist(&self, state: &mut State, record: ConversationRecord) -> Result<(), String> {
+        self.persist_prepared(state, record, None).await
+    }
+
+    async fn persist_prepared(
         &self,
         state: &mut State,
         mut record: ConversationRecord,
+        prepared: Option<persistence::Batch>,
     ) -> Result<(), String> {
         match self.host.validate_session() {
             Ok(()) => {}
@@ -794,10 +827,15 @@ impl<H: Host> Owner<H> {
         state.pending = Some(record.clone());
         state.snapshot.phase = Phase::PersistenceFailed;
         self.busy.store(true, Ordering::SeqCst);
-        match self.save_projection(state, &mut record).await {
+        match self.save_projection(state, &mut record, prepared).await {
             Ok(()) => {
                 state.pending = None;
                 state.snapshot.record = record;
+                if state.snapshot.draft_too_large
+                    && actions::draft(&state.snapshot.record) == Input::default()
+                {
+                    state.snapshot.draft_too_large = false;
+                }
                 state.snapshot.record.revision = state.metadata.revision;
                 state.snapshot.phase = phase;
                 state.snapshot.error = None;

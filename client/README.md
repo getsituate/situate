@@ -496,7 +496,7 @@ In macOS direct releases and the internal iOS TestFlight beta, open **Applicatio
 
 Windows direct releases do not offer the pilot. Before enabling it, verify isolated Git pack import, workspace recovery and directory exchange on both Windows x64 and ARM64.
 
-For macOS direct builds and TestFlight archives, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Obtain the 64 lowercase hexadecimal digits from the [verified deployment journal](../infrastructure/backend/README.md#test-the-private-connection). This public identifier binds the client to the existing store. Keep it unchanged across releases and host replacements.
+For macOS direct builds and TestFlight archives, set `SITUATE_SYNC_SERVICE_NAMESPACE` in the build environment. In GitHub Actions, set it as a variable in the `macos-release` environment. Use the 64 lowercase hexadecimal digits of the [verified store namespace](../infrastructure/backend/README.md#deploy-and-test). This public identifier binds the client to the existing store. Keep it unchanged across releases and traffic switches.
 
 Release builds with the pilot connect only to `https://sync.getsituate.com`. Runtime environment variables cannot change that destination or namespace. Development builds and local test packages do not enable the hosted service.
 
@@ -579,7 +579,7 @@ Set `SITUATE_RELEASE_CONFIG_JSON` to the private JSON configuration, in the repo
 
 Existing file inputs remain supported: supply `--configuration /PATH/TO/private-release-config.json` while planning, or set `SITUATE_RELEASE_CONFIG_FILE`. A configuration file must be an owned, regular, non-symlink, single-link file with mode `0600`. An explicit `--configuration` selects that file; otherwise select either JSON or a file variable, not both. Without either input, local execution uses `.release-operations/config.json`. CI does not read that implicit local file. Review configuration changes through a new plan rather than modifying an authorized plan's inputs.
 
-Set `WEBSITE_DEPLOY_HOST` to the approved SSH destination, or select it explicitly with `--destination`. `SITUATE_RELEASE_SSH_PRIVATE_KEY` and `SITUATE_RELEASE_SSH_KNOWN_HOSTS` contain the private key and independently verified `known_hosts` data. Local and hosted execution use the same names and contents. The shared release runner prepares private temporary SSH files and removes them when the operation completes or fails. Existing `WEBSITE_SSH_IDENTITY` and `WEBSITE_SSH_KNOWN_HOSTS` file paths remain supported; do not combine file and inline credentials. Ordinary verification receives no signing, publication or provider credentials. The qualification orchestrator uses scoped SSH access to prepare the private listener; the isolated native worker receives no production credentials.
+Set `WEBSITE_DEPLOY_HOST` to the approved SSH destination, or select it explicitly with `--destination`. Production uses `deploy@state.getsituate.com`; the public load balancer does not accept publisher SSH. `SITUATE_RELEASE_SSH_PRIVATE_KEY` and `SITUATE_RELEASE_SSH_KNOWN_HOSTS` contain the private key and independently verified `known_hosts` data. Local and hosted execution use the same names and contents. The shared release runner prepares private temporary SSH files and removes them when the operation completes or fails. Existing `WEBSITE_SSH_IDENTITY` and `WEBSITE_SSH_KNOWN_HOSTS` file paths remain supported; do not combine file and inline credentials. Ordinary verification receives no signing, publication or provider credentials. The qualification orchestrator uses scoped SSH access to prepare the private listener; the isolated native worker receives no production credentials.
 
 | Field              | Purpose                                                                                                                                                                            |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -590,7 +590,7 @@ Set `WEBSITE_DEPLOY_HOST` to the approved SSH destination, or select it explicit
 | `recoveryEvidence` | Optional legacy audit metadata (path or inline object). Preserved when reading configuration, but not validated or required for creation or publication.                           |
 | `qualification`    | Reviewed configuration for the isolated macOS account, real accessibility journeys, retained-data assertions, exact host-channel predecessor and private production-HTTPS routing. |
 
-For automatic direct-release qualification, use `qualification.profile: "macos-direct-v1"` and supply the existing TLS host's settings:
+For automatic direct-release qualification, use `qualification.profile: "macos-direct-v1"` and the [state host's private HTTPS listener](../infrastructure/production/blue-green/state/README.md#prepare-the-host):
 
 ```json
 {
@@ -599,19 +599,19 @@ For automatic direct-release qualification, use `qualification.profile: "macos-d
   "qualification": {
     "profile": "macos-direct-v1",
     "tls": {
-      "caddyContainer": "production-caddy",
-      "certificateMount": "/data",
-      "certificatePath": "caddy/certificates/ISSUER/getsituate.com/getsituate.com.crt",
-      "keyPath": "caddy/certificates/ISSUER/getsituate.com/getsituate.com.key",
+      "caddyContainer": "situate-immutable-qualification-1",
+      "certificateMount": "/certs",
+      "certificatePath": "fullchain.pem",
+      "keyPath": "key.pem",
       "hostPort": 24443
     }
   }
 }
 ```
 
-On legacy hosts, use the actual container and certificate-relative paths; keys remain on the TLS host. The immutable host ignores these legacy certificate settings and provides the private listener on loopback port `24443`. Preparation checks desktop/accessibility access, resolves account and runner-image identity, and downloads the exact host-channel predecessor with manifest-bound hashes. It prepares an operation-owned private listener identity and writes the resolved configuration under `.release-operations/`. Preparation is one-shot: reuse the original sealed plan after inspection rather than regenerating authorization for retained inputs.
+The configuration requires the container and certificate fields. The state host uses its existing loopback listener on port `24443`. The release account does not need access to the private key. Preparation checks desktop/accessibility access, resolves account and runner-image identity, and downloads the exact host-channel predecessor with manifest-bound hashes. It prepares an operation-owned private listener identity and writes the resolved configuration under `.release-operations/`. Preparation is one-shot: reuse the original sealed plan after inspection rather than regenerating authorization for retained inputs.
 
-After building, the orchestrator stages the exact candidate packages outside public release storage. On immutable hosting it activates the private view served by the baked loopback listener; on legacy hosting it starts a loopback-only Caddy container. An owned privileged guardian forwards HTTPS and temporarily changes only the disposable runner's hostname mapping. Its stdin lifeline closes the forward and restores routing if the caller exits. Native qualification runs in a separate credential-free worker. It exercises the candidate and predecessor through production accessibility controls with a bounded local AI fixture, then verifies the predecessor's actual production updater, retained state and relaunch. Private staging and operation evidence remain available for inspection; this does not activate the public update pointer.
+After building, the orchestrator stages the exact candidate packages outside public release storage and activates the private view served by the loopback listener. An owned privileged guardian forwards HTTPS and temporarily changes only the disposable runner's hostname mapping. Its stdin lifeline closes the forward and restores routing if the caller exits. Native qualification runs in a separate credential-free worker. It exercises the candidate and predecessor through production accessibility controls with a bounded local AI fixture, then verifies the predecessor's actual production updater, retained state and relaunch. Private staging and operation evidence remain available for inspection; this does not activate the public update pointer.
 
 GitHub-hosted account selection uses the allocated runner's real identity. Local automatic execution requires an explicitly identified disposable macOS host in `qualification.account`, with `mode: "ephemeral-host"` and matching `uid`, `name` and `home`; do not use a personal or shared host because routing changes are machine-wide. Fully resolved account, journey and routing configurations remain supported.
 

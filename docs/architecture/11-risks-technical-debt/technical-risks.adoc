@@ -139,11 +139,12 @@ See <<glossary-history-reinitialization,History Reinitialization>>.
 ==== Production hosting
 
 [[production-publication-handoff-risk]]
-===== Host replacement can serve a stale release feed
+===== Restoring stale publication state can advertise an older release
 
-The serving VM and publication state have separate lifecycles in <<immutable-production-host>>.
-If both hosts accept writes, or if the previous host returns to service with an old state copy, update checks may advertise an older release or point to missing artifacts.
+Both application hosts read from the same origin in <<blue-green-deployment>>.
+If recovery restores an older pointer or an incomplete release tree, both hosts may advertise an older version or return missing artifacts.
+Switching application hosts cannot repair the shared state.
 
-Assessment: high impact; likelihood unknown until the operator rehearses cutover and recovery.
-Before switching traffic, pause writers and verify the receiving host against the latest committed state.
-Rehearse rollback after a new publication, not just before publication resumes. Keep traffic paused if current state cannot be recovered.
+Assessment: high impact; likelihood unknown until the operator rehearses restoration and traffic switching.
+Keep publishers and traffic paused until the restored pointers, feeds and artifact hashes match independent evidence of the latest committed publication.
+Repeat the check after publishing a new release and switching traffic back during the rehearsal.

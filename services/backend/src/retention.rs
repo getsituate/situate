@@ -5,6 +5,7 @@ use situate_backend::{Result, Store};
 pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) fn sweep(store: &mut Store) {
+    report("admission", store.expire_admission());
     report(
         "deletion_verifications",
         store.expire_v1_deletion_verifications(),

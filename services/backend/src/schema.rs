@@ -11,20 +11,34 @@ const FINGERPRINTS: &[&str] = &[
     "ea9a0cf22d2d349bf7bfdf6670b3869bb364d2332eb741ff31a491a7437c9f64",
 ];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
-const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
+pub(crate) const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
 pub(crate) const WRITE_LOCK: i64 = 0x5359_4e43_0000_0003;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Access {
+    Direct,
+    Exclusive,
+    Overlap(Digest),
+}
 
 pub(crate) fn open(
     database_url: &str,
     initialize: bool,
     new_limits: Limits,
-    service: bool,
+    access: Access,
 ) -> Result<(Client, Limits, Digest)> {
     let mut db = connect(database_url)?;
-    if service {
+    if matches!(access, Access::Exclusive) {
         lock_service(&mut db)?;
     }
     let mut tx = startup(&mut db)?;
+    if matches!(access, Access::Overlap(_))
+        && !tx
+            .query_one("SELECT pg_try_advisory_lock_shared($1)", &[&SERVICE_LOCK])?
+            .get::<_, bool>(0)
+    {
+        return Err(Error::StoreLocked);
+    }
     let limits = if initialize {
         if !is_empty(&mut tx)? {
             return Err(Error::NonEmptyDatabase);
@@ -46,21 +60,27 @@ pub(crate) fn open(
         check_schema(&mut tx)?;
         read_limits(&mut tx)?
     };
-    if initialize || service {
+    if initialize || !matches!(access, Access::Direct) {
+        let allow_create = !matches!(access, Access::Overlap(_));
         ensure_auxiliary_schema(
             &mut tx,
+            allow_create,
             "diagnostics",
             include_str!("diagnostics.sql"),
             "cb519008f401e1d3e7e3256c8bfccb2ab85c511f7baf42621a0eff2a9545f7a2",
         )?;
         ensure_auxiliary_schema(
             &mut tx,
+            allow_create,
             "support",
             include_str!("support.sql"),
             "22a60b82f6e62b8c0d05143393a74cb420eb94dd36e94837d68a9e0d5edb6757",
         )?;
     }
     let namespace = read_namespace(&mut tx)?;
+    if let Access::Overlap(policy) = access {
+        crate::overlap::join(&mut tx, namespace, limits, policy)?;
+    }
     tx.commit()?;
     Ok((db, limits, namespace))
 }
@@ -196,6 +216,7 @@ fn checked_fingerprint(tx: &mut Transaction<'_>) -> Result<Digest> {
 
 fn ensure_auxiliary_schema(
     tx: &mut Transaction<'_>,
+    allow_create: bool,
     name: &str,
     ddl: &str,
     expected: &str,
@@ -205,11 +226,22 @@ fn ensure_auxiliary_schema(
         .query_one("SELECT to_regnamespace($1) IS NOT NULL", &[&name])?
         .get::<_, bool>(0)
     {
+        if !allow_create {
+            return Err(Error::IncompatibleStore);
+        }
         tx.batch_execute(ddl)?;
     }
+    check_auxiliary_schema(tx, &format!("'{name}'"), expected)
+}
+
+pub(crate) fn check_auxiliary_schema(
+    tx: &mut Transaction<'_>,
+    schema: &str,
+    expected: &str,
+) -> Result<()> {
     // PostgreSQL 18 also lists NOT NULL in pg_constraint; attnotnull already covers it.
     let catalog = include_str!("catalog.sql")
-        .replace("'public', 'account', 'sync'", &format!("'{name}'"))
+        .replace("'public', 'account', 'sync'", schema)
         .replace(
             "r.oid = c.conrelid",
             "r.oid = c.conrelid AND c.contype <> 'n'",

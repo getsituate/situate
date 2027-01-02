@@ -146,6 +146,8 @@ pub(crate) fn serve(
                 })),
                 None => None,
             };
+            let auth = AccountAuth::for_service(key, &store)
+                .with_admin_mailbox(admin.as_ref().map(|admin| admin.email.as_str()));
             let owner = admin
                 .as_ref()
                 .map(|config| situate_backend::admin::TokenOwner::for_staff(&key, &config.email));
@@ -157,8 +159,7 @@ pub(crate) fn serve(
                     Some(emails) => store.with_allowed_emails(emails),
                     None => store,
                 },
-                auth: AccountAuth::new(key)
-                    .with_admin_mailbox(admin.as_ref().map(|admin| admin.email.as_str())),
+                auth,
                 mail: settings.smtp,
             };
             serve_accounts(
@@ -209,8 +210,35 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
     // Keep an owner outside the runtime: dropping a synchronous Store can also block.
     let state = ServiceState::open(account, url)
         .map_err(|error| io::Error::other(error.diagnostic_code()))?;
-    announce(&listener)?;
     runtime.block_on(async {
+        #[cfg(unix)]
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        // A proxy can still be forwarding an upload when it stops accepting connections.
+        // End long-lived streams first without closing the HTTP listener.
+        #[cfg(unix)]
+        if state.overlap {
+            let mut quiesce =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+            let streams = state.drain.clone();
+            tokio::spawn(async move {
+                quiesce.recv().await;
+                streams.send_replace(true);
+            });
+        }
+        let drain = state.drain.clone();
+        #[cfg(unix)]
+        let mut disconnected = state.disconnected.subscribe();
+        let shutdown = async move {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = disconnected.wait_for(|lost| *lost) => {}
+            }
+            #[cfg(not(unix))]
+            std::future::pending::<()>().await;
+            drain.send_replace(true);
+        };
+        announce(&listener)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let maintenance = state.account.clone();
         tokio::spawn(async move {
@@ -222,9 +250,15 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
                 let mut account = maintenance.clone().lock_owned().await;
                 if tokio::task::spawn_blocking(move || {
                     let LocalAccount { store, auth, .. } = &mut *account;
-                    retention::report("account_verifications", auth.prune_expired(store));
                     store.refresh_listeners();
-                    retention::sweep(store);
+                    match store.owns_maintenance() {
+                        Ok(true) => {
+                            retention::report("account_verifications", auth.prune_expired(store));
+                            retention::sweep(store);
+                        }
+                        Ok(false) => {}
+                        Err(error) => retention::report("maintenance_lock", Err(error)),
+                    }
                 })
                 .await
                 .is_err()
@@ -237,16 +271,23 @@ fn serve_accounts<M: MailDelivery + Send + 'static>(
         let router = account_router(state.clone(), routes.clone());
         match tls {
             Some(tls) => {
-                axum::serve(TlsListener::new(listener, tls, WRITE_STALL_TIMEOUT), router).await
+                axum::serve(TlsListener::new(listener, tls, WRITE_STALL_TIMEOUT), router)
+                    .with_graceful_shutdown(shutdown)
+                    .await
             }
             None => {
                 axum::serve(
                     write_deadline::WriteDeadline::new(listener, WRITE_STALL_TIMEOUT),
                     router.into_make_service_with_connect_info::<hosted::Peer>(),
                 )
+                .with_graceful_shutdown(shutdown)
                 .await
             }
+        }?;
+        if *state.disconnected.borrow() {
+            return Err(io::Error::other("PostgreSQL session closed"));
         }
+        Ok(())
     })
 }
 
@@ -257,6 +298,9 @@ struct LocalAccount<M> {
 }
 
 struct ServiceState<M> {
+    overlap: bool,
+    drain: tokio::sync::watch::Sender<bool>,
+    disconnected: tokio::sync::watch::Sender<bool>,
     account: Arc<Mutex<LocalAccount<M>>>,
     readers: [Arc<Mutex<Store>>; 2],
 }
@@ -272,6 +316,9 @@ impl<M> ServiceState<M> {
                 .map(|store| Arc::new(Mutex::new(store)))
         };
         Ok(Arc::new(Self {
+            overlap: account.store.overlaps(),
+            drain: tokio::sync::watch::Sender::new(false),
+            disconnected: tokio::sync::watch::Sender::new(false),
             readers: [reader()?, reader()?],
             account: Arc::new(Mutex::new(account)),
         }))
@@ -328,9 +375,9 @@ fn account_router<M: MailDelivery + Send + 'static>(
     match routes {
         Some(Routes::Hosted { ingress, admin }) => {
             if let Some(config) = admin {
-                router = router.merge(admin::routes(state, *config, None));
+                router = router.merge(admin::routes(state.clone(), *config, None));
             }
-            router = ingress.protect(router);
+            router = ingress.protect_with(router, state.overlap.then_some(state));
         }
         Some(Routes::LocalAdmin { token, key, portal }) => {
             let config = admin::Config {
@@ -374,15 +421,31 @@ async fn submit_report<M: Send + 'static>(
 async fn ready<M: Send + 'static>(
     State((state, portal)): State<(AccountState<M>, Option<admin::Reader>)>,
 ) -> HttpResult<StatusCode> {
-    fn check(store: &mut Store) -> HttpResult<()> {
+    let check = |store: &mut Store, state: &ServiceState<M>| {
         store.check_connection().map_err(|error| {
+            // A new tunnel cannot restore the old session locks. Rejoin through
+            // normal startup, never by reconnecting a writer in place.
+            if state.overlap
+                && !*state.drain.borrow()
+                && matches!(&error, Error::Database(db) if db.is_closed())
+            {
+                state.disconnected.send_replace(true);
+            }
             request_log::reason(error.diagnostic_code());
             HttpError(StatusCode::SERVICE_UNAVAILABLE)
         })
-    }
-    blocking(state.clone(), |account| check(&mut account.store)).await?;
+    };
+    let writer = state.clone();
+    blocking(state.clone(), move |account| {
+        check(&mut account.store, &writer)
+    })
+    .await?;
     for reader in state.readers.iter().chain(portal.iter()) {
-        worker(reader.clone().lock_owned().await, check).await?;
+        let owner = state.clone();
+        worker(reader.clone().lock_owned().await, move |store| {
+            check(store, &owner)
+        })
+        .await?;
     }
     Ok(StatusCode::OK)
 }

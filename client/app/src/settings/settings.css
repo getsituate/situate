@@ -43,12 +43,6 @@
   color: var(--situate-accent-strong, var(--situate-violet-deep));
   font-weight: 650;
 }
-.category-symbol {
-  font-size: var(--situate-text-subheading);
-  width: 24px;
-  flex-shrink: 0;
-  text-align: center;
-}
 .category-arrow {
   display: none;
 }

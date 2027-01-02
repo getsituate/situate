@@ -119,6 +119,7 @@ pub enum VerifiedCode {
 pub struct AccountAuth {
     code_key: [u8; 32],
     staff_domain: Option<String>,
+    database_clock: bool,
     #[cfg(test)]
     time: Option<std::cell::Cell<i64>>,
 }
@@ -128,8 +129,16 @@ impl AccountAuth {
         Self {
             code_key,
             staff_domain: None,
+            database_clock: false,
             #[cfg(test)]
             time: None,
+        }
+    }
+
+    pub fn for_service(code_key: [u8; 32], store: &Store) -> Self {
+        Self {
+            database_clock: store.overlaps(),
+            ..Self::new(code_key)
         }
     }
 
@@ -325,14 +334,22 @@ impl AccountAuth {
     }
 
     fn advance_clock(&self, tx: &mut Transaction<'_>) -> Result<i64> {
-        let now = self.now()?;
-        let floor: i64 = tx
-            .query_one("SELECT auth_floor FROM service_state WHERE id = 1", &[])?
-            .try_get(0)?;
+        // Hosts sharing the floor must sample the same clock after acquiring the write lock.
+        let row = tx.query_one(
+            "SELECT auth_floor, floor(extract(epoch FROM clock_timestamp()))::bigint
+             FROM service_state WHERE id = 1",
+            &[],
+        )?;
+        let floor: i64 = row.try_get(0)?;
+        let now = if self.database_clock {
+            row.try_get(1)?
+        } else {
+            self.now()?
+        };
         if floor > i64::MAX - REQUEST_WINDOW {
             return Err(Error::CorruptData);
         }
-        if now < floor {
+        if now < floor || now > i64::MAX - REQUEST_WINDOW {
             return Err(Error::InvalidClock);
         }
         tx.execute(

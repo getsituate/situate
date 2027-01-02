@@ -2,7 +2,7 @@
 = ADR-0035: Wake synchronization with server-sent events
 :lang: en
 
-Status:: Accepted
+Status:: Accepted. See <<adr-0044>> for transient overlap.
 Date:: 2026-12-18
 
 == Context

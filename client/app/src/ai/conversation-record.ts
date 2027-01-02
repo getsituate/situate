@@ -22,7 +22,8 @@ function validDevelopment(value: unknown, id: unknown): boolean {
       ["version", "pluginId", "originConversationId"].includes(key),
     ) &&
     typeof id === "string" &&
-    new RegExp(developmentUuidPattern).test(id) &&
+    (new RegExp(developmentUuidPattern).test(id) ||
+      /^[0-9a-f]{64}$/.test(id)) &&
     item.version === 2 &&
     (item.pluginId === undefined
       ? true

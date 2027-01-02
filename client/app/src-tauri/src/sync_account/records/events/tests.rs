@@ -20,7 +20,7 @@ use crate::sync_account::{
     local_http::LocalHttp,
 };
 
-struct TestVault;
+pub(in crate::sync_account) struct TestVault;
 
 impl Vault for TestVault {
     fn read(&self, _: &str) -> Result<Option<[u8; 32]>, Reason> {
@@ -36,7 +36,7 @@ impl Vault for TestVault {
     }
 }
 
-const OK: &[u8] =
+pub(in crate::sync_account) const OK: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 
 struct Stream {
@@ -45,7 +45,7 @@ struct Stream {
     end: JoinHandle<End>,
 }
 
-async fn server() -> (Arc<Client>, TcpListener, TlsAcceptor) {
+pub(in crate::sync_account) async fn server() -> (Arc<Client>, TcpListener, TlsAcceptor) {
     let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -60,7 +60,7 @@ async fn server() -> (Arc<Client>, TcpListener, TlsAcceptor) {
     let http = LocalHttp::from_handoff(
         Some(&format!("https://{}", listener.local_addr().unwrap())),
         Some(&STANDARD.encode(key.cert.der())),
-        Some(&"01".repeat(32)),
+        Some("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
     )
     .unwrap();
     (
@@ -70,8 +70,19 @@ async fn server() -> (Arc<Client>, TcpListener, TlsAcceptor) {
     )
 }
 
-async fn accept(listener: &TcpListener, acceptor: &TlsAcceptor) -> TlsStream<TcpStream> {
-    timeout(Duration::from_secs(5), async {
+pub(in crate::sync_account) async fn accept(
+    listener: &TcpListener,
+    acceptor: &TlsAcceptor,
+) -> TlsStream<TcpStream> {
+    request(listener, acceptor, None).await
+}
+
+pub(in crate::sync_account) async fn request(
+    listener: &TcpListener,
+    acceptor: &TlsAcceptor,
+    records: Option<&[u8]>,
+) -> TlsStream<TcpStream> {
+    timeout(Duration::from_secs(8), async {
         let (socket, _) = listener.accept().await.unwrap();
         let tls = acceptor.accept(socket).await.unwrap();
         let mut reader = BufReader::new(tls);
@@ -84,10 +95,18 @@ async fn accept(listener: &TcpListener, acceptor: &TlsAcceptor) -> TlsStream<Tcp
             }
             lines.push(line.trim_end().to_owned());
         }
-        assert_eq!(lines[0], "GET /v1/sync/events HTTP/1.1");
+
         let bearer = format!("authorization: Bearer {}", "ab".repeat(32));
         assert!(lines.contains(&bearer));
-        assert!(lines.iter().any(|line| line == "accept: text/event-stream"));
+        if let Some(expected) = records {
+            assert_eq!(lines[0], "POST /v1/sync/records HTTP/1.1");
+            let mut body = vec![0; expected.len()];
+            reader.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, expected);
+        } else {
+            assert_eq!(lines[0], "GET /v1/sync/events HTTP/1.1");
+            assert!(lines.iter().any(|line| line == "accept: text/event-stream"));
+        }
         reader.into_inner()
     })
     .await

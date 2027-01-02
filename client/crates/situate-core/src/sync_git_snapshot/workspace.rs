@@ -150,14 +150,31 @@ impl WorkspaceHistory {
     }
 
     #[cfg(any(target_vendor = "apple", windows))]
+    pub(crate) fn published_chat_trees<'a>(
+        &'a self,
+        targets: &'a [[u8; 20]],
+        through: Option<[u8; 20]>,
+    ) -> impl Iterator<Item = ([u8; 20], Oid)> + Clone + 'a {
+        targets
+            .iter()
+            .rev()
+            .skip_while(move |id| through.is_some_and(|last| last != **id))
+            .skip(1)
+            .filter_map(|id| self.published(*id).map(|p| (*id, p.chats)))
+    }
+
+    #[cfg(any(target_vendor = "apple", windows))]
     pub(crate) fn previous_chats(
         &self,
         publications: impl Iterator<Item = [u8; 20]>,
         expected: [u8; 32],
         limit: u64,
-    ) -> Result<Option<Oid>> {
+    ) -> Result<Option<(Oid, VerifiedChats)>> {
         let mut verified = self.verified_chats.clone();
         let mut last = self.owners.trees[0];
+        if verified.fingerprint(last, limit)?.1 == expected {
+            return Ok(Some((last, verified)));
+        }
         let repo = Repository::open_bare(self.files.path())?;
         for entry in publications.filter_map(|id| self.published(id)) {
             let tree = entry.chats;
@@ -173,7 +190,7 @@ impl WorkspaceHistory {
                 &mut verified,
             )?;
             if verified.fingerprint(tree, limit)?.1 == expected {
-                return Ok(Some(tree));
+                return Ok(Some((tree, verified)));
             }
         }
         Ok(None)

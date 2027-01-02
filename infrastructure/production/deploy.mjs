@@ -15,8 +15,7 @@ import { build } from "../../website/site.mjs";
 import { run } from "../website/deploy.mjs";
 
 const directory = fileURLToPath(new URL("./", import.meta.url));
-const usage =
-  "Usage: node infrastructure/production/deploy.mjs check. In-place deployment is disabled; see infrastructure/production/immutable/README.md.";
+const usage = "Usage: node infrastructure/production/deploy.mjs check";
 
 function publicTree(path) {
   const stat = lstatSync(path);
@@ -32,21 +31,11 @@ function publicTree(path) {
 export async function stage(destination) {
   mkdirSync(destination, { recursive: true, mode: 0o755 });
   await build(join(destination, "site"));
-  for (const file of [
-    "compose.yaml",
-    "edge-compose.yaml",
-    "nginx.conf",
-    "Caddyfile",
-  ])
-    cpSync(join(directory, "docker", file), join(destination, file));
-  for (const file of [
-    "activate.sh",
-    "configure-proxy.sh",
-    "relocate-edge.sh",
-    "edge-snippets.sh",
-    "retire-prototype.py",
-  ])
-    cpSync(join(directory, file), join(destination, file));
+  cpSync(join(directory, "docker/nginx.conf"), join(destination, "nginx.conf"));
+  cpSync(
+    join(directory, "blue-green/state/compose.yaml"),
+    join(destination, "compose.yaml"),
+  );
   publicTree(destination);
 }
 
@@ -55,7 +44,7 @@ export async function main(args, { execute = run } = {}) {
   execute("docker", [
     "compose",
     "-f",
-    join(directory, "immutable", "compose.yaml"),
+    join(directory, "blue-green/state/compose.yaml"),
     "config",
     "--quiet",
   ]);
@@ -63,7 +52,7 @@ export async function main(args, { execute = run } = {}) {
   try {
     await build(join(temporary, "site"));
     console.log(
-      "Production website and immutable Compose configuration are valid.",
+      "Production website and state Compose configuration are valid.",
     );
   } finally {
     rmSync(temporary, { recursive: true, force: true });

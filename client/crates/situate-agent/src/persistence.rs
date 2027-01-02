@@ -55,6 +55,63 @@ fn known_fields(value: &Value, fields: &[&str]) -> Value {
     value
 }
 
+pub(crate) fn stored_draft(metadata: &ConversationMetadata) -> Result<Input, String> {
+    let mut input = Input::default();
+    if let Some(legacy) = &metadata.legacy_draft {
+        input.text = legacy["text"]
+            .as_str()
+            .or_else(|| legacy["draft"].as_str())
+            .unwrap_or_default()
+            .into();
+        if let Some(attachments) = legacy
+            .get("attachments")
+            .or_else(|| legacy.get("draftAttachments"))
+        {
+            input.attachments = serde_json::from_value(attachments.clone())
+                .map_err(|_| "native.ai.conversation.versionInvalid")?;
+        }
+        if let Some(references) = legacy
+            .get("references")
+            .or_else(|| legacy.get("draftReferences"))
+        {
+            input.references = serde_json::from_value(references.clone())
+                .map_err(|_| "native.ai.conversation.versionInvalid")?;
+        }
+    }
+    Ok(input)
+}
+
+pub(super) fn updated_draft(
+    metadata: &ConversationMetadata,
+    input: &Input,
+) -> Result<Value, String> {
+    let Some(mut draft) = metadata.legacy_draft.clone() else {
+        return Ok(json!(input));
+    };
+    let stored = stored_draft(metadata)?;
+    let fields = draft
+        .as_object_mut()
+        .ok_or("native.ai.conversation.versionInvalid")?;
+    let mut update = |key: &str, previous: &str, value: Value| {
+        if fields.contains_key(previous) {
+            fields.insert(previous.to_owned(), value.clone());
+        }
+        if fields.contains_key(key) || !fields.contains_key(previous) {
+            fields.insert(key.to_owned(), value);
+        }
+    };
+    if stored.text != input.text {
+        update("text", "draft", json!(input.text));
+    }
+    if stored.attachments != input.attachments {
+        update("attachments", "draftAttachments", json!(input.attachments));
+    }
+    if stored.references != input.references {
+        update("references", "draftReferences", json!(input.references));
+    }
+    Ok(draft)
+}
+
 pub(crate) fn project(
     context: &ConversationContext,
 ) -> Result<(ConversationRecord, Vec<String>), String> {
@@ -173,29 +230,7 @@ pub(crate) fn project(
                 .into(),
         });
     }
-    if let Some(legacy) = &metadata.legacy_draft {
-        record.draft = legacy["text"]
-            .as_str()
-            .or_else(|| legacy["draft"].as_str())
-            .unwrap_or_default()
-            .into();
-        if let Some(attachments) = legacy
-            .get("attachments")
-            .or_else(|| legacy.get("draftAttachments"))
-        {
-            record.runtime.as_mut().unwrap().draft_attachments =
-                serde_json::from_value(attachments.clone())
-                    .map_err(|_| "native.ai.conversation.versionInvalid")?;
-        }
-        if let Some(references) = legacy
-            .get("references")
-            .or_else(|| legacy.get("draftReferences"))
-        {
-            record.runtime.as_mut().unwrap().draft_references =
-                serde_json::from_value(references.clone())
-                    .map_err(|_| "native.ai.conversation.versionInvalid")?;
-        }
-    }
+    actions::set_draft(&mut record, stored_draft(metadata)?);
     for event in &mut record.runtime.as_mut().unwrap().events {
         if let Some(id) = event.data["resultEntryId"].as_str()
             && let Some(original) = context
@@ -400,10 +435,75 @@ impl Batch {
 }
 
 impl<H: Host> Owner<H> {
+    async fn prepare_batch(
+        &self,
+        state: &State,
+        next: &ConversationRecord,
+    ) -> Result<Batch, String> {
+        let mut delta = next.clone();
+        let receipts: Vec<String> = delta
+            .runtime
+            .as_ref()
+            .into_iter()
+            .flat_map(|runtime| runtime.events.iter())
+            .filter(|event| {
+                event.kind == "action_accepted" && event.data["action"]["type"] != "draft"
+            })
+            .map(|event| event.run_id.clone())
+            .collect();
+        for id in receipts {
+            if self.host.action(id.clone()).await?.is_some() {
+                delta
+                    .runtime
+                    .as_mut()
+                    .unwrap()
+                    .events
+                    .retain(|event| event.kind != "action_accepted" || event.run_id != id);
+            }
+        }
+        Ok(Batch::build(
+            &state.metadata,
+            &state.saved,
+            &state.snapshot.message_entry_ids,
+            &state.older,
+            &delta,
+        ))
+    }
+
+    pub(crate) async fn prepare_draft_action(
+        &self,
+        state: &State,
+        next: &ConversationRecord,
+    ) -> Result<Option<Batch>, String> {
+        if state.metadata.legacy_draft.is_none() {
+            return Ok(None);
+        }
+        let batch = self.prepare_batch(state, next).await?;
+        if batch.clear_legacy_draft {
+            return Ok(Some(batch));
+        }
+        let mut metadata = batch.metadata.clone();
+        if metadata.active_development() != next.development.as_ref() {
+            metadata.set_active_development(next.development.clone());
+            metadata.revision = metadata.revision.saturating_add(1);
+        }
+        // The history checkpoint still has the old title. Both versions must fit.
+        metadata.revision = metadata.revision.saturating_add(1);
+        if metadata.title != next.title || metadata.title_input != next.title_input {
+            self.host.check_draft_size(metadata.clone()).await?;
+            metadata.title.clone_from(&next.title);
+            metadata.title_input.clone_from(&next.title_input);
+            metadata.revision = metadata.revision.saturating_add(1);
+        }
+        self.host.check_draft_size(metadata).await?;
+        Ok(Some(batch))
+    }
+
     pub(crate) async fn save_projection(
         &self,
         state: &mut State,
         next: &mut ConversationRecord,
+        prepared: Option<Batch>,
     ) -> Result<(), SaveFailure> {
         if state.batch.is_none() && state.metadata.active_development() != next.development.as_ref()
         {
@@ -416,44 +516,14 @@ impl<H: Host> Owner<H> {
                 .await?;
         }
         next.development = state.metadata.active_development().cloned();
-        let mut delta = next.clone();
-        if state.batch.is_none() {
-            let receipts: Vec<String> = delta
-                .runtime
-                .as_ref()
-                .into_iter()
-                .flat_map(|runtime| runtime.events.iter())
-                .filter(|event| {
-                    event.kind == "action_accepted" && event.data["action"]["type"] != "draft"
-                })
-                .map(|event| event.run_id.clone())
-                .collect();
-            for id in receipts {
-                if self
-                    .host
-                    .action(id.clone())
-                    .await
-                    .map_err(SaveFailure::from)?
-                    .is_some()
-                {
-                    delta
-                        .runtime
-                        .as_mut()
-                        .unwrap()
-                        .events
-                        .retain(|event| event.kind != "action_accepted" || event.run_id != id);
-                }
-            }
-        }
-        let mut batch = state.batch.clone().unwrap_or_else(|| {
-            Batch::build(
-                &state.metadata,
-                &state.saved,
-                &state.snapshot.message_entry_ids,
-                &state.older,
-                &delta,
-            )
-        });
+        let mut batch = if let Some(retry) = &state.batch {
+            retry.clone()
+        } else if let Some(mut prepared) = prepared {
+            prepared.expected_revision = state.metadata.revision;
+            prepared
+        } else {
+            self.prepare_batch(state, next).await?
+        };
         state.batch = Some(batch.clone());
         if !batch.entries.is_empty() {
             batch.metadata = self
@@ -462,6 +532,7 @@ impl<H: Host> Owner<H> {
                     batch.expected_revision,
                     batch.entries.clone(),
                     batch.metadata.selected_entry_id.clone(),
+                    batch.clear_legacy_draft,
                 )
                 .await?;
             batch.expected_revision = batch.metadata.revision;
@@ -478,9 +549,6 @@ impl<H: Host> Owner<H> {
         let mut metadata = batch.metadata.clone();
         metadata.title = next.title.clone();
         metadata.title_input = next.title_input.clone();
-        if batch.clear_legacy_draft {
-            metadata.legacy_draft = None;
-        }
         if metadata != batch.metadata {
             metadata = self
                 .host

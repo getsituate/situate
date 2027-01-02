@@ -133,7 +133,16 @@ fn shared_contract_accepts_only_catalog_values() {
     for value in catalog["invalid"].as_array().unwrap() {
         assert!(EventInput::from_json(&serde_json::to_vec(value).unwrap()).is_none());
     }
+    for code in catalog["attributes"]["provider_code"].as_array().unwrap() {
+        let mut value = catalog["valid"][0].clone();
+        value["attributes"] = json!({"provider_code":code});
+        assert!(
+            EventInput::from_json(&serde_json::to_vec(&value).unwrap()).is_some(),
+            "{code}"
+        );
+    }
     for attributes in [
+        json!({"provider_code":"subscription_sharing_unrecognized_private_code"}),
         json!({"action":{"nested":"PRIVATE_SENTINEL"}}),
         json!({"bytes":-1}),
         json!({"attempt":0.5}),

@@ -138,9 +138,10 @@ fn secure<M: Send + 'static>(
     local_token: Option<Arc<str>>,
     account: Option<AccountState<M>>,
 ) -> Router {
+    let shared = account.as_ref().filter(|state| state.overlap).cloned();
     Router::new()
-        .route("/api/code", post(code))
-        .route("/api/verify", post(verify))
+        .route("/api/code", post(code::<M>))
+        .route("/api/verify", post(verify::<M>))
         .route(
             "/api/session",
             post(session::<M>).with_state((admin.clone(), account)),
@@ -148,7 +149,11 @@ fn secure<M: Send + 'static>(
         .route("/api/logout", post(logout))
         .with_state(admin.clone())
         .merge(portal)
-        .layer(middleware::from_fn_with_state((admin, local_token), guard))
+        .layer(middleware::from_fn_with_state(
+            (admin, local_token),
+            guard::<M>,
+        ))
+        .layer(Extension(shared))
         .layer(middleware::map_response(portal::headers))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -156,7 +161,8 @@ fn secure<M: Send + 'static>(
         ))
 }
 
-async fn guard(
+async fn guard<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State((admin, local_token)): State<(Admin, Option<Arc<str>>)>,
     mut request: Request,
     next: Next,
@@ -204,12 +210,15 @@ async fn guard(
         if right != Some(Right::Reports) || request.headers().contains_key(header::COOKIE) {
             return Err(Failure::Unauthorized);
         }
-        let source = request
+        let source = *request
             .extensions()
             .get::<IpAddr>()
             .ok_or(Failure::Forbidden)?;
-        let token = super::bearer_token(request.headers()).ok();
-        let access = admin.lock()?.report_access(*source, token)?;
+        let digest = auth::report_digest(super::bearer_token(request.headers()).ok());
+        if let Some(state) = shared {
+            charge(state, auth::REPORT_READS, source, digest).await?;
+        }
+        let access = admin.lock()?.report_access(source, digest)?;
         request.extensions_mut().insert(access);
     } else if let Some(required) = right {
         admin
@@ -287,12 +296,33 @@ struct CodeRequest {
     email: String,
 }
 
-async fn code(
+async fn charge<M: Send + 'static>(
+    shared: AccountState<M>,
+    limits: situate_backend::RollingBudget,
+    ip: IpAddr,
+    recipient: Option<situate_backend::Digest>,
+) -> Result<(), Failure> {
+    let retry = blocking(shared, move |account| {
+        Ok(account.store.spend_rolling(limits, Some(ip), recipient)?)
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?;
+    match retry {
+        Some(seconds) => Err(Failure::Throttled(seconds)),
+        None => Ok(()),
+    }
+}
+
+async fn code<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State(admin): State<Admin>,
     Extension(ip): Extension<IpAddr>,
     body: Result<Json<CodeRequest>, JsonRejection>,
 ) -> Result<Json<EmailCodeResponse>, Failure> {
     let email = admin_address(&input(body)?.email).ok_or(Failure::Invalid)?;
+    if let Some(state) = shared {
+        charge(state, auth::REQUESTS, ip, Some(auth::recipient(&email))).await?;
+    }
     let delivery = admin.lock()?.request(ip, email)?;
     let challenge_id = delivery.id.clone();
     // Backpressure and relay failure must not reveal whether the address matched.
@@ -310,12 +340,17 @@ struct VerifyRequest {
     code: String,
 }
 
-async fn verify(
+async fn verify<M: Send + 'static>(
+    Extension(shared): Extension<Option<AccountState<M>>>,
     State(admin): State<Admin>,
     Extension(ip): Extension<IpAddr>,
     body: Result<Json<VerifyRequest>, JsonRejection>,
 ) -> Result<Response, Failure> {
     let request = input(body)?;
+    if let Some(state) = shared {
+        let recipient = admin.lock()?.guess_recipient(&request.challenge_id);
+        charge(state, auth::GUESSES, ip, recipient).await?;
+    }
     let token = admin.lock()?.verify(
         ip,
         &request.challenge_id,

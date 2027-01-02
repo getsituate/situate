@@ -13,9 +13,10 @@ pub enum AdmissionDenied {
 
 /// One process-local admission budget shared across hosted account routes.
 /// The default has no trusted ingress and denies all requests.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct IngressAdmission(Option<Budget>);
 
+#[derive(Clone)]
 struct Budget {
     trusted_peer: IpAddr,
     window: Duration,
@@ -56,6 +57,26 @@ impl IngressAdmission {
         verified_source: Option<IpAddr>,
     ) -> Result<(), AdmissionDenied> {
         self.admit_at(connection_peer, verified_source, Instant::now())
+    }
+
+    pub fn admit_shared(
+        &self,
+        store: &mut crate::Store,
+        kind: &str,
+        peer: SocketAddr,
+        ip: IpAddr,
+    ) -> crate::Result<bool> {
+        let source = self
+            .verify_source(Some(peer), Some(ip))
+            .map_err(|_| crate::Error::Denied)?;
+        let budget = self.0.as_ref().ok_or(crate::Error::Denied)?;
+        store.spend_source(
+            kind,
+            source,
+            budget.window,
+            budget.per_source.get(),
+            budget.max_sources.get(),
+        )
     }
 
     /// Validate ingress for requests that do not spend the account budget.

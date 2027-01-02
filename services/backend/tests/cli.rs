@@ -27,6 +27,10 @@ mod support;
 #[cfg(feature = "postgres-tests")]
 use fixture::{TestDatabase, connect};
 
+#[cfg(all(unix, feature = "postgres-tests"))]
+#[path = "support/overlap.rs"]
+mod overlap;
+
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 struct Service(Child);
@@ -470,6 +474,24 @@ fn hosted_startup_never_falls_back_to_local_mail_or_reports_private_settings() {
     };
     fs::write(config.path(), valid.to_string()).unwrap();
     fails(&mut command(), "SITUATE_SYNC_DATABASE_URL is required");
+    for version in ["", "v2"] {
+        fails(
+            command().env("SITUATE_SYNC_OVERLAP", version),
+            "SITUATE_SYNC_OVERLAP requires v1 and an initialized store",
+        );
+    }
+    fails(
+        command()
+            .env("SITUATE_SYNC_OVERLAP", "v1")
+            .arg("--initialize"),
+        "SITUATE_SYNC_OVERLAP requires v1 and an initialized store",
+    );
+    fails(
+        command()
+            .env("SITUATE_SYNC_OVERLAP", "v1")
+            .env_remove("SITUATE_SYNC_HOSTED_FILE"),
+        "SITUATE_SYNC_OVERLAP requires hosted mode",
+    );
     fails(
         command().env_remove("SITUATE_SYNC_CODE_KEY"),
         "SITUATE_SYNC_CODE_KEY must contain 32 random bytes encoded as hex",

@@ -22,24 +22,20 @@ A reservation identifies the creator of a server copy. Reading published content
 
 The default stack captures email codes locally without sending them to real inboxes. An optional local SMTP configuration sends codes to allowlisted addresses over verified TLS; it does not turn the local stack into a public service. See the link:{architecture-repository-root}/services/backend/compose.yaml[Compose topology] and link:{architecture-repository-root}/services/backend/src/mail.rs[mail delivery modes].
 
-*Hosted design.* <<adr-0032>> places Situate Backend in one Rust container in the existing EU Hetzner environment. Synchronization runs in this deployment unit today; the deferred plugin marketplace is planned for the same unit. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication.
-
-Hetzner hosts the production backend VM. Under <<adr-0038>>, the link:{architecture-repository-root}/infrastructure/backend/host/compose.yaml[private Compose project] shares that VM with the website but not its network or publication volume.
+*Hosted design.* The link:{architecture-repository-root}/infrastructure/production/blue-green/app/compose.yaml[application stack] runs the Rust backend, public proxy and private gateway together.
+During <<blue-green-deployment>>, both application hosts can use the same initialized store under <<adr-0044>>.
+The state host retains accounts, grants, publication history, outcomes and ciphertext on a separate volume from website and app releases. A traffic change must not rewind the database or restore revoked access.
 
 [cols="1,2,3",options="header"]
 |===
 |Connection |Route |Boundary
-|Synchronization API |HTTPS on `sync.getsituate.com` → hosting Caddy → Unix socket → backend gateway |Under <<adr-0039>>, the public proxy replaces the source address. This host forwards only account routes (including report submission), records and events.
-|Support portal |HTTPS on `admin.getsituate.com` → same proxy, socket and gateway |Separate host and route list under <<adr-0041>>. No portal access through the private test listener.
-|Native test profiles |VM → SSH forward → host loopback HTTPS on port 25443 |The client pins the private CA and checks the store namespace. The tunnel account can forward only this port.
-|Gateway |Private Caddy → Rust service |The service checks the gateway peer and source address. Open registration applies only to customer accounts.
-|Persistence |Rust service → PostgreSQL 17 |No published database port. The protected backend volume follows the single writer during host replacement.
+|Synchronization API |`sync.getsituate.com` → load balancer → Caddy → Unix socket → gateway |Caddy accepts the source address from the configured balancer and replaces client-supplied forwarding headers (<<adr-0039>>).
+|Support portal |`admin.getsituate.com` → same ingress |Separate host and route list under <<adr-0041>>.
+|Private probes |Application host loopback HTTPS on port 25443 → gateway |The listener cannot serve the portal.
+|Gateway |Private Caddy → Rust service on loopback |The service checks the gateway peer and source address. Open registration applies only to customer accounts.
+|Persistence |Rust service → SSH tunnel → PostgreSQL 17 on the state host |The database listens through a loopback binding. Neither application host mounts the database volume.
 |Verification email |Rust service → Mailgun over authenticated SMTP |Mailgun receives the recipient address and message, including the verification code. The service requires implicit TLS with a configured trust anchor.
-|Deployment |Protected `main` → forced SSH command |A dedicated key authorizes only the deployment receiver. The host checks the target, image and running store under a lock.
-|Host administration |Operator → SSH → serving VM |The link:{architecture-repository-root}/infrastructure/production/immutable/cloud-init.yaml.tmpl[host configuration] grants sudo access to a separate operator account. Neither the deployment key nor the tunnel key grants an operator shell.
 |===
-
-On reboot, only the previously authorized serving VM can resume the same volumes automatically. It checks the website and database before allowing publication. A fenced host or an interrupted transfer requires operator review (<<adr-0040>>).
 
 [[support-deployment]]
 ==== Hosted support portal
@@ -53,20 +49,20 @@ The link:{architecture-repository-root}/infrastructure/backend/host/sync.caddy[p
 
 The link:{architecture-repository-root}/services/backend/Dockerfile[backend image] takes a fresh Vite build from the same revision in a separate build context. It carries the entry page and public assets, including license notices. No Node server, website volume or desktop release is involved. Shipping the image does not enable access.
 
-The link:{architecture-repository-root}/infrastructure/production/immutable/continuous-deploy.mjs[host handoff] requires explicit approval bound to the revision and the installed and candidate ingress fingerprints when changing these routes. Keep staff access disabled through the transfer. Follow the link:{architecture-repository-root}/infrastructure/production/immutable/README.md[hosting guide] to verify the replacement target and rehearse the return path before activation. Check DNS, public TLS, host isolation and source forwarding on both IP families separately from local tests.
-
-Only hosted mode with one valid `admin_email` in private `hosted.json` enables the router. To revoke all support access, stop the backend, remove the field and restart. Hosted startup deletes expired report tokens and tokens whose owner no longer matches the configured mailbox and service code key. This interrupts synchronization and discards staff sessions. Verify that the old cookie no longer works and synchronization resumes. Removing DNS alone does not revoke access. Remove the field before reversing the proxy change or reverting to an older image that rejects it. Preserve the store on rollback.
+Only a valid `admin_email` in the private `hosted.json` enables the portal. Both slots must agree on the mailbox before they can overlap.
+Staff sessions belong to one process. Both processes use the same report tokens and read limits. Hosted startup deletes expired tokens and those that no longer match the configured mailbox and service code key.
+Changing DNS does not revoke access. See link:{architecture-repository-root}/infrastructure/backend/README.md#manage-admin-access[granting and revoking access].
 
 ==== Backend recovery and delivery
 
-*Backup and recovery.* Under <<adr-0037>>, the VM encrypts a nightly PostgreSQL dump with age before uploading it to a separate private EU bucket in Hetzner Object Storage. The lifecycle rule schedules backups to expire after seven days.
+*Backup and recovery.* Under <<adr-0037>>, the state host encrypts a nightly PostgreSQL dump with age before uploading it to a separate private EU bucket in Hetzner Object Storage. The lifecycle rule schedules backups to expire after seven days.
 
-The VM needs permission to upload backups, abort multipart uploads and check object metadata. Keep the private age identity outside both the VM and the bucket. To link:{architecture-repository-root}/infrastructure/backend/backups.md#rehearse-recovery[restore a backup], use an isolated recovery host with separate read-only access to the object and the matching age identity.
+The state host needs permission to upload backups, abort multipart uploads and check object metadata. Keep the private age identity outside both the VM and the bucket. To link:{architecture-repository-root}/infrastructure/backend/backups.md#rehearse-recovery[restore a backup], use an isolated recovery host with separate read-only access to the object and the matching age identity.
 
-The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. A second active backend would need a way to share notifications as well as a change to the single-writer deployment.
+The <<adr-0035,notification stream>> uses the same HTTPS origin and backend process as the records API. Open streams hold neither a database connection nor a transfer slot. Restarting the process discards listeners, not publications. Clients check the signed log again on reconnect. During the bounded overlap in <<adr-0044>>, hints stay local to each backend. Clients use the records API to catch up even if they miss every hint.
 
-When delivery is enabled, the link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[backend workflow] waits for verified hosting and compares image inputs with the delivery revision in the host journal.
-Changed inputs trigger an isolated upgrade and rollback rehearsal, publication and deployment by digest without a separate approval.
-The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers first installation, image provenance and PostgreSQL format checks. To correct a deployed change, merge a fix or revert into `main`. The workflow does not redeploy historical digests. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
+The link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[backend workflow] qualifies the candidate against the serving image on a disposable store.
+Before admission it verifies the registry digest, tested image ID and compatibility with the running database.
+The link:{architecture-repository-root}/infrastructure/backend/README.md[backend guide] covers these checks and ingress verification.
 
 *Qualification limits.* The native macOS test can use either the local stack or the private tunnel. These tests do not establish Windows synchronization, public availability, successful backup recovery or qualification of a clean release build. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.

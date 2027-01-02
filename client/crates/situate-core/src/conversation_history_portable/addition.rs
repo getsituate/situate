@@ -62,10 +62,18 @@ pub(crate) struct Continuation {
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(crate) enum UpdatePolicy {
+    OneSided,
+    Concurrent,
+    TranslateOrigin,
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn history_extension(
     base: &Storage,
     incoming: &Storage,
     limit: u64,
+    policy: UpdatePolicy,
 ) -> io::Result<Option<Continuation>> {
     let (Some(left), Some(right)) = (portable_root(base)?, portable_root(incoming)?) else {
         return Ok(None);
@@ -80,7 +88,11 @@ pub(crate) fn history_extension(
     for id in ids {
         let mut old = stream::Chat::read(&left, &id, &mut budget)?;
         let mut next = stream::Chat::read(&right, &id, &mut remote_budget)?;
-        if old.length > next.length || !matches_prefix(&mut old, &mut next)? {
+        if old.length > next.length {
+            return Ok(None);
+        }
+        let prefix = matches_prefix(&mut old, &mut next)?;
+        if !prefix && old.length == next.length {
             return Ok(None);
         }
         if old.length == next.length && old.metadata == next.metadata && old.archive == next.archive
@@ -90,30 +102,50 @@ pub(crate) fn history_extension(
         if result.is_some() {
             return Ok(None);
         }
-        if old.length == next.length {
-            // The archive flag is independent of the selected transcript.
-            if old.metadata != next.metadata {
-                return Ok(None);
-            }
-        } else {
-            let suffix_bytes = next.length - old.length;
-            let before: ConversationMetadata =
+        if old.metadata != next.metadata || old.length != next.length {
+            let mut before: ConversationMetadata =
                 serde_json::from_str(&old.metadata).map_err(|_| invalid())?;
             let after: ConversationMetadata =
                 serde_json::from_str(&next.metadata).map_err(|_| invalid())?;
-            if after.revision <= before.revision
-                || before.development != after.development
-                || before.active_development() != after.active_development()
-                || before.legacy_draft.is_some()
-                || after.legacy_draft.is_some()
-                || !extends_selected_tip(
-                    stream::Lines::new(&mut next.history, suffix_bytes),
-                    &before,
-                    &after,
-                )?
-                || !preserves_work(base, incoming, &id)?
-            {
+            let one_sided = !matches!(policy, UpdatePolicy::Concurrent);
+            if matches!(policy, UpdatePolicy::TranslateOrigin) {
+                let (Some(from), Some(to)) = (&mut before.development, &after.development) else {
+                    return Ok(None);
+                };
+                from.origin_conversation_id
+                    .clone_from(&to.origin_conversation_id);
+            }
+            let same_transcript = old.length == next.length;
+            if after.revision <= before.revision && !(same_transcript && before == after) {
                 return Ok(None);
+            }
+            if same_transcript {
+                if !one_sided || !metadata_update(before, &after) {
+                    return Ok(None);
+                }
+            } else {
+                if (!one_sided && before.title != after.title)
+                    || !compatible_mode(&before, &after, one_sided)
+                {
+                    return Ok(None);
+                }
+                let extends = if prefix {
+                    extends_selected_tip(
+                        stream::Lines::new(&mut next.history, next.length - old.length),
+                        &before,
+                        &after,
+                        one_sided,
+                    )?
+                } else {
+                    one_sided && extends_rename(&mut old, &mut next, &before, &after)?
+                };
+                // With a verified prefix, only sibling rename receipts can
+                // extend the history without advancing the selected tip.
+                let detached_renames =
+                    prefix && before.selected_entry_id == after.selected_entry_id;
+                if !extends || !preserves_work(base, incoming, &id, detached_renames)? {
+                    return Ok(None);
+                }
             }
         }
         let mut attachments = Attachments::new();
@@ -128,14 +160,59 @@ pub(crate) fn history_extension(
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn compatible_mode(
+    before: &ConversationMetadata,
+    after: &ConversationMetadata,
+    one_sided: bool,
+) -> bool {
+    if before.development == after.development {
+        return one_sided || before.active_development() == after.active_development();
+    }
+    // Older clients could enable development under a local UUID that
+    // exported as a hexadecimal fork ID. Accept those records on receive.
+    let legacy_fork = after.id.len() == 64
+        && after
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    one_sided
+        && before.development.is_none()
+        && (after.can_enter_development() || (legacy_fork && after.new_development_mode()))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn metadata_update(mut before: ConversationMetadata, after: &ConversationMetadata) -> bool {
+    before.revision = after.revision;
+    before.title.clone_from(&after.title);
+    before.title_input.clone_from(&after.title_input);
+    if after.legacy_draft.is_some() {
+        before.legacy_draft.clone_from(&after.legacy_draft);
+    }
+    if !compatible_mode(&before, after, true) {
+        return false;
+    }
+    before.development.clone_from(&after.development);
+    before.set_active_development(after.active_development().cloned());
+    before == *after
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
 pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) -> io::Result<bool> {
+    same_prefix(&mut old.history, &mut next.history, old.length)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn same_prefix(
+    mut old: impl Read,
+    mut next: impl Read,
+    mut remaining: u64,
+) -> io::Result<bool> {
     let mut left = [0; 32 * 1024];
     let mut right = [0; 32 * 1024];
-    let mut remaining = old.length;
     while remaining != 0 {
         let size = remaining.min(left.len() as u64) as usize;
-        old.history.read_exact(&mut left[..size])?;
-        next.history.read_exact(&mut right[..size])?;
+        old.read_exact(&mut left[..size])?;
+        next.read_exact(&mut right[..size])?;
         if left[..size] != right[..size] {
             return Ok(false);
         }
@@ -145,24 +222,112 @@ pub(super) fn matches_prefix(old: &mut stream::Chat, next: &mut stream::Chat) ->
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn extends_selected_tip(
-    mut suffix: stream::Lines<impl Read>,
+pub(super) fn rename_action(entry: &HistoryEntry) -> bool {
+    entry.kind == "action" && entry.data["action"]["type"] == "renameTitle"
+}
+
+// The incoming transcript can precede the local rename receipts on disk.
+// Every displaced entry must be an unchanged rename on that one sibling path.
+#[cfg(any(target_vendor = "apple", windows))]
+fn extends_rename(
+    old: &mut stream::Chat,
+    next: &mut stream::Chat,
     before: &ConversationMetadata,
     after: &ConversationMetadata,
 ) -> io::Result<bool> {
+    let Some((common, start)) = displaced_renames(old.lines()?, next.lines()?, before)? else {
+        return Ok(false);
+    };
+    use std::io::{Seek, SeekFrom};
+    next.history.seek(SeekFrom::Start(common))?;
+    extends_selected_tip(
+        stream::Lines::new(&mut next.history, next.length - common),
+        &start,
+        after,
+        true,
+    )
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn displaced_renames(
+    mut left: stream::Lines<impl Read>,
+    mut right: stream::Lines<impl Read>,
+    before: &ConversationMetadata,
+) -> io::Result<Option<(u64, ConversationMetadata)>> {
+    let mut common = 0;
+    let mut previous = None;
+    let mut start = before.clone();
+    while let Some(line) = left.next()? {
+        let mut candidate = right.next()?;
+        if previous.is_none() && candidate == Some(line) {
+            common += line.len() as u64;
+            continue;
+        }
+        let action: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if !rename_action(&action) {
+            return Ok(None);
+        }
+        if previous.is_none() {
+            start.selected_entry_id = action.parent_id;
+            while candidate.is_some() && candidate != Some(line) {
+                candidate = right.next()?;
+            }
+        } else if action.parent_id != previous {
+            return Ok(None);
+        }
+        if candidate != Some(line) {
+            return Ok(None);
+        }
+        previous = Some(action.id);
+    }
+    if previous.is_none() {
+        return Ok(None);
+    }
+    if previous != before.selected_entry_id {
+        start
+            .selected_entry_id
+            .clone_from(&before.selected_entry_id);
+    }
+    Ok(Some((common, start)))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(super) fn extends_selected_tip(
+    mut suffix: stream::Lines<impl Read>,
+    before: &ConversationMetadata,
+    after: &ConversationMetadata,
+    one_sided: bool,
+) -> io::Result<bool> {
+    let draft_changed = before.legacy_draft != after.legacy_draft;
+    if draft_changed && !one_sided {
+        return Ok(false);
+    }
+    let mut submitted = false;
     let mut tip = before.selected_entry_id.clone();
     while let Some(line) = suffix.next()? {
         let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
         if entry.parent_id != tip {
+            if one_sided && rename_action(&entry) {
+                continue;
+            }
             return Ok(false);
         }
+        submitted |= entry.kind == "message"
+            && entry.data["message"]["role"] == "user"
+            && entry.data["input"]["id"].is_string();
         tip = Some(entry.id);
     }
-    Ok(tip == after.selected_entry_id)
+    Ok(tip == after.selected_entry_id
+        && (!draft_changed || after.legacy_draft.is_some() || submitted))
 }
 
 #[cfg(any(target_vendor = "apple", windows))]
-fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bool> {
+fn preserves_work(
+    base: &Storage,
+    incoming: &Storage,
+    id: &str,
+    detached_renames: bool,
+) -> io::Result<bool> {
     let runtime = |storage: &Storage| {
         storage
             .read_conversation(id)
@@ -171,7 +336,9 @@ fn preserves_work(base: &Storage, incoming: &Storage, id: &str) -> io::Result<bo
             .ok_or_else(invalid)
     };
     let before = runtime(base)?;
-    if !before.pending.is_empty() {
+    if !before.pending.is_empty()
+        && (!detached_renames || before.pending != runtime(incoming)?.pending)
+    {
         return Ok(false);
     }
     let mut running = before.runs.iter().filter(|run| run.state == "running");

@@ -56,6 +56,18 @@ test("native title input is bounded and retained for ordinary and development re
   ).toBe("Build a reading inbox");
 });
 
+test("a synchronized fork stays visible and opens in development mode", () => {
+  const id = "0123456789abcdef".repeat(4);
+  const development = { version: 2 };
+  const entry = { id, title: "Fork", revision: 3, development };
+  expect(readConversationList([entry])).toEqual([entry]);
+  const stored = { ...record, ...entry };
+  expect(readConversationRecord(stored, id)).toEqual(stored);
+  for (const invalid of [id.slice(1), id.toUpperCase(), "g".repeat(64)]) {
+    expect(readConversationList([{ ...entry, id: invalid }])).toEqual([]);
+  }
+});
+
 test("development metadata is strict and survives record and summary parsing", () => {
   const id = "12345678-1234-1234-1234-123456789abc";
   const development = {

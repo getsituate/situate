@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -24,7 +23,7 @@ export async function main(
     env.GITHUB_REPOSITORY !== "getsituate/situate" ||
     env.GITHUB_REF !== "refs/heads/main" ||
     !revisionPattern.test(revision ?? "") ||
-    (mode && !["--check", "--select", "--probe", "--release"].includes(mode))
+    (mode && !["--check", "--probe", "--release"].includes(mode))
   )
     throw new Error("Hosting readiness requires a trusted main revision.");
   const git = (args) => {
@@ -67,12 +66,6 @@ export async function main(
     });
   }
   const result = await observe(input);
-  if (mode === "--select") {
-    appendFileSync(env.GITHUB_OUTPUT, `needed=${!result.ready}\n`);
-    if (result.ready)
-      console.log("The verified host already matches the hosting inputs.");
-    return;
-  }
   if (!result.ready) throw new Error(result.reason);
   if (mode === "--probe") {
     const { probeReleaseHost } =
@@ -111,7 +104,7 @@ async function waitForHosting(input, { observe, producer, wait, verifyMain }) {
               reason = final.reason;
             } else {
               throw new HostingProducerFailed(
-                `Deploy hosting run ${run.runId} (attempt ${run.attempt}) concluded ${run.conclusion} without a verified deployment for this revision. Inspect the run before retrying delivery.`,
+                `Hosting producer run ${run.runId} (attempt ${run.attempt}) concluded ${run.conclusion} without a verified deployment for this revision. Inspect the run before retrying delivery.`,
               );
             }
           }

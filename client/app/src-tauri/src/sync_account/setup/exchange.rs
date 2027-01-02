@@ -314,6 +314,16 @@ fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
 }
 
 #[cfg(test)]
+tokio::task_local! {
+    pub(in crate::sync_account) static INTERRUPT_CHAT_COMMIT: ();
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::sync_account) static INTERRUPT_BEFORE_CHAT_INSTALL: ();
+}
+
+#[cfg(test)]
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
     cache: Caches,
@@ -405,7 +415,7 @@ async fn exchange_bound(
         binding: target.pin_scope(),
         authorization: session.authorization.identity(),
         account_locator: poll.account_locator,
-        cursor: state,
+        cursor: state.clone(),
     };
     let records = records.with_dispatch_check(&check)?;
     // A matching tip can only defer another failed import. It never proves
@@ -542,12 +552,12 @@ async fn exchange_bound(
             return Err(ExchangeError::Closed);
         }
         let owner = verified::Owner {
-            cursor: saved,
+            cursor: saved.clone(),
             ..owner
         };
         if saved.is_settled() {
             cache.idle = Some(Idle {
-                owner: verified::Owner { ..owner },
+                owner: owner.clone(),
                 pin,
                 session: records.selected_binding().await?,
             });
@@ -559,7 +569,7 @@ async fn exchange_bound(
         return finish(poll.cache, member, state).await;
     }
     poll.cache.observed = Some(Idle {
-        owner: verified::Owner { ..owner },
+        owner: owner.clone(),
         pin,
         session: records.selected_binding().await?,
     });
@@ -592,9 +602,99 @@ async fn exchange_bound(
     if !check() {
         return Err(ExchangeError::Closed);
     }
-    // Capture rejects a partially applied workspace before this exact preimage check.
-    if state.discard_unapplied_resolution(local) {
-        cursor.save(state)?;
+    let receive_target_known =
+        |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
+    let mut received_chat = false;
+    if let Some(intent) = state.resolution
+        && let Some(digest) = intent.chat_receipt
+        && !intent.received_postimage_matches(local)
+        && receive_target_known(intent.predecessor)
+    {
+        received_chat = capture
+            .snapshot
+            .records
+            .conversations
+            .snapshot()
+            .is_some_and(|chats| chats.received_identity(&digest))
+            || situate_core::ai_storage::Storage::open(
+                &source,
+                session.authorization.workspace_id(),
+            )
+            .map_err(io::Error::other)?
+            .observed_chat_install(&digest)
+            .map_err(io::Error::other)?;
+    }
+    let plan_chat = |state: &cursor::Cursor,
+                     history: &situate_core::sync_git_snapshot::workspace::WorkspaceHistory,
+                     base,
+                     pending: Option<Integrated>| {
+        let Some(chats) = capture.snapshot.records.conversations.snapshot() else {
+            return Ok(None);
+        };
+        let partial = pending
+            .map(|target| {
+                let publication = log
+                    .git_target_for(&target.head.revision)
+                    .ok_or(ExchangeError::ApplyInterrupted)?;
+                Ok::<_, ExchangeError>((publication, target.domains.conversations))
+            })
+            .transpose()?;
+        Ok::<_, ExchangeError>(chats.plan_independent_change(
+            history,
+            state.previous_targets(log, |s| s.conversations == base),
+            situate_core::sync_portable_conversations::ChatBatch {
+                publications: log.git_targets(),
+                base,
+                partial,
+                completed: state.completed_chats.as_deref().unwrap_or_default(),
+            },
+            capture.staging.path(),
+            MAX_STAGED_BYTES,
+        )?)
+    };
+    // Installing the first chat creates its directory. Deleting the last
+    // chat leaves that directory in place, so an uninitialized tree rules
+    // out both a previous installation and a later offline deletion.
+    let uninitialized = capture
+        .snapshot
+        .records
+        .conversations
+        .snapshot()
+        .is_some_and(|chats| !chats.initialized());
+    if uninitialized && state.unknown_chat_progress() {
+        state.completed_chats = Some(Vec::new());
+    }
+    // Older clients used the same intent for additions and continuations.
+    // Retry only if the signed target reproduces the recorded result.
+    if let Some(intent) = state.resolution
+        && intent.kind == ResolutionKind::ConversationAddition
+        && local.conversations == intent.before.conversations
+        && !intent.received_postimage_matches(local)
+        && receive_target_known(intent.predecessor)
+        && let (Some(stage), Some(integrated)) = (&git, state.integrated)
+        && let Some(step) = plan_chat(
+            &state,
+            &stage.git.history,
+            state
+                .receiving
+                .map_or(integrated.domains, |p| p.base)
+                .conversations,
+            (intent.predecessor != incoming).then_some(intent.predecessor),
+        )?
+        && (step.updates_existing_chat() || (uninitialized && step.adds_chat()))
+        && step.after == intent.after.conversations
+    {
+        state.resolution = None;
+        cursor.save(state.clone())?;
+    }
+    if !received_chat
+        && let Some(intent) = state.resolution
+        && (state.discard_unapplied_resolution(local)
+            || (receive_target_known(intent.predecessor)
+                && !intent.received_postimage_matches(local)
+                && state.retry_chat(intent)))
+    {
+        cursor.save(state.clone())?;
     }
     if !remote_pending
         && (local != incoming.domains || state.integrated.is_some_and(|base| base != incoming))
@@ -603,14 +703,13 @@ async fn exchange_bound(
     }
     let checkpoint = || apply::Checkpoint {
         cursor: &cursor,
-        old: state,
+        old: state.clone(),
         pin,
         history: None,
     };
-    let receive_target_known =
-        |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
     if let Some(mut intent) = state.resolution.filter(|intent| {
-        receive_target_known(intent.predecessor) && intent.received_postimage_matches(local)
+        receive_target_known(intent.predecessor)
+            && (received_chat || intent.received_postimage_matches(local))
     }) {
         if intent.predecessor != incoming {
             // Confirm the installed owner without acknowledging a superseded revision.
@@ -705,9 +804,10 @@ async fn exchange_bound(
                 MAX_STAGED_BYTES,
             )?
         {
-            let intent = receive_steps(base.domains, local, incoming, combined)
+            let mut intent = receive_steps(base.domains, local, incoming, combined)
                 .next()
                 .expect("only the conversation owner changed");
+            intent.chat_receipt = plan.receipt()?;
             apply::install_portable(
                 &session,
                 binding,
@@ -807,21 +907,39 @@ async fn exchange_bound(
                     .checked_stream_digest(incoming.domains.conversations, MAX_STAGED_BYTES)?;
                 Ok::<_, ExchangeError>((before, remote, left, right))
             };
-            if local.conversations != incoming.domains.conversations
-                && incoming.domains.conversations != base.conversations
-            {
-                let mut step = if let Some(chats) = conversations.snapshot() {
-                    chats.plan_independent_change(
-                        &incoming_workspace.git.history,
-                        state.previous_targets(log, |s| s.conversations == base.conversations),
-                        base.conversations,
-                        capture.staging.path(),
-                        MAX_STAGED_BYTES,
-                    )?
-                } else {
-                    None
-                };
-                if step.is_none() && local.conversations != base.conversations {
+            // Finish a partially installed batch against its signed publication.
+            // A successor may already have removed a chat added by that batch.
+            let pending = state.receiving.map(|r| r.target).filter(|target| {
+                target.domains.conversations != base.conversations
+                    && target.domains.conversations != incoming.domains.conversations
+                    && (local.conversations != base.conversations
+                        || state.unknown_chat_progress()
+                        || state
+                            .completed_chats
+                            .as_ref()
+                            .is_some_and(|bits| !bits.is_empty()))
+                    && local.conversations != incoming.domains.conversations
+            });
+            let chat_target = pending.unwrap_or(incoming);
+            // Equal endpoint digests can hide a copy published and deleted
+            // while this device held its own copy offline.
+            if local.conversations != incoming.domains.conversations {
+                let mut step = plan_chat(
+                    &state,
+                    &incoming_workspace.git.history,
+                    base.conversations,
+                    pending,
+                )?;
+                if state.unknown_chat_progress() && step.as_ref().is_none_or(|s| s.adds_chat()) {
+                    return Err(ExchangeError::ApplyInterrupted);
+                }
+                if step.is_none() && pending.is_some() {
+                    return Err(ExchangeError::ApplyInterrupted);
+                }
+                if step.is_none()
+                    && chat_target.domains.conversations != base.conversations
+                    && local.conversations != base.conversations
+                {
                     let (before, remote, left, right) = streams()?;
                     if let Some(fork) = remote.plan_fork(before, left, right, MAX_STAGED_BYTES)? {
                         step = Some(
@@ -832,19 +950,42 @@ async fn exchange_bound(
                     }
                 }
                 if let Some(change) = step {
+                    if let Some(chats) = conversations.snapshot()
+                        && let Some(chat) = change.retained_on_deletion(chats)?
+                    {
+                        // Only an unchanged, durable draft belongs to this capture.
+                        match chat.checkpoint_draft().await {
+                            Ok(false) => {}
+                            Ok(true) => return Ok(Exchange::PendingMutation),
+                            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                                return Ok(Exchange::PendingMutation);
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     let mut progress = base;
                     if change.complete {
-                        progress.conversations = incoming.domains.conversations;
+                        progress.conversations = chat_target.domains.conversations;
                     }
+                    let after = situate_core::sync_reconciliation::OwnerStates {
+                        conversations: change.after,
+                        ..local
+                    };
+                    // A copy may need signed ancestry even when it is the only
+                    // addition. Finish that exact receive like a fast-forward.
+                    let exact = state.is_settled()
+                        && change.complete
+                        && local.conversations == base.conversations
+                        && after == combined
+                        && base.reconcile(local, combined) == Some(after);
                     let resolution = LocalResolution {
-                        predecessor: incoming,
+                        predecessor: chat_target,
                         before: local,
-                        after: situate_core::sync_reconciliation::OwnerStates {
-                            conversations: change.after,
-                            ..local
-                        },
-                        kind: ResolutionKind::ConversationAddition,
-                        partial_base: Some(progress),
+                        after,
+                        kind: ResolutionKind::conversation(change.copy_details().map(|(id, _)| id)),
+                        partial_base: (!exact).then_some(progress),
+                        received_chat: change.received_chat,
+                        chat_receipt: change.receipt()?,
                     };
                     let result = change.copy_details().map_or(
                         Exchange::ConversationIntegrated,
@@ -865,6 +1006,9 @@ async fn exchange_bound(
                             change.install(&storage, session.authorization.chat_trees())
                         },
                     )?;
+                    if exact {
+                        poll.cache.workspace = incoming_workspace.retain();
+                    }
                     return Ok(result);
                 }
             }
@@ -878,13 +1022,15 @@ async fn exchange_bound(
             }
             for intent in receive_steps(base, local, incoming, combined) {
                 let result = match intent.kind {
-                    ResolutionKind::ConversationAddition => {
+                    ResolutionKind::ConversationStep => {
                         let (before, remote, left, right) = streams()?;
                         let Some(plan) =
                             remote.plan_live_change(&before, left, right, MAX_STAGED_BYTES)?
                         else {
                             continue;
                         };
+                        let mut intent = intent;
+                        intent.chat_receipt = Some(plan.receipt()?);
                         apply::install_portable(
                             &session,
                             binding,
@@ -1003,7 +1149,10 @@ async fn exchange_bound(
                         )?;
                         Exchange::Integrated
                     }
-                    ResolutionKind::Files | ResolutionKind::PluginChoice => unreachable!(),
+                    ResolutionKind::Files
+                    | ResolutionKind::PluginChoice
+                    | ResolutionKind::ConversationAddition
+                    | ResolutionKind::ConversationFork(_) => unreachable!(),
                 };
                 return Ok(result);
             }
@@ -1098,6 +1247,8 @@ async fn exchange_bound(
                         after: fingerprint::with_roots(capture, plan.roots()),
                         kind: ResolutionKind::Files,
                         partial_base: None,
+                        received_chat: None,
+                        chat_receipt: None,
                     };
                     let checkpoint = apply::Checkpoint {
                         cursor: &cursor,
@@ -1324,6 +1475,38 @@ fn download_error(error: DownloadError) -> ExchangeError {
         DownloadError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
         error => ExchangeError::Download(error),
     }
+}
+
+#[cfg(test)]
+pub(in crate::sync_account) fn save_legacy_chat_progress(
+    data: &Path,
+    scope: situate_core::sync_pin::PinScope,
+) {
+    let store = Store::acquire(data, scope).unwrap();
+    let mut cursor = store.load().unwrap();
+    assert!(cursor.resolution.is_none() && cursor.receiving.is_some());
+    assert!(
+        cursor
+            .completed_chats
+            .take()
+            .is_some_and(|bits| !bits.is_empty())
+    );
+    store.save(cursor).unwrap();
+}
+
+#[cfg(test)]
+pub(in crate::sync_account) fn save_legacy_chat_intent(
+    data: &Path,
+    scope: situate_core::sync_pin::PinScope,
+) {
+    let store = Store::acquire(data, scope).unwrap();
+    let mut cursor = store.load().unwrap();
+    let intent = cursor.resolution.as_mut().unwrap();
+    assert!(intent.chat_receipt.take().is_some());
+    intent.kind = ResolutionKind::ConversationAddition;
+    intent.received_chat = None;
+    cursor.completed_chats = None;
+    store.save(cursor).unwrap();
 }
 
 #[cfg(test)]

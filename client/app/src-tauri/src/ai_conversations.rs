@@ -355,6 +355,18 @@ struct NativeHost {
     state: Arc<Mutex<HostState>>,
 }
 impl NativeHost {
+    async fn check_development_identity(&self) -> Result<(), String> {
+        #[cfg(any(target_vendor = "apple", windows))]
+        {
+            let id = self.conversation.clone();
+            self.with_storage(false, move |storage| {
+                storage.check_development_identity(&id)
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn with_storage<T, F>(&self, save: bool, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -543,12 +555,19 @@ impl Host for NativeHost {
         })
         .await
     }
-    async fn load_after(&self, revision: u64) -> Result<Option<ConversationContext>, String> {
+    async fn load_after(
+        &self,
+        revision: u64,
+        development: Option<situate_core::conversation_store::Development>,
+    ) -> Result<Option<ConversationContext>, String> {
         let conversation = self.conversation.clone();
         self.with_storage(false, move |storage| {
             if storage
                 .read_conversation_metadata(&conversation)?
-                .is_some_and(|metadata| metadata.revision > revision)
+                .is_some_and(|metadata| {
+                    metadata.revision > revision
+                        || (metadata.revision == revision && metadata.development != development)
+                })
             {
                 storage.read_conversation_context(&conversation)
             } else {
@@ -562,6 +581,7 @@ impl Host for NativeHost {
         expected_revision: u64,
         entries: Vec<HistoryEntry>,
         selected_entry_id: Option<String>,
+        clear_draft: bool,
     ) -> Result<ConversationMetadata, SaveFailure> {
         let context = self.context.clone();
         let conversation = self.conversation.clone();
@@ -584,11 +604,12 @@ impl Host for NativeHost {
                 run = Some(id.into());
             }
             let saved = state.save_history(&key, run.as_deref(), || {
-                storage.append_conversation_entries(
+                storage.append_conversation_batch(
                     &conversation,
                     expected_revision,
                     &entries,
                     selected_entry_id.as_deref(),
+                    clear_draft,
                 )
             })?;
             if let Some(id) = run.as_deref()
@@ -604,6 +625,30 @@ impl Host for NativeHost {
         })
         .await
         .map_err(SaveFailure::from)
+    }
+    async fn preserve_draft(&self, draft: serde_json::Value) -> Result<(), String> {
+        let source = self.conversation.clone();
+        let copy = self
+            .with_storage(true, move |storage| {
+                storage.preserve_conversation_draft(&source, draft)
+            })
+            .await?;
+        #[cfg(any(target_vendor = "apple", windows))]
+        crate::sync_account::setup::exchange::runtime::preserved_draft(
+            &self.context.app,
+            &self.context.scope,
+            &self.context.authorization,
+            copy,
+        );
+        #[cfg(not(any(target_vendor = "apple", windows)))]
+        let _ = copy;
+        Ok(())
+    }
+    async fn check_draft_size(&self, metadata: ConversationMetadata) -> Result<(), String> {
+        self.with_storage(false, move |storage| {
+            storage.check_conversation_draft_size(metadata)
+        })
+        .await
     }
     async fn update_metadata(
         &self,
@@ -756,12 +801,10 @@ impl Host for NativeHost {
                         let storage = storage(&context.app, location)?;
                         let _credentials = storage.lock_credentials()?;
                         let connection = load_conversation(&storage, &context.app, &conversation)?;
-                        if context.app.state::<Ai>().is_rejected(
-                            &context.scope,
-                            connection.config.connection_id.as_deref(),
-                        )? {
-                            return Err(REJECTED.into());
-                        }
+                        context
+                            .app
+                            .state::<Ai>()
+                            .admit_connection(&context.scope, &connection)?;
                         let main = model::admit_conversation(&storage, &connection, &conversation)?;
                         let small = model::small_choice_observed(
                             &storage,
@@ -1422,6 +1465,9 @@ impl Host for NativeHost {
                     return Err("native.ai.tool.unavailable".into());
                 }
             };
+            if matches!(outcome, ToolOutcome::EnterPluginDevelopment) {
+                self.check_development_identity().await?;
+            }
             Ok::<_, String>(outcome)
         }
         .await;
@@ -1639,6 +1685,18 @@ impl ConversationLifecycle {
         }
         Ok(self.actions.retain())
     }
+    #[cfg(any(target_vendor = "apple", windows))]
+    fn begin_sync_removal(self: &Arc<Self>) -> std::io::Result<Box<dyn FnOnce()>> {
+        let deletion = self
+            .delete()
+            .map_err(std::io::Error::other)?
+            .ok_or(std::io::ErrorKind::WouldBlock)?;
+        if self.actions.active.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Box::new(move || deletion.commit()))
+    }
+
     fn delete(self: &Arc<Self>) -> Result<Option<Deletion>, String> {
         let mut status = self.status.lock().map_err(|_| NETWORK_ERROR)?;
         match *status {
@@ -1692,6 +1750,62 @@ struct Entry {
     start: tokio::sync::Mutex<()>,
     lifecycle: Arc<ConversationLifecycle>,
 }
+#[cfg(any(target_vendor = "apple", windows))]
+impl situate_core::sync_portable_conversations::RetainedChat for Entry {
+    fn checkpoint_draft(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<bool>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let context = &self.host.context;
+            if crate::dictation::active_conversation(
+                &context.app,
+                &context.scope,
+                &self.host.conversation,
+            )? {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let Some(Ok(owner)) = self.owner.get() else {
+                return Ok(false);
+            };
+            let owner = owner.clone();
+            tokio::spawn(async move { owner.checkpoint_retained_draft().await })
+                .await
+                .map_err(std::io::Error::other)?
+                .map_err(|error| match error.as_str() {
+                    "native.ai.conversation.tooLargeToSave" => {
+                        std::io::ErrorKind::FileTooLarge.into()
+                    }
+                    _ => std::io::Error::other(error),
+                })
+        })
+    }
+
+    fn begin_removal(&self) -> std::io::Result<Box<dyn FnOnce()>> {
+        self.lifecycle.begin_sync_removal()
+    }
+
+    fn has_draft(&self) -> std::io::Result<bool> {
+        if self.pending.load(Ordering::SeqCst) != 0 || self.starting.load(Ordering::SeqCst) != 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let context = &self.host.context;
+        if crate::dictation::active_conversation(
+            &context.app,
+            &context.scope,
+            &self.host.conversation,
+        )? {
+            return Ok(true);
+        }
+        match self.owner.get() {
+            Some(Ok(owner)) => owner
+                .has_unsent_input()
+                .ok_or_else(|| std::io::ErrorKind::WouldBlock.into()),
+            _ => Ok(false),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Conversations {
     entries: Mutex<HashMap<OwnerKey, Arc<Entry>>>,
@@ -1889,15 +2003,16 @@ struct Presentation {
     send: tokio::sync::oneshot::Sender<Result<Value, String>>,
 }
 struct Check {
-    context: Context,
+    scope: String,
+    operations: Arc<Operations>,
     cancel: CancellationToken,
-    model_check: bool,
+    model_check: Option<Context>,
 }
-struct CheckGuard {
-    app: tauri::AppHandle,
+struct CheckGuard<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
     key: (usize, String),
 }
-impl Drop for CheckGuard {
+impl<R: tauri::Runtime> Drop for CheckGuard<R> {
     fn drop(&mut self) {
         let state = self.app.state::<Conversations>();
         if let Ok(mut checks) = state.checks.lock() {
@@ -2067,6 +2182,11 @@ impl Conversations {
                 start: tokio::sync::Mutex::new(()),
                 lifecycle,
             });
+            #[cfg(any(target_vendor = "apple", windows))]
+            host.context
+                .authorization
+                .chat_trees()
+                .watch_retained(&host.conversation, entry.clone());
             let initializing = entry.clone();
             tokio::spawn(async move {
                 if let Some(warmup) = warmup {
@@ -2114,7 +2234,7 @@ impl Conversations {
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .values()
-            .any(|check| check.context.scope == scope))
+            .any(|check| check.scope == scope))
     }
     pub(crate) fn has_any_active(&self) -> Result<bool, String> {
         Ok(self
@@ -2158,7 +2278,7 @@ impl Conversations {
             .lock()
             .map_err(|_| NETWORK_ERROR)?
             .values()
-            .any(|check| scope.is_none_or(|scope| check.context.scope == scope))
+            .any(|check| scope.is_none_or(|scope| check.scope == scope))
         {
             report.status = Quiescence::Active;
             return Ok(report);
@@ -2240,14 +2360,14 @@ impl Conversations {
                 .lock()
                 .map_err(|_| NETWORK_ERROR)?
                 .values()
-                .filter(|check| check.context.scope == scope)
-                .map(|check| check.context.clone())
+                .filter(|check| check.scope == scope)
+                .map(|check| check.operations.clone())
                 .collect::<Vec<_>>();
             if checks.is_empty() {
                 break;
             }
-            for check in checks {
-                check.operations.settled().await;
+            for operations in checks {
+                operations.settled().await;
             }
             changed.await;
         }
@@ -2321,7 +2441,7 @@ impl Conversations {
         if let Ok(checks) = self.checks.lock() {
             for check in checks
                 .values()
-                .filter(|check| scope.is_none_or(|scope| check.context.scope == scope))
+                .filter(|check| scope.is_none_or(|scope| check.scope == scope))
             {
                 check.cancel.cancel();
             }
@@ -2893,6 +3013,9 @@ pub(crate) async fn ai_conversation_action(
     }
     tokio::spawn(async move {
         let owner = admission.entry.owner().await?;
+        if action["type"] == "setDevelopmentMode" && action["enabled"] == true {
+            admission.entry.host.check_development_identity().await?;
+        }
         let snapshot = owner
             .apply_with_cancel(action_id, action, admission.cancel.clone())
             .await?;
@@ -3519,13 +3642,10 @@ fn model_check_choice(
     storage: &Storage,
 ) -> Result<(model::Choice, String), String> {
     let connection = load(storage, &context.app)?;
-    if context
+    context
         .app
         .state::<Ai>()
-        .is_rejected(&context.scope, connection.config.connection_id.as_deref())?
-    {
-        return Err(REJECTED.into());
-    }
+        .admit_connection(&context.scope, &connection)?;
     let choice = model::admit_workspace(storage, &connection)?;
     let mut proof = Sha256::new();
     proof.update(fingerprint(context, &choice)?);
@@ -3591,47 +3711,79 @@ fn response_text(response: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+fn retain_check<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &crate::workspaces::AuthorizationSession,
+    request_id: String,
+    check: Check,
+) -> Result<CheckGuard<R>, String> {
+    crate::workspaces::with_authorized_control(app, window, session, || {
+        crate::updates::ensure_mutation_admitted(app)?;
+        let ai = app.state::<Ai>();
+        let closing = ai.closing.lock().map_err(|_| NETWORK_ERROR)?;
+        if closing.contains(&check.scope) {
+            return Err("native.ai.response.closing".into());
+        }
+        let state = app.state::<Conversations>();
+        let mut checks = state.checks.lock().map_err(|_| NETWORK_ERROR)?;
+        let key = (session.identity(), request_id);
+        if checks.contains_key(&key) {
+            return Err("native.ai.turn.alreadySent".into());
+        }
+        checks.insert(key.clone(), check);
+        Ok(CheckGuard {
+            app: app.clone(),
+            key,
+        })
+    })
+}
+
+pub(super) async fn renew_for_catalog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &crate::workspaces::AuthorizationSession,
+    cancel: &CancellationToken,
+    renew: impl Future<Output = Result<Connection, String>>,
+) -> Result<Connection, String> {
+    // Unlike a chat turn, manual discovery has no owner keeping the session open during rotation.
+    let _check = retain_check(
+        app,
+        window,
+        session,
+        uuid::Uuid::new_v4().to_string(),
+        Check {
+            scope: session.workspace_id().into(),
+            operations: Arc::default(),
+            cancel: cancel.clone(),
+            model_check: None,
+        },
+    )?;
+    renew.await
+}
+
 async fn transient_model(
     context: Context,
     request_id: String,
     request: TransientRequest,
     token: CancellationToken,
 ) -> Result<(Value, Option<String>), String> {
-    let app = &context.app;
-    let check = (context.authorization.identity(), request_id.clone());
-    context.control(|| {
-        crate::updates::ensure_mutation_admitted(app)?;
-        if app
-            .state::<Ai>()
-            .closing
-            .lock()
-            .map_err(|_| NETWORK_ERROR)?
-            .contains(&context.scope)
-        {
-            return Err("native.ai.response.closing".into());
-        }
-        let state = app.state::<Conversations>();
-        let mut checks = state.checks.lock().map_err(|_| NETWORK_ERROR)?;
-        if checks.contains_key(&check) {
-            return Err("native.ai.turn.alreadySent".into());
-        }
-        checks.insert(
-            check.clone(),
-            Check {
-                context: context.clone(),
-                cancel: token.clone(),
-                model_check: request.selection.is_none(),
-            },
-        );
-        Ok(())
-    })?;
+    let check = retain_check(
+        &context.app,
+        &context.window,
+        &context.authorization,
+        request_id.clone(),
+        Check {
+            scope: context.scope.clone(),
+            operations: context.operations.clone(),
+            cancel: token.clone(),
+            model_check: request.selection.is_none().then(|| context.clone()),
+        },
+    )?;
     let owned = context.clone();
     context
         .owned(async move {
-            let _check = CheckGuard {
-                app: owned.app.clone(),
-                key: check,
-            };
+            let _check = check;
             let key = RunKey::check(&owned.scope, &request_id);
             let result = tokio::spawn(execute_transient(
                 owned.clone(),
@@ -3707,11 +3859,7 @@ async fn execute_transient(
                         &captured.app,
                         selection.connection_id.as_deref(),
                     )?;
-                    if state
-                        .is_rejected(&captured.scope, connection.config.connection_id.as_deref())?
-                    {
-                        return Err(REJECTED.into());
-                    }
+                    state.admit_connection(&captured.scope, &connection)?;
                     (
                         model::admit_prompt_model(&storage, &connection, selection.model)?,
                         None,
@@ -3770,13 +3918,11 @@ pub(crate) async fn ai_model_check_cancel(
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .iter()
-        .find(|((_, id), check)| {
-            check.model_check
-                && id == &request_id
-                && check.context.scope == scope
-                && check.context.window == window.label()
-        })
-        .map(|(_, check)| (check.context.clone(), check.cancel.clone()));
+        .find_map(|((_, id), check)| {
+            let context = check.model_check.as_ref()?;
+            (id == &request_id && context.scope == scope && context.window == window.label())
+                .then(|| (context.clone(), check.cancel.clone()))
+        });
     if let Some((context, cancel)) = retained {
         context.validate()?;
         cancel.cancel();

@@ -30,6 +30,18 @@ impl StagedConversations {
         remote: [u8; 32],
         limit: u64,
     ) -> io::Result<Option<ConversationFork>> {
+        self.plan_branch(local, before, remote, limit, None, false)
+    }
+
+    pub(super) fn plan_branch(
+        &self,
+        local: StagedConversations,
+        before: [u8; 32],
+        remote: [u8; 32],
+        limit: u64,
+        title_copy: Option<String>,
+        shared_empty_history: bool,
+    ) -> io::Result<Option<ConversationFork>> {
         let destination = open_records(&local, "portable-validation")?;
         let source = open_records(self, "portable-validation")?;
         if stream::digest(&destination, limit)? != before
@@ -37,7 +49,14 @@ impl StagedConversations {
         {
             return Ok(None);
         }
-        let Some(fork) = stage_fork(&destination, &source, limit)? else {
+        let Some(fork) = stage_fork(
+            &destination,
+            &source,
+            limit,
+            title_copy,
+            shared_empty_history,
+        )?
+        else {
             return Ok(None);
         };
         for entry in source.dir.entries()? {
@@ -112,6 +131,7 @@ pub(super) fn publish(
     before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let identities = identities::for_directory(target)?;
+    identities.check_capacity()?;
     if identities.physical(fork) != fork {
         return Err(io::ErrorKind::AlreadyExists.into());
     }

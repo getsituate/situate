@@ -15,7 +15,9 @@ import { planPaths } from "./pipeline-plan.mjs";
 
 const path = ".github/workflows/deploy-backend.yml";
 const workflow = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const [, verify, publish] = workflow.split(/^ {2}(?:verify|publish|deploy):$/m);
+const [, slots, verify, publish, promote] = workflow.split(
+  /^ {2}(?:slots|verify|publish|promote):$/m,
+);
 const source = "a".repeat(40);
 const imageId = `sha256:${"b".repeat(64)}`;
 const image = "ghcr.io/getsituate/situate-backend";
@@ -102,21 +104,6 @@ const gh = `gh() {
   esac
 }`;
 
-test("only the production deploy step can pass the public analytics token", () => {
-  const [before, delivery] = workflow.split(
-    "      - run: python3 -B infrastructure/backend/deploy.py deploy\n",
-  );
-  assert.doesNotMatch(before, /POSTHOG/);
-  assert.match(
-    delivery,
-    /BACKEND_POSTHOG_ENABLED: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED \}\}/,
-  );
-  assert.match(
-    delivery,
-    /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.BACKEND_POSTHOG_ENABLED == 'true' && vars\.SITUATE_POSTHOG_TOKEN \|\| '' \}\}/,
-  );
-});
-
 test("protected main automatically tests, publishes and deploys in one run", () => {
   assert.match(
     workflow,
@@ -132,7 +119,12 @@ test("protected main automatically tests, publishes and deploys in one run", () 
   );
   assert.match(verify, /packages: read/);
   assert.doesNotMatch(workflow, /rollback/);
-  assert.match(verify, /needs\.plan\.outputs\.needed == 'true'/);
+  assert.match(verify, /needs: slots/);
+  assert.match(
+    verify,
+    /needs\.slots\.result == 'success' && needs\.slots\.outputs\.replace == 'true'/,
+  );
+  assert.match(verify, /VERIFY_OVERLAP: "true"/);
   assert.match(publish, /^ {4}needs: verify$/m);
   assert.match(verify, /&publication_policy[\s\S]*actions\/checkout/);
   assert.match(
@@ -157,6 +149,9 @@ test("protected main automatically tests, publishes and deploys in one run", () 
       action[1],
       /^actions\/(checkout|upload-artifact|download-artifact)@[a-f0-9]{40}$/,
     );
+});
+
+test("backend publication changes select runner checks without app releases", () => {
   for (const mode of ["verify", "release"]) {
     const plan = planPaths([path, "tools/backend-image-publication.test.mjs"], {
       mode,
@@ -167,23 +162,32 @@ test("protected main automatically tests, publishes and deploys in one run", () 
   }
 });
 
-test("initial package creation cannot access or deploy to a host", () => {
-  const inventory = workflow.split("  inventory:\n")[1].split("  plan:\n")[0];
-  const deploy = workflow.split("\n  deploy:\n")[1];
-  for (const job of [inventory, deploy])
-    assert.match(
-      job,
-      /if: >-\s+(?:!cancelled\(\) && )?inputs\.operation != 'prepare-package' &&/,
-    );
-  const gate = verify.split("    runs-on:")[0].replace(/\s+/g, " ");
-  assert.ok(
-    gate.includes(
-      "(needs.plan.result == 'skipped' && github.event_name == 'workflow_dispatch' && " +
-        "inputs.operation == 'prepare-package' && github.repository == 'getsituate/situate' && " +
-        "github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && " +
-        "github.run_attempt == 1 && vars.BACKEND_PACKAGE_SETUP_SHA == github.sha && " +
-        "vars.BACKEND_VOLUME_ID == '' && vars.BACKEND_DEPLOY_ENABLED == '')",
-    ),
+test("only app replacements require verification and publication before promotion", () => {
+  for (const job of [slots, promote]) {
+    assert.match(job, /environment: hosting-production/);
+    assert.doesNotMatch(job, /packages: write/);
+  }
+  assert.match(
+    slots,
+    /github\.event_name == 'push' \|\| inputs\.operation == 'rollout'/,
+  );
+  assert.match(verify, /needs\.slots\.outputs\.image/);
+  assert.match(promote, /needs\.slots\.result == 'success'/);
+  assert.match(
+    promote,
+    /outputs\.replace == 'true' && needs\.verify\.result == 'success' && needs\.publish\.result == 'success'/,
+  );
+  assert.match(
+    promote,
+    /outputs\.replace == 'false' && needs\.verify\.result == 'skipped' && needs\.publish\.result == 'skipped'/,
+  );
+  assert.match(
+    promote,
+    /group: hosting-production\s+cancel-in-progress: false/,
+  );
+  assert.match(
+    promote,
+    /BACKEND_RECEIPT_SHA256: \$\{\{ needs\.publish\.outputs\.receipt \}\}/,
   );
   assert.match(
     publish,
@@ -333,7 +337,6 @@ test(
     const { scratch, output, env } = fixture(t);
     const build = `git() { [[ "$*" == "archive $GITHUB_SHA:services/backend" ]]; }
   bash() { [[ "$*" == "services/backend/docker-smoke.sh --image $TEST_ID" ]] && touch "$RUNNER_TEMP/smoked"; }
-  awk() { printf 'caddy@sha256:%064d' 0; }
   python3() {
     if [[ "$*" == "services/backend/docker-command.py 0 admin" ]]; then
       [[ "$STACK_WORK" == "$RUNNER_TEMP"/situate-sync.* ]] || return 99
@@ -341,8 +344,7 @@ test(
       printf '%s' "$STACK_WORK/admin" > "$RUNNER_TEMP/context"
       return
     fi
-    local expected="-B infrastructure/backend/hosted_smoke.py $TEST_ID"
-    if [[ "$BACKEND_ACTION" == rollout ]]; then expected+=" --previous $PREVIOUS_ID"; fi
+    local expected="-B infrastructure/backend/hosted_smoke.py $TEST_ID --previous $PREVIOUS_ID"
     [[ "$*" == "$expected" ]] || return 99
     touch "$RUNNER_TEMP/hosted"
     printf 'Passed.\\n{"postgres_version_num":170012}\\n'
@@ -356,28 +358,17 @@ test(
       *) return 99;;
     esac
   }`;
-    const first = (action) =>
-      run(
-        "Build, smoke-test and save the image",
-        {
-          ...env,
-          GITHUB_OUTPUT: join(scratch, "first"),
-          TEST_ID: imageId,
-          BACKEND_ACTION: action,
-          PREVIOUS_ID: "",
-        },
-        build,
-      );
-    assert.notEqual(first("rollout").status, 0);
-    assert.notEqual(first("rollback").status, 0);
-    assert.equal(first("bootstrap").status, 0);
-    assert.equal(first("prepare-package").status, 0);
+    const missing = run(
+      "Build, smoke-test and save the image",
+      { ...env, TEST_ID: imageId, PREVIOUS_ID: "" },
+      build,
+    );
+    assert.notEqual(missing.status, 0);
     const built = run(
       "Build, smoke-test and save the image",
       {
         ...env,
         TEST_ID: imageId,
-        BACKEND_ACTION: "rollout",
         PREVIOUS_ID: `sha256:${"e".repeat(64)}`,
       },
       build,

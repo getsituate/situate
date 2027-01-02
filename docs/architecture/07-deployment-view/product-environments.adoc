@@ -31,7 +31,7 @@ Optional service rows describe required boundaries, not an operational service i
 |The endpoint remains outside Situate's product boundary, even on the same device. Native adapters communicate with it; the frontend does not take custody of provider credentials.
 
 |Situate Backend (planned hosted placement)
-|One Rust application packaged as a Docker image. The hosted design places it in a separate container in the existing Situate-operated EU Hetzner environment; see <<synchronization-service-deployment>>.
+|One Rust image per active application slot in the EU Hetzner environment. Both slots use the same PostgreSQL store during an update; see <<synchronization-service-deployment>>.
 |Synchronization exchanges end-to-end encrypted workspace data. Neither service nor operator may decrypt it. The deferred plugin marketplace shares the planned deployment, not synchronization's data or authorization.
 
 |Situate AI Router (optional)
@@ -39,8 +39,8 @@ Optional service rows describe required boundaries, not an operational service i
 |Routes authorized model requests to providers, which may process outside the EU subject to the legal constraints. Authorized plaintext AI processing does not grant general access to stored workspaces or the ability to decrypt synchronized content.
 
 |Direct-release hosting
-|The selected Hetzner host, with Nginx behind Caddy HTTPS.
-|Serves static update metadata and signed application artifacts, not workspace storage or an agent runtime. The former preview hostname redirects to production. See link:{architecture-repository-root}/docs/architecture/index.adoc#immutable-production-host[the target host lifecycle].
+|Caddy on each application host reads from Nginx on the state host (<<blue-green-deployment>>).
+|Serves static update metadata and signed application artifacts. Only the publisher can change the active release.
 |===
 
 The native conversation owner requests model work through link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-model-access[Model Access], an internal host capability.

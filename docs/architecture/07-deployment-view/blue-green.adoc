@@ -1,0 +1,48 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[blue-green-deployment]]
+=== Blue-green application delivery
+
+.Target placement during an application update
+image::{architecture-diagrams-root}/blue-green.svg["A stable load balancer routes public traffic to the current and candidate application hosts. Both read from the same private publication origin and use the same PostgreSQL store on a persistent state host."]
+
+<<adr-0043>> separates public traffic from ownership of the two protected volumes.
+Blue and green describe roles. Start with two prequalified application VMs and alternate their roles. Retire the old application stack, not its VM, so a return can use the same verified host keys. Both VMs incur charges while allocated.
+Application rollouts do not cover loss of the state host.
+The link:{architecture-repository-root}/infrastructure/production/blue-green/README.md[blue-green operations guide] describes setup, activation and the evidence required before resuming publication.
+
+==== Rollout authority
+
+The link:{architecture-repository-root}/.github/workflows/deploy-backend.yml[Deploy backend workflow] on protected `main` handles application switches and origin reloads.
+Public DNS points to the balancer. Publishers connect to the state host over SSH.
+Before opening the operation record, the controller acquires both the website and release locks.
+It holds them through promotion, verification and recording the revision on the state host.
+
+An unresolved operation blocks rollout and publication (<<adr-0020>>, <<adr-0024>>).
+After an operator independently restores and verifies a single serving target and marks the failed operation inactive, only a manual dispatch on current protected `main` can requalify it.
+A missing journal never authorizes automatic activation. Publication requires a matching successful operation.
+
+==== Promotion and recovery
+
+[cols="1,3",options="header"]
+|===
+|Boundary |Condition for proceeding
+|Before admission
+|Verify the revision, image digest, network, serving target, store identity and publication digests. Start one download over IPv4 and one over IPv6.
+|During overlap
+|Confirm the candidate is healthy behind the balancer before withdrawing the predecessor. Resume the IPv4 download after withdrawal and the IPv6 download when the old edge starts draining. Verify both sizes and hashes.
+|Before retirement
+|Allow ordinary requests to finish on the predecessor. Confirm that the candidate is the only healthy target and that public checks still pass. A disconnected event stream must not block synchronization or retirement.
+|Uncertain result
+|Stop further changes. Compare the operation record with actual target membership, health and host identities. Never retry a write just because its response was lost.
+|Return to the predecessor
+|Verify the prior binary against the current database and publication state. Admit it and confirm health before withdrawing the candidate. Keep all newer writes, revocations and releases.
+|===
+
+Continuously exercise the public paths, including authenticated reads and writes, during an isolated rehearsal. Count failed requests, timeouts, truncated transfers and duplicate operations separately from expected SSE reconnects. A successful deployment job alone does not demonstrate uninterrupted service.

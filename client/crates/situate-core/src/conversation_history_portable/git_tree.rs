@@ -457,6 +457,174 @@ fn open_chat(repo: &Repository, oid: Oid) -> io::Result<(String, Option<bool>, H
     Ok((metadata, archive, history))
 }
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn copy_digest(repo: &Repository, id: &str, oid: Oid) -> io::Result<[u8; 32]> {
+    let (metadata, archive, mut history) = open_chat(repo, oid)?;
+    let mut meter = Meter::new(io::sink());
+    let length = u64::from(history.length);
+    write_chat_header(&mut meter, id, &metadata, archive, length)?;
+    if io::copy(&mut history, &mut meter)? != length {
+        return Err(invalid());
+    }
+    Ok(meter.finish().1)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+fn suffix<'a>(
+    repo: &'a Repository,
+    base: Oid,
+    next: Oid,
+) -> io::Result<Option<Lines<History<'a>>>> {
+    let (_, _, mut prefix) = open_chat(repo, base)?;
+    let (_, _, mut history) = open_chat(repo, next)?;
+    let length = u64::from(prefix.length);
+    if history.length <= prefix.length
+        || !super::super::addition::same_prefix(&mut prefix, &mut history, length)?
+    {
+        return Ok(None);
+    }
+    let remaining = u64::from(history.length) - length;
+    Ok(Some(Lines::new(history, remaining)))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn only_renames_since(repo: &Repository, base: Oid, next: Oid) -> io::Result<bool> {
+    let Some(mut lines) = suffix(repo, base, next)? else {
+        return Ok(false);
+    };
+    while let Some(line) = lines.next()? {
+        let entry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        if !super::super::addition::rename_action(&entry) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Keep the continued path selected. The rename receipts keep their original
+// IDs and parents on the sibling path, independent of which peer receives first.
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn join_rename(
+    repo: &Repository,
+    base: Oid,
+    renamed: Oid,
+    continued: Oid,
+) -> io::Result<Option<Oid>> {
+    use crate::conversation_history::{ConversationMetadata, HistoryEntry};
+    let Some(mut actions) = suffix(repo, base, renamed)? else {
+        return Ok(None);
+    };
+    let Some(mut incoming) = suffix(repo, base, continued)? else {
+        return Ok(None);
+    };
+    let metadata = |tree| -> io::Result<ConversationMetadata> {
+        serde_json::from_str(&open_chat(repo, tree)?.0).map_err(|_| invalid())
+    };
+    let mut previous = metadata(base)?;
+    let expected = metadata(renamed)?;
+    let detached = previous.selected_entry_id == expected.selected_entry_id;
+    let mut pages = Pages {
+        repo,
+        tree: builder(repo)?,
+        tail: Vec::new(),
+    };
+    let mut history = open_chat(repo, continued)?.2;
+    io::copy(&mut history, &mut pages)?;
+    let mut included = None;
+    while let Some(line) = actions.next()? {
+        let entry: HistoryEntry = serde_json::from_slice(line).map_err(|_| invalid())?;
+        let action = &entry.data["action"];
+        if !super::super::addition::rename_action(&entry)
+            || ((!detached || included.is_some()) && entry.parent_id != previous.selected_entry_id)
+            || action["expected"] != previous.title
+        {
+            return Ok(None);
+        }
+        previous.title = action["title"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .trim()
+            .to_owned();
+        previous.selected_entry_id = Some(entry.id.clone());
+        let mut found = false;
+        while let Some(other) = incoming.next()? {
+            let item: HistoryEntry = serde_json::from_slice(other).map_err(|_| invalid())?;
+            if item.id == entry.id {
+                if line != other {
+                    return Ok(None);
+                }
+                found = true;
+                break;
+            }
+        }
+        if included.replace(found).is_some_and(|prior| prior != found) {
+            return Ok(None);
+        }
+        if !found {
+            pages.write_all(line)?;
+        }
+    }
+    if (!detached && previous.selected_entry_id != expected.selected_entry_id)
+        || previous.title != expected.title
+    {
+        return Ok(None);
+    }
+    if included == Some(true) {
+        return Ok(Some(continued));
+    }
+    if !pages.tail.is_empty() {
+        pages.seal()?;
+    }
+    let chat = repo.find_tree(continued).map_err(io::Error::other)?;
+    let mut result = repo.treebuilder(Some(&chat)).map_err(io::Error::other)?;
+    subtree(repo, &mut result, "history", &mut pages.tree)?;
+    Ok(Some(result.write().map_err(io::Error::other)?))
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn empty_history(repo: &Repository, chat: Oid) -> io::Result<bool> {
+    Ok(open_chat(repo, chat)?.2.length == 0)
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) fn retains_copy(repo: &Repository, original: Oid, installed: Oid) -> io::Result<bool> {
+    if original == installed {
+        return Ok(true);
+    }
+    use crate::conversation_history::ConversationMetadata;
+    let (old, _, prefix) = open_chat(repo, original)?;
+    let (new, _, history) = open_chat(repo, installed)?;
+    let before: ConversationMetadata = serde_json::from_str(&old).map_err(|_| invalid())?;
+    let after: ConversationMetadata = serde_json::from_str(&new).map_err(|_| invalid())?;
+    if before.id != after.id
+        || before.revision > after.revision
+        || (before.revision == after.revision && old != new)
+        || prefix.length > history.length
+    {
+        return Ok(false);
+    }
+    let length = u64::from(prefix.length);
+    use super::super::addition;
+    let next_length = u64::from(history.length);
+    if addition::same_prefix(prefix, history, length)? {
+        return Ok(true);
+    }
+    if length == next_length {
+        return Ok(false);
+    }
+    let Some((common, start)) = addition::displaced_renames(
+        Lines::new(open_chat(repo, original)?.2, length),
+        Lines::new(open_chat(repo, installed)?.2, next_length),
+        &before,
+    )?
+    else {
+        return Ok(false);
+    };
+    let mut next = open_chat(repo, installed)?.2;
+    io::copy(&mut next.by_ref().take(common), &mut io::sink())?;
+    addition::extends_selected_tip(Lines::new(next, next_length - common), &start, &after, true)
+}
+
 fn open_attachment(repo: &Repository, id: String, oid: Oid) -> io::Result<Attachment> {
     let mut files = entries(repo, oid, 2)?;
     Ok(Attachment {
@@ -482,6 +650,21 @@ impl VerifiedChats {
             .into_iter()
             .flat_map(|chat| chat.references.keys())
             .map(|name| (name.as_str(), self.images[name].oid))
+    }
+
+    pub(crate) fn exclusive_attachments(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.attachments_for(id)
+            .map(|(name, _)| name)
+            .filter(move |name| {
+                !self
+                    .chats
+                    .iter()
+                    .any(|(other, chat)| other != id && chat.references.contains_key(*name))
+            })
+    }
+
+    pub(crate) fn chat_digest(&self, id: &str) -> Option<[u8; 32]> {
+        self.chats.get(id).map(|chat| chat.summary.hash)
     }
 
     pub(crate) fn contains(&self, id: &str) -> bool {

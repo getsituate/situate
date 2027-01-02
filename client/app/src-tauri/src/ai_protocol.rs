@@ -614,16 +614,20 @@ pub(crate) struct Assembler {
     error: Option<String>,
 }
 
-pub(crate) fn provider_error_code(frame: &Value) -> Option<&'static str> {
+pub(crate) fn provider_error_fields(frame: &Value) -> impl Iterator<Item = &str> {
     [
         &frame["response"]["error"]["code"],
         &frame["error"]["code"],
         &frame["code"],
         &frame["error"]["type"],
+        &frame["error"],
     ]
     .into_iter()
     .filter_map(Value::as_str)
-    .find_map(situate_core::diagnostics::provider_code)
+}
+
+pub(crate) fn provider_error_code(frame: &Value) -> Option<&'static str> {
+    provider_error_fields(frame).find_map(situate_core::diagnostics::provider_code)
 }
 
 impl Assembler {

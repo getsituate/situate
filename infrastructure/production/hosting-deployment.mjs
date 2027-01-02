@@ -1,4 +1,4 @@
-import { hostingDigest, revisionPattern } from "./hosting-inputs.mjs";
+import { blueGreenDigest, revisionPattern } from "./hosting-inputs.mjs";
 
 const repo = "getsituate/situate";
 const environment = "hosting-production-operation";
@@ -132,7 +132,18 @@ async function latest(request) {
   return { deployment: previous, status: statuses[0] };
 }
 
-function readiness(record, revision, digest = hostingDigest) {
+const blueGreenTask = "deploy:blue-green";
+
+function trustedOperation({ deployment, status }) {
+  return (
+    deployment.task === blueGreenTask &&
+    deployment.creator?.login === "github-actions[bot]" &&
+    status?.environment === environment &&
+    revisionPattern.test(deployment.sha ?? "")
+  );
+}
+
+function readiness(record, revision, digest = blueGreenDigest) {
   if (!record || record.status?.state === "inactive")
     return { ready: false, reason: "No verified active hosting deployment." };
   const { deployment, status } = record;
@@ -142,10 +153,8 @@ function readiness(record, revision, digest = hostingDigest) {
       reason: "A production hosting operation is unresolved.",
     };
   if (
-    deployment.creator?.login !== "github-actions[bot]" ||
-    status.creator?.login !== "github-actions[bot]" ||
-    status.environment !== environment ||
-    !revisionPattern.test(deployment.sha ?? "")
+    !trustedOperation(record) ||
+    status.creator?.login !== "github-actions[bot]"
   )
     throw new Error("The hosting deployment has no trusted success record.");
   if (digest(deployment.sha) !== digest(revision))
@@ -170,6 +179,8 @@ export async function hostingReadiness({
   const confirmed = await latest(request);
   if (
     confirmed?.deployment.id !== record.deployment.id ||
+    confirmed.deployment.sha !== record.deployment.sha ||
+    !trustedOperation(confirmed) ||
     confirmed.status?.state !== "success" ||
     confirmed.status?.creator?.login !== "github-actions[bot]"
   )
@@ -193,7 +204,7 @@ export async function observeHostingProducer({
   )
     throw new Error("Missing GitHub hosting producer identity.");
   const url = new URL(
-    `https://api.github.com/repos/${repo}/actions/workflows/deploy-hosting.yml/runs`,
+    `https://api.github.com/repos/${repo}/actions/workflows/deploy-backend.yml/runs`,
   );
   url.search = new URLSearchParams({
     branch: "main",
@@ -215,11 +226,11 @@ export async function observeHostingProducer({
     if (!response.ok)
       return {
         kind: "unavailable",
-        reason: `Cannot read Deploy hosting runs (${response.status}).`,
+        reason: `Cannot read Deploy backend runs (${response.status}).`,
       };
     inventory = await response.json();
   } catch {
-    return { kind: "unavailable", reason: "Cannot read Deploy hosting runs." };
+    return { kind: "unavailable", reason: "Cannot read Deploy backend runs." };
   }
   const runs = inventory?.workflow_runs;
   if (
@@ -243,7 +254,7 @@ export async function observeHostingProducer({
     return {
       kind: "unavailable",
       reason:
-        "GitHub returned incomplete or unexpected Deploy hosting run data.",
+        "GitHub returned incomplete or unexpected Deploy backend run data.",
     };
   let latest;
   for (const run of runs) {
@@ -270,7 +281,7 @@ export function deploymentGate({
   revision,
   runId,
   fetchImpl = fetch,
-  digest = hostingDigest,
+  digest,
 }) {
   if (
     typeof token !== "string" ||
@@ -291,7 +302,16 @@ export function deploymentGate({
       throw new Error(
         `Deployment ${record.deployment.id} is unresolved. Inspect Hetzner, the serving hosts and DNS before clearing it manually.`,
       );
-    return readiness(record, revision, digest);
+    if (!record || !trustedOperation(record))
+      throw new Error(
+        "No trusted hosting operation. Verify the deployment history before continuing.",
+      );
+    if (record.status.state === "inactive")
+      return { ready: false, recoveryId: record.deployment.id };
+    return {
+      ...readiness(record, revision, digest),
+      previous: record.deployment.sha,
+    };
   }
   function status(state) {
     return request({
@@ -301,11 +321,19 @@ export function deploymentGate({
   }
   return {
     check,
-    async begin() {
-      await check();
+    async begin(selected) {
+      const current = await check();
+      if (
+        current.ready ||
+        current.previous !== selected.previous ||
+        current.recoveryId !== selected.recoveryId
+      )
+        throw new Error("Hosting changed before opening the deployment.");
+
       const deployment = await request({
         body: {
           ref: revision,
+          task: blueGreenTask,
           environment,
           auto_merge: false,
           required_contexts: [],
@@ -315,6 +343,7 @@ export function deploymentGate({
       if (
         !validDeploymentId(deployment?.id) ||
         deployment.sha !== revision ||
+        deployment.task !== blueGreenTask ||
         deployment.environment !== environment
       )
         throw new Error("GitHub did not confirm the deployment identity.");

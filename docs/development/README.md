@@ -326,9 +326,9 @@ Return to the workflow inputs for the original create or publish operation and e
 
 After inspection, review the exact operation, remote observation and reconciliation digest. Press `y` only to authorize reconciliation of that inspected state. Unsupported or unresolved creation-stage outcomes remain blocked and require stage-specific investigation. The console never retries uncertain external operations automatically. Stopping its local process does not prove that Apple, GitHub or the host cancelled the request.
 
-For workflow runs, Ctrl+r returns to the input/recovery view rather than replaying publication. Preserve journals, generated inputs, stages, transport archives and unresolved locks; follow the [recovery runbook](../../infrastructure/releases/README.md#interrupted-publication) before changing them. Historical artifacts and preparation drafts remain accessible through `R`, then `4`, without continuing the old workflow.
+For workflow runs, Ctrl+r returns to the input/recovery view rather than replaying publication. Preserve journals, generated inputs, stages, transport archives and unresolved locks; follow the [recovery runbook](../../infrastructure/releases/README.md#interrupted-legacy-local-publication) before changing them. Historical artifacts and preparation drafts remain accessible through `R`, then `4`, without continuing the old workflow.
 
-Website deployment is separate from app publication. Use the [production deployment CLI](../../infrastructure/production/README.md#production-services-and-traffic-activation) for website updates; **Build & open website** remains a local preview.
+Website deployment is separate from app publication. Use the [website publication workflow](../../infrastructure/production/immutable/README.md#enable-automatic-website-publication) for website updates; **Build & open website** remains a local preview.
 
 ### Local previews
 

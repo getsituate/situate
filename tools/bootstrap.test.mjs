@@ -293,14 +293,10 @@ function checkWorkflowBootstrap(name, workflow) {
                   /^node tools\/qualification-launch-check\.mjs$/,
                 "verify-hosting.yml: offline":
                   /^node tools\/hosting-checks\.mjs$/,
-                "deploy-backend.yml: inventory":
-                  /^node (?:tools\/wait-for-hosting\.mjs|infrastructure\/backend\/verify-target\.mjs --inventory)$/,
-                "deploy-backend.yml: plan":
-                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py plan)$/,
-                "deploy-backend.yml: deploy":
-                  /^(?:node infrastructure\/backend\/verify-target\.mjs|python3 -B infrastructure\/backend\/deploy\.py deploy)$/,
-                "deploy-hosting.yml: production":
-                  /^node (?:infrastructure\/production\/immutable\/continuous-deploy\.mjs|tools\/wait-for-hosting\.mjs --select)$/,
+                "deploy-backend.yml: slots":
+                  /^node infrastructure\/production\/blue-green\/deliver\.mjs plan$/,
+                "deploy-backend.yml: promote":
+                  /^node infrastructure\/production\/blue-green\/deliver\.mjs promote$/,
                 "publish-macos.yml: publish":
                   /^node tools\/(?:actions-adapter\.mjs [a-z-]+(?: .*)?|wait-for-hosting\.mjs --probe)$/,
                 "release-macos.yml: publish":

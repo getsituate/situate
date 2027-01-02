@@ -389,6 +389,20 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
     }),
   ).toHaveCount(0);
   await expect(message).toHaveValue("");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (Reflect.get(window, "__ipcCalls") as { command: string }[]).filter(
+          (call) => call.command === "ai_check_model_catalog",
+        ),
+      ),
+    )
+    .toEqual([
+      {
+        command: "ai_check_model_catalog",
+        args: { scope: "garden", connectionId: "connection-1" },
+      },
+    ]);
   const beforeDisabledClicks = withoutBackgroundActivity(
     await page.evaluate(() => Reflect.get(window, "__ipcCalls")),
   ).filter(
@@ -459,6 +473,7 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
           "plugin_runtime",
           "plugin_executor",
           "ai_status",
+          "ai_check_model_catalog",
           "ai_settings_load",
           "ai_conversations",
           "ai_conversations_activity",

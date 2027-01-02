@@ -5,11 +5,6 @@ package_reboot_if_required: false
 ssh_pwauth: false
 disable_root: true
 ssh_deletekeys: true
-write_files:
-  - path: /run/situate-enrollment-token
-    owner: root:root
-    permissions: "0600"
-    content: ENROLLMENT_VALUE
 users:
   - name: situate-ops
     groups: [sudo]

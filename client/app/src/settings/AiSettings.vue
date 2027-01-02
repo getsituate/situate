@@ -2,18 +2,28 @@
 import {
   computed,
   defineAsyncComponent,
+  inject,
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
   useId,
 } from "vue";
+import { paneVisibility } from "../layout/pane-visibility";
 import { listenInWindow } from "../window-events";
 import { t, localizeError } from "@situate/localization";
-import { getStatus, refreshModels, type Status } from "../ai/api";
+import {
+  getStatus,
+  listConnections,
+  refreshModels,
+  type Status,
+} from "../ai/api";
 import { useModelCatalog } from "../ai/useModelCatalog";
+import { useCatalogRefresh } from "../ai/useCatalogRefresh";
 import {
   workspaceAiSettings,
+  type ChatEdit,
   type ThinkingLevel,
   type WorkspaceAiSettings,
 } from "../ai/settings";
@@ -57,7 +67,10 @@ function thinkingLabel(level: ThinkingLevel): string {
       return t("settings.ai.thinking.max");
   }
 }
-const props = defineProps<{ workspaceScope?: string }>();
+const props = withDefaults(
+  defineProps<{ workspaceScope?: string; visible?: boolean }>(),
+  { visible: true },
+);
 const emit = defineEmits<{
   saved: [settings: WorkspaceAiSettings];
   connect: [];
@@ -71,49 +84,31 @@ const service = computed(() =>
     : null,
 );
 const status = ref<Status | null>(null);
+const paneVisible = inject(paneVisibility, undefined);
+const visible = computed(() => props.visible && paneVisible?.value !== false);
+useCatalogRefresh(
+  () => (visible.value ? props.workspaceScope : undefined),
+  () => status.value?.config?.connectionId,
+);
 const editingConnection = ref(false);
+const connections = ref<Status[]>([]);
+const connectionsLoading = ref(false);
+const connectionError = ref<unknown>("");
 const refreshingModels = ref(false);
 const refreshError = ref<unknown>("");
-const refreshBlocked = computed(
+const savingService = shallowRef<ReturnType<typeof workspaceAiSettings>>();
+const refreshBusy = computed(
   () =>
-    !status.value?.config ||
+    savingService.value === service.value ||
     refreshingModels.value ||
     service.value?.state.saving ||
     service.value?.state.loading,
 );
-async function discoverModels(): Promise<void> {
-  const scope = props.workspaceScope;
-  if (!scope || refreshBlocked.value) return;
-  const request = ++revision;
-  refreshingModels.value = true;
-  refreshError.value = "";
-  try {
-    const loaded = await refreshModels(
-      scope,
-      status.value?.config?.connectionId,
-    );
-    if (!alive || request !== revision || scope !== props.workspaceScope)
-      return;
-    status.value = loaded;
-    await workspaceAiSettings(scope, loaded.config?.connectionId).refresh();
-    if (alive && request === revision && scope === props.workspaceScope)
-      await refreshWorkspaceChats(scope);
-  } catch (reason) {
-    if (alive && request === revision && scope === props.workspaceScope)
-      refreshError.value = reason;
-  } finally {
-    if (alive && request === revision && scope === props.workspaceScope)
-      refreshingModels.value = false;
-  }
-}
-watch(
-  () => props.workspaceScope,
-  () => {
-    refreshingModels.value = false;
-    refreshError.value = "";
-  },
+const refreshBlocked = computed(
+  () => !status.value?.config || refreshBusy.value || connectionsLoading.value,
 );
 async function connectionsChanged(): Promise<void> {
+  if (stopCatalogListener) return;
   const scope = props.workspaceScope;
   await refresh();
   if (alive && scope && scope === props.workspaceScope) {
@@ -129,43 +124,110 @@ async function connectionsChanged(): Promise<void> {
 const statusError = ref(false);
 let revision = 0;
 let alive = true;
+const listenerReady = ref(false);
 let stopCatalogListener: (() => void) | undefined;
+let refreshPending = false;
+watch(
+  [visible, listenerReady, () => props.workspaceScope],
+  ([shown, ready, scope], [, wasReady, previousScope], cleanup) => {
+    if (!shown || !ready || !scope || stopCatalogListener) return;
+    if (wasReady && scope === previousScope) invalidate(scope);
+    const timer = setInterval(() => {
+      if (!connectionsLoading.value && !refreshBusy.value) invalidate(scope);
+    }, 30_000);
+    cleanup(() => clearInterval(timer));
+  },
+);
+watch(refreshBusy, (busy) => {
+  if (!busy && refreshPending) void refresh();
+});
+function invalidate(scope: string): void {
+  if (scope && scope !== props.workspaceScope) return;
+  if (!alive || !listenerReady.value) return;
+  if (refreshBusy.value) refreshPending = true;
+  else void refresh();
+}
 onMounted(async () => {
   const stop = await listenInWindow<string>(
     "ai-models-changed",
-    ({ payload }) => {
-      if (
-        (!payload || payload === props.workspaceScope) &&
-        !refreshBlocked.value
-      )
-        void refresh();
-    },
+    ({ payload }) => invalidate(payload),
   ).catch(() => undefined);
-  if (alive) stopCatalogListener = stop;
-  else stop?.();
+  if (alive) {
+    stopCatalogListener = stop;
+    listenerReady.value = true;
+  } else stop?.();
 });
 onBeforeUnmount(() => {
   stopCatalogListener?.();
   alive = false;
   revision++;
 });
-async function refresh(): Promise<void> {
+async function refresh(
+  mode: "view" | "discover" | "saved" = "view",
+): Promise<void> {
   const scope = props.workspaceScope;
+  if (!scope || (mode === "discover" && refreshBlocked.value)) return;
   const request = ++revision;
+  const previous = service.value;
+  refreshingModels.value = mode === "discover";
+  if (mode === "discover") {
+    refreshError.value = "";
+    try {
+      await refreshModels(scope, status.value?.config?.connectionId);
+    } catch (reason) {
+      if (request === revision) refreshError.value = reason;
+    }
+    if (request !== revision) return;
+  }
+  const reloadPreferences = mode !== "saved" || refreshPending;
+  refreshPending = false;
+  connectionsLoading.value = true;
+  connectionError.value = "";
+  statusError.value = false;
+  const [selected, items] = await Promise.allSettled([
+    getStatus(scope),
+    listConnections(scope),
+  ]);
+  if (request !== revision) return;
+  connectionsLoading.value = false;
+  if (selected.status === "fulfilled") {
+    status.value = selected.value;
+    if (!selected.value.config && selected.value.reason) {
+      statusError.value = true;
+      connectionError.value = selected.value.reason;
+    }
+  } else {
+    if (mode !== "saved") status.value = null;
+    statusError.value = true;
+    connectionError.value = selected.reason;
+  }
+  if (items.status === "fulfilled") {
+    connections.value = items.value;
+  } else {
+    connections.value = connections.value.map((item) => ({
+      ...item,
+      available: false,
+      reason: "ai.connections.unverified",
+    }));
+    connectionError.value = items.reason;
+  }
+  if (reloadPreferences || previous !== service.value)
+    await service.value?.refresh();
+  if (request === revision) refreshingModels.value = false;
+}
+watch([() => props.workspaceScope, listenerReady], () => {
+  revision++;
+  refreshPending = false;
   refreshingModels.value = false;
+  refreshError.value = "";
+  editingConnection.value = false;
+  connections.value = [];
+  connectionsLoading.value = false;
+  connectionError.value = "";
   status.value = null;
   statusError.value = false;
-  if (!scope) return;
-  try {
-    const loaded = await getStatus(scope);
-    if (!alive || request !== revision) return;
-    status.value = loaded;
-    await service.value?.refresh();
-  } catch {
-    if (request === revision) statusError.value = true;
-  }
-}
-watch(() => props.workspaceScope, refresh, { immediate: true });
+  if (listenerReady.value) void refresh();
+});
 const { catalog, loading, failed, reload } = useModelCatalog(
   () => !!status.value?.config,
 );
@@ -194,6 +256,8 @@ const commentModels = computed(() =>
 const settings = computed(() => service.value?.state.settings);
 const disabled = computed(
   () =>
+    connectionsLoading.value ||
+    statusError.value ||
     !settings.value ||
     !status.value?.available ||
     !!(
@@ -265,23 +329,27 @@ const manualModel = computed(
 );
 const customChat = ref("");
 const customComment = ref("");
-async function save(value: WorkspaceAiSettings): Promise<void> {
+async function save(
+  value: WorkspaceAiSettings,
+  chatEdit?: ChatEdit,
+): Promise<void> {
   const active = service.value;
   if (disabled.value || !active) return;
-  if ((await active.save(value)) && alive && active === service.value) {
-    const scope = props.workspaceScope;
-    if (scope) {
-      try {
-        const loaded = await getStatus(scope);
-        if (alive && active === service.value) status.value = loaded;
-      } catch {
-        if (alive && active === service.value) statusError.value = true;
-      }
-      if (alive && active === service.value) await refreshWorkspaceChats(scope);
-    }
-    if (alive && active === service.value)
-      emit("saved", active.state.settings!);
+  savingService.value = active;
+  const saved = await active.save(value, chatEdit);
+  if (savingService.value === active) savingService.value = undefined;
+  if (!alive || active !== service.value) return;
+  if (!saved) {
+    refreshError.value = "ai.reviewTheCurrentChoiceOrRetrySaving";
+    return;
   }
+  const scope = props.workspaceScope;
+  if (scope) {
+    await refresh("saved");
+    if (!stopCatalogListener && alive && active === service.value)
+      await refreshWorkspaceChats(scope);
+  }
+  if (alive && active === service.value) emit("saved", active.state.settings!);
 }
 async function select(kind: "chat" | "comment", value: string): Promise<void> {
   if (!settings.value || !status.value?.config || !value) return;
@@ -309,7 +377,10 @@ async function select(kind: "chat" | "comment", value: string): Promise<void> {
                 )
               : ("recommended" as const),
         };
-  await save({ ...settings.value, [kind]: choice });
+  await save(
+    { ...settings.value, [kind]: choice },
+    kind === "comment" ? "preserve" : undefined,
+  );
 }
 function selectEvent(kind: "chat" | "comment", event: Event): void {
   const control = event.target as HTMLSelectElement;
@@ -325,7 +396,7 @@ function toggle(
   const control = event.target as HTMLInputElement;
   const checked = control.checked;
   control.checked = settings.value[key];
-  void save({ ...settings.value, [key]: checked });
+  void save({ ...settings.value, [key]: checked }, "preserve");
 }
 function thinking(event: Event): void {
   const control = event.target as HTMLSelectElement;
@@ -333,21 +404,29 @@ function thinking(event: Event): void {
   control.value = thinkingPreference.value;
   if (
     settings.value?.chat &&
+    chatModel.value &&
     (value === "recommended" || levels.value.includes(value))
   )
-    void save({
-      ...settings.value,
-      chat: { ...settings.value.chat, thinking: value },
-    });
+    void save(
+      {
+        ...settings.value,
+        chat: { ...settings.value.chat, thinking: value },
+      },
+      { thinkingFor: chatModel.value },
+    );
 }
 </script>
 <template>
   <div :key="workspaceScope" class="ai-settings">
     <AiConnections
-      v-if="workspaceScope"
-      :key="workspaceScope"
+      v-if="workspaceScope && listenerReady"
       :scope="workspaceScope"
+      :connections="connections"
+      :selected="statusError ? undefined : status?.config?.connectionId"
+      :loading="connectionsLoading"
+      :load-error="connectionError"
       :disabled="service?.state.saving || refreshingModels"
+      @retry="refresh()"
       @changed="connectionsChanged"
       @editing="editingConnection = $event"
     />
@@ -370,7 +449,9 @@ function thinking(event: Event): void {
           variant="ghost"
           size="small"
           type="button"
-          :disabled="service?.state.saving"
+          :disabled="
+            service?.state.saving || refreshingModels || connectionsLoading
+          "
           @click="failed ? reload() : refresh()"
         >
           {{ t("localization.retry") }}
@@ -421,7 +502,7 @@ function thinking(event: Event): void {
               variant="secondary"
               type="button"
               :disabled="refreshBlocked"
-              @click="discoverModels"
+              @click="refresh('discover')"
             >
               {{ t("ai.models.refresh") }}
             </SituateButton>

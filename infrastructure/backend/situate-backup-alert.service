@@ -1,5 +1,5 @@
 [Unit]
-Description=Report a failed Situate backend check or backup
+Description=Report a failed Situate backend backup
 After=network-online.target
 
 [Service]

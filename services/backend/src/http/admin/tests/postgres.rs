@@ -57,6 +57,74 @@ fn account(db: &database::TestDatabase) -> AccountState<Inbox> {
 }
 
 #[test]
+fn overlap_shares_staff_limits_and_report_tokens_but_not_browser_sessions() {
+    let db = database::TestDatabase::new();
+    drop(Store::open(db.url(), true).unwrap());
+    let portal = || {
+        let state = ServiceState::open(
+            LocalAccount {
+                store: Store::open_for_overlap(db.url(), [42; 32]).unwrap(),
+                auth: AccountAuth::new([42; 32]).with_admin_mailbox(Some(EMAIL)),
+                mail: Inbox::default(),
+            },
+            db.url(),
+        )
+        .unwrap();
+        let (_, admin, queue) = fixture(RIGHTS);
+        let portal = data(&state.account.blocking_lock().store, db.url()).unwrap();
+        let app = ingress().protect(super::super::secure(
+            admin.clone(),
+            portal.router,
+            None,
+            Some(state),
+        ));
+        (app, admin, queue)
+    };
+    let (blue, admin, mut queue) = portal();
+    let (green, _, _other_queue) = portal();
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let cookie = login(&blue, &admin, &mut queue).await;
+            assert_eq!(using(&green, "/api/session", &cookie).await.status(), 401);
+            assert_eq!(using(&blue, "/api/session", &cookie).await.status(), 200);
+            let resend = call(&green, request("/api/code"), json!({"email": EMAIL})).await;
+            assert_eq!(resend.status(), 429);
+            assert!(resend.headers().contains_key(header::RETRY_AFTER));
+            check_shared_report_tokens(&blue, &green, &cookie).await;
+        });
+}
+
+async fn check_shared_report_tokens(blue: &Router, green: &Router, cookie: &str) {
+    let manage = |action| {
+        call(
+            blue,
+            request("/api/session").header(header::COOKIE, cookie),
+            action,
+        )
+    };
+    let create = || manage(json!({"action": "createToken"}));
+    let read = |token: &Value| {
+        let header = format!("Bearer {}", token["created"]["secret"].as_str().unwrap());
+        request("/api/reports").header(header::AUTHORIZATION, header)
+    };
+    let token = object(create().await).await;
+    assert_eq!(call(green, read(&token), json!({})).await.status(), 200);
+    object(manage(json!({"action": "revokeToken", "id": token["created"]["id"]})).await).await;
+    assert_eq!(call(green, read(&token), json!({})).await.status(), 401);
+
+    let active = object(create().await).await;
+    for app in [blue, green].into_iter().cycle().take(60) {
+        assert_eq!(call(app, read(&active), json!({})).await.status(), 200);
+    }
+    let limited = call(blue, read(&active), json!({})).await;
+    assert_eq!(limited.status(), 429);
+    assert!(limited.headers().contains_key(header::RETRY_AFTER));
+}
+
+#[test]
 fn readiness_detects_loss_of_only_the_enabled_portal_connection() {
     let db = database::TestDatabase::new();
     let state = account(&db);

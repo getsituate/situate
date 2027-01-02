@@ -1,5 +1,7 @@
 const codes = new Set([
   "native.ai.request.failed",
+  "native.ai.request.refreshFailed",
+  "native.ai.request.refreshUnconfirmed",
   "native.ai.request.connectTimeout",
   "native.ai.request.responseTimeout",
   "native.ai.response.idleTimeout",

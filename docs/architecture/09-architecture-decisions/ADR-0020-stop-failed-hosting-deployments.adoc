@@ -6,7 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted; the start of the production recovery record is refined by <<adr-0023,ADR-0023>>.
+Status:: accepted; the start of the production recovery record is refined by <<adr-0023,ADR-0023>>. See <<blue-green-deployment>> for the current recovery boundary.
 Date:: 2026-11-19
 
 == Context
@@ -25,4 +25,4 @@ This replaces the automated recovery journal from ADR-0019. The volume, publicat
 
 No dedicated runner or separate journal store is required. An interruption can require operator intervention during a service outage. Provider inventory and verified live observations remain authoritative; job logs help identify the failed step but cannot establish that a failed write had no effect.
 
-Retaining a dedicated runner and resumable journal would reduce some manual recovery work, but would add infrastructure and recovery paths to maintain. Use the link:{architecture-repository-root}/infrastructure/production/immutable/README.md#recover-an-interrupted-deployment[manual recovery runbook] instead.
+Retaining a dedicated runner and resumable journal would reduce some manual recovery work, but would add infrastructure and recovery paths to maintain. See the link:{architecture-repository-root}/infrastructure/production/blue-green/README.md#failed-operations-and-return[operator recovery procedure].

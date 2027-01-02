@@ -1,0 +1,19 @@
+digraph deployment {
+  graph [bgcolor="transparent", nodesep=0.55, ranksep=0.55, pad=0.15];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, fillcolor="#eef4fb", color="#507091", margin="0.18,0.12"];
+  edge [color="#49627a", arrowsize=0.7];
+  clients [label="Public clients"];
+  lb [label="Hetzner load balancer\nStable IPv4 and IPv6"];
+  blue [label="Current application VM\nCaddy · gateway · backend"];
+  green [label="Candidate application VM\nCaddy · gateway · backend"];
+  private [label="Authenticated private connections", shape=plaintext, style=""];
+  subgraph cluster_state {
+    label="Persistent state VM"; fontname="Helvetica"; fontsize=13; color="#507091"; margin=16;
+    origin [label="Read-only Nginx origin\nPublication volume", fillcolor="#e7f5ec"];
+    db [label="PostgreSQL and backups\nBackend volume", fillcolor="#e7f5ec"];
+  }
+  clients -> lb;
+  lb -> { blue green };
+  { blue green } -> private;
+  private -> { origin db };
+}

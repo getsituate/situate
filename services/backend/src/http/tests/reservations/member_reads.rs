@@ -72,6 +72,36 @@ async fn verifying(response: Response) {
 }
 
 #[test]
+fn a_warm_member_index_cannot_authorize_a_write_at_an_externally_superseded_tip() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        let (scope, first, _, _) = management::published_copy(&state, &app, &owner, [1; 32]).await;
+        let poll = RecoveryLogRequest::new(scope, Some(first.hash(&scope)), 1, None).unwrap();
+        let response = call_records(&app, Some(&owner), CBOR, poll.encode()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let committed = append_publications(url, scope, first, 2).await;
+        let mut stale = committed.body().clone();
+        stale.operation = [99; 32];
+        let key = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+        let request =
+            PublicationRequest::publish(scope, stale.sign(&scope, &key).unwrap()).unwrap();
+        assert_eq!(
+            publication_reply(&app, &owner, &request).await,
+            EntryReceipt::Rejected(ReservationRejection::StaleState)
+        );
+        let response = call_records(&app, Some(&owner), CBOR, poll.encode()).await;
+        let bytes = to_bytes(response.into_body(), MAX_RECOVERY_LOG_BYTES)
+            .await
+            .unwrap();
+        let page = RecoveryLogPage::decode(poll, &bytes, None).unwrap();
+        assert_eq!(page.tip, committed.hash(&scope));
+        assert_eq!(page.entries, [(committed, None)]);
+    });
+}
+
+#[test]
 fn a_cold_member_page_resumes_without_exposing_a_partial_tip_or_preserving_access() {
     fixture_with_limits(Limits::default(), async |state, url| {
         let app = local_router(state.clone());

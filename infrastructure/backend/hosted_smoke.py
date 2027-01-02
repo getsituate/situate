@@ -2,7 +2,9 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import copy, deepcopy
 from http.client import HTTPSConnection, HTTPException
 from http.cookies import SimpleCookie
 import json
@@ -29,6 +31,7 @@ HOST = ROOT / "infrastructure/backend/host"
 EMAIL = "owner@example.test"
 ADMIN_EMAIL = "staff@example.test"
 SYNC = "sync.getsituate.com"
+READY_FRAME = b"event: ready\ndata: 1\n\n"
 ADMIN = "admin.getsituate.com"
 ADMIN_HEADERS = {"Origin": "https://" + ADMIN, "X-Situate-CSRF": "1", "Content-Type": "application/json"}
 SENDER = "sync@example.test"
@@ -46,6 +49,15 @@ COMPOSE = {
     "edge-ca": ["exec", "-T", "edge", "cat", "/data/caddy/pki/authorities/local/root.crt"],
     "start": [*UP, "--no-deps", "backend", "gateway"],
     "backend-id": ["ps", "--quiet", "--no-trunc", "backend"],
+    "join": [*UP, "--no-deps", "candidate"],
+    "candidate-id": ["ps", "--quiet", "--no-trunc", "candidate"],
+    "candidate-port": ["port", "gateway", "9444"],
+    "end-streams": ["kill", "--signal", "USR1", "backend"],
+    "end-candidate-streams": ["kill", "--signal", "USR1", "candidate"],
+    "withdraw": ["stop", "--timeout", "25", "backend"],
+    "return": ["start", "backend"],
+    "withdraw-candidate": ["stop", "--timeout", "25", "candidate"],
+    "drained": ["ps", "--all", "--status", "exited", "--format", "{{.ExitCode}}", "backend"],
     "postgres-id": ["ps", "--quiet", "--no-trunc", "postgres"],
     "port": ["port", "gateway", "9443"],
     "ca": ["exec", "-T", "gateway", "cat", "/data/caddy/pki/authorities/local/root.crt"],
@@ -494,13 +506,108 @@ class Stack:
                 "Invalid session identity record.")
         return reply
 
+    def configure_overlap(self, image):
+        config = json.loads(self.file.read_text())
+        services = config["services"]
+        services["backend"]["environment"]["SITUATE_SYNC_OVERLAP"] = "v1"
+        candidate = deepcopy(services["backend"])
+        candidate["image"] = image
+        candidate_ip = str(runtime.INGRESS[4])
+        candidate["networks"]["ingress"]["ipv4_address"] = candidate_ip
+        services["candidate"] = candidate
+        services["gateway"]["ports"].append("127.0.0.1::9444")
+        with (self.directory / "Caddyfile").open("a") as out:
+            out.write("""
+https://127.0.0.1:9444 {
+    tls internal
+    @exchange path /v1/sync/records /v1/account/email-code /v1/account/confirm-creation /v1/account/sign-out
+    handle @exchange {
+        reverse_proxy %s:8080 {
+            header_up X-Situate-Source {remote_host}
+        }
+    }
+    handle {
+        respond 404
+    }
+}
+""" % candidate_ip)
+        self.file.write_text(json.dumps(config))
+
+    def overlap(self, image, namespace, session, expected):
+        self.configure_overlap(image)
+        self.replace(self.image)
+        other = copy(self)
+        other.public = False
+        other.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        other.context.load_verify_locations(cadata=self.docker("ca"))
+        address = self.docker("candidate-port")
+        require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "Expected a loopback candidate.")
+        other.port = int(address.split(":")[1])
+
+        def check(stack):
+            require(stack.identity(namespace, session) == expected, "Identity changed during overlap.")
+
+        def during(action, serving):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                change = pool.submit(self.docker, action)
+                check(serving)
+                while not change.done():
+                    time.sleep(0.1)
+                    check(serving)
+                change.result()
+
+        def wait_for(joining, serving):
+            for attempt in range(45):
+                try:
+                    check(joining)
+                    return
+                except (OSError, HTTPException, RuntimeError):
+                    if attempt == 44:
+                        raise
+                    check(serving)
+                    time.sleep(1)
+
+        with closing(self.connection(timeout=10)) as connection:
+            connection.request("GET", "/v1/sync/events", headers=session)
+            stream = connection.getresponse()
+            require(stream.status == 200 and stream.read(len(READY_FRAME)) == READY_FRAME, "Expected open event stream.")
+            during("join", self)
+            require(self.docker("container", self.docker("candidate-id")) == image, "Wrong overlap image.")
+            wait_for(other, self)
+            email = "pair@example.test"
+            challenge = other.account("email-code", {"email": email})
+            device = {"deviceCredential": secrets.token_hex(32), "hostname": "overlap.test"}
+            verified = self.account("verify-code", {**device, **challenge, "email": email, "code": self.mail_code(email)})
+            require(verified["kind"] == "creationRequired", "Previous image could not verify the new challenge.")
+            created = other.account("confirm-creation", {**device, "ticket": verified["ticket"]})
+            second = {"Authorization": "Bearer " + created["bearer"]}
+            require(self.identity(namespace, second) == other.identity(namespace, second),
+                    "The two images disagree about a new device.")
+            self.docker("end-streams")
+            # Read through any queued heartbeats to EOF under the socket deadline.
+            stream.read()
+            check(self)
+            during("withdraw", other)
+            require(self.docker("drained") == "0", "Previous backend failed to drain.")
+            check(other)
+
+        other.request("/v1/account/sign-out", b"", second, 204)
+        during("return", other)
+        wait_for(self, other)
+        self.request("/v1/account/sessions", b"", second, 401)
+        self.docker("end-candidate-streams")
+        check(other)
+        during("withdraw-candidate", self)
+        check(self)
+        self.request("/v1/account/sessions", b"", second, 401)
+
     def events(self, session):
         with closing(self.connection(timeout=30)) as connection:
             connection.request("GET", "/v1/sync/events", headers=session)
             response = connection.getresponse()
             require(response.status == 200 and response.headers.get_content_type() == "text/event-stream",
                     "Expected an authenticated event stream.")
-            for frame in (b"event: ready\ndata: 1\n\n", b": keep-alive\n\n"):
+            for frame in (READY_FRAME, b": keep-alive\n\n"):
                 require(response.read(len(frame)) == frame, "Missing ready event or heartbeat.")
 
 
@@ -569,6 +676,8 @@ def main(browser_check=None):
                 stack.replace(args.previous)
                 require(stack.identity(namespace, session) == identity, "Rollback changed the session identity.")
                 stack.events(session)
+                if os.environ.get("VERIFY_OVERLAP") == "true":
+                    stack.overlap(args.image, namespace, session, identity)
                 if stack.portal:
                     stack.replace(args.image, ADMIN_EMAIL)
                     stack.request("/api/reports", "{}", report_headers, 401, host=ADMIN)

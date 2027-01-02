@@ -69,6 +69,8 @@ vi.mock("../ai/chat", () => ({
     state: { conversations: [], deletedConversationIds: new Set() },
     isLocalDraft: () => false,
     openedTitle: () => undefined,
+    archiveRetries: new Map(),
+    draftsOutsidePage: () => [],
   }),
 }));
 

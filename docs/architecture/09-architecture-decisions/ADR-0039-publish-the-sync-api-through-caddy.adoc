@@ -2,7 +2,7 @@
 = ADR-0039: Publish the synchronization API through Caddy
 :lang: en
 
-Status:: Accepted; amends the access boundary in <<adr-0038>>.
+Status:: Accepted; amends the access boundary in <<adr-0038>>. Update admission amended by <<adr-0044>> for blue-green delivery.
 Date:: 2026-12-21
 
 == Context

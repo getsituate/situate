@@ -218,7 +218,7 @@ async fn records<M: MailDelivery + Send + 'static>(
         {
             operation("copy_deletion_request_code");
             if let Some(source) = &source {
-                source.spend()?;
+                source.spend(store)?;
             }
             require_deployment(store, scope.service)?;
             let deadline = account
@@ -232,7 +232,7 @@ async fn records<M: MailDelivery + Send + 'static>(
         }
         if let Ok(request) = RestartVerificationRequest::decode(&bytes) {
             if let Some(source) = &source {
-                source.spend()?;
+                source.spend(store)?;
             }
             operation(match request {
                 RestartVerificationRequest::Start(_) => "restart_request_code",

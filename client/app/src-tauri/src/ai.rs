@@ -10,7 +10,7 @@ pub(crate) mod plugin_checks_smoke;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use situate_core::ai_storage::{KeyStore, Storage};
+use situate_core::ai_storage::{KeyStore, Storage, connections::CatalogKey};
 use situate_core::{ConversationRecord, ConversationSummary};
 use std::{
     collections::{HashMap, HashSet},
@@ -41,7 +41,9 @@ pub(crate) fn setup_model_metadata(app: &tauri::AppHandle) {
 mod storage_releases;
 
 const NETWORK_ERROR: &str = "native.ai.request.failed";
-const REJECTED: &str = "native.ai.access.rejected";
+pub(crate) const REJECTED: &str = "native.ai.access.rejected";
+const REFRESH_FAILED: &str = "native.ai.request.refreshFailed";
+pub(crate) const REFRESH_UNCONFIRMED: &str = "native.ai.request.refreshUnconfirmed";
 const KEY_ERROR: &str = "native.ai.access.keyStorage";
 #[cfg(any(test, feature = "native-smoke"))]
 const CATALOG: &str = include_str!("../../src/ai/catalog.generated.json");
@@ -116,15 +118,45 @@ enum AuthKind {
     Oauth,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Connection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Older credentials contain the catalog inline. New writes only reference the encrypted cache.
+    #[serde(default, skip_serializing)]
     catalog: Option<discovery::Catalog>,
+    #[serde(
+        default,
+        rename = "catalogKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    catalog_key: Option<CatalogKey>,
     config: Config,
     key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<crate::openai_oauth::Credential>,
+}
+impl Connection {
+    fn encoded(&self) -> Result<Vec<u8>, String> {
+        self.catalog_key.as_ref().ok_or(KEY_ERROR)?;
+        serde_json::to_vec(self).map_err(|_| KEY_ERROR.into())
+    }
+
+    // Journal recovery may replace the credentials without changing the connection ID.
+    fn credential_fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        if let Some(grant) = &self.oauth {
+            hash.update(grant.access.len().to_le_bytes());
+            hash.update(&grant.access);
+            hash.update(&grant.refresh);
+        } else {
+            hash.update(&self.key);
+        }
+        hash.finalize().into()
+    }
+    fn check_renewal(&self) -> Result<(), String> {
+        ConnectionAccess::default().decision(self).admit()
+    }
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,13 +303,78 @@ impl TurnActivity {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AccessIssue {
+    RequestRejected([u8; 32]),
+    PreparationFailed([u8; 32]),
+}
+
+#[derive(Clone, Default)]
+struct ConnectionAccess {
+    issue: Option<AccessIssue>,
+    renewal: std::sync::Weak<()>,
+    // Token rotation invalidates late HTTP responses, not a conversation continuation.
+    generation: u64,
+    continuation_epoch: u64,
+}
+
+enum AccessDecision {
+    Ready,
+    Retryable,
+    Blocked(&'static str),
+}
+
+impl AccessDecision {
+    fn admit(&self) -> Result<(), String> {
+        match self {
+            Self::Blocked(reason) => Err((*reason).into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply(&self, status: &mut Status) {
+        status.available = !matches!(self, Self::Blocked(_));
+        status.reason = match self {
+            Self::Ready => None,
+            Self::Retryable => Some(REFRESH_FAILED.into()),
+            Self::Blocked(reason) => Some((*reason).into()),
+        };
+    }
+}
+
+impl ConnectionAccess {
+    fn decision(&self, connection: &Connection) -> AccessDecision {
+        use crate::openai_oauth::RefreshBlock;
+        use AccessDecision::*;
+        let grant = connection.oauth.as_ref();
+        match grant.and_then(|grant| grant.refresh_block) {
+            Some(RefreshBlock::Rejected) => Blocked(REJECTED),
+            Some(RefreshBlock::Unconfirmed) if self.renewal.upgrade().is_some() => {
+                Blocked("native.ai.request.refreshing")
+            }
+            Some(RefreshBlock::Unconfirmed) => Blocked(REFRESH_UNCONFIRMED),
+            Some(RefreshBlock::Retryable) => Retryable,
+            None if matches!(self.issue, Some(AccessIssue::RequestRejected(id))
+                if id == connection.credential_fingerprint()) =>
+            {
+                Blocked(REJECTED)
+            }
+            None if matches!(self.issue, Some(AccessIssue::PreparationFailed(id))
+                if grant.is_some_and(|grant| grant.expired()) && id == connection.credential_fingerprint()) =>
+            {
+                Retryable
+            }
+            None => Ready,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Ai {
     active: ActiveRuns,
     closing: Mutex<HashSet<String>>,
-    rejected: Mutex<HashSet<(String, String)>>,
-    credential_epochs: Mutex<HashMap<(String, String), u64>>,
-    catalog_refreshes: Mutex<HashSet<(String, String)>>,
+    access: Mutex<HashMap<(String, String), ConnectionAccess>>,
+    catalog_refreshes: Mutex<discovery::RefreshGates>,
     storage_releases: Mutex<HashMap<String, std::sync::Arc<storage_releases::Releases>>>,
     logins: Mutex<HashMap<String, std::sync::Arc<login::Login>>>,
     credential_gates: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
@@ -749,6 +846,17 @@ fn storage(
     recover_storage(&storage, &OsKeys(app.clone()))?;
     Ok(storage)
 }
+pub(crate) fn credential_storage(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<Storage, String> {
+    // Login and renewal write only to the device store. Retaining an iOS write claim
+    // would block status reads holding the session lease needed to finish renewal.
+    let storage = attach_device_store(app, open_workspace_storage(app, location)?)?;
+    recover_storage(&storage, &OsKeys(app.clone()))?;
+    Ok(storage)
+}
+
 pub(crate) fn unrecovered_storage(
     app: &tauri::AppHandle,
     location: &situate_core::workspaces::Location,
@@ -806,22 +914,14 @@ fn workspace_storage(location: &situate_core::workspaces::Location) -> Result<St
     Storage::open(Path::new(&location.handle), &location.id)
 }
 fn load(storage: &Storage, app: &tauri::AppHandle) -> Result<Connection, String> {
-    let bytes = storage
-        .load(&OsKeys(app.clone()))?
-        .ok_or("native.ai.access.required")?;
-    decode_connection(&bytes)
+    load_connection_id(storage, app, None)
 }
 fn load_connection_id(
     storage: &Storage,
     app: &tauri::AppHandle,
     id: Option<&str>,
 ) -> Result<Connection, String> {
-    let bytes = match id {
-        Some(id) => storage.load_connection(&OsKeys(app.clone()), id)?,
-        None => storage.load(&OsKeys(app.clone()))?,
-    }
-    .ok_or("native.ai.access.required")?;
-    decode_connection(&bytes)
+    connections::read(storage, &OsKeys(app.clone()), id)
 }
 fn load_connection_for_use(
     storage: &Storage,
@@ -829,7 +929,9 @@ fn load_connection_for_use(
     id: Option<&str>,
 ) -> Result<Connection, String> {
     storage.upgrade_connection_for_use(&OsKeys(app.clone()), id)?;
-    load_connection_id(storage, app, id)
+    let connection = load_connection_id(storage, app, id)?;
+    connection.check_renewal()?;
+    Ok(connection)
 }
 fn load_conversation(
     storage: &Storage,
@@ -841,12 +943,50 @@ fn load_conversation(
     load_connection_id(storage, app, Some(&record.id))
 }
 impl Ai {
-    fn is_rejected(&self, scope: &str, connection: Option<&str>) -> Result<bool, String> {
+    fn access_state(
+        &self,
+        scope: &str,
+        connection: Option<&str>,
+    ) -> Result<ConnectionAccess, String> {
         Ok(self
-            .rejected
+            .access
             .lock()
             .map_err(|_| NETWORK_ERROR)?
-            .contains(&(scope.into(), connection.unwrap_or_default().into())))
+            .get(&(scope.into(), connection.unwrap_or_default().into()))
+            .cloned()
+            .unwrap_or_default())
+    }
+    fn admit_connection(&self, scope: &str, connection: &Connection) -> Result<(), String> {
+        let access = self.access_state(scope, connection.config.connection_id.as_deref())?;
+        access.decision(connection).admit()
+    }
+    fn connection_status(
+        &self,
+        storage: &Storage,
+        scope: &str,
+        connection: &Connection,
+    ) -> Result<Status, String> {
+        let access = self.access_state(scope, connection.config.connection_id.as_deref())?;
+        Ok(discovery::status(storage, connection, access))
+    }
+    fn reject_request(
+        &self,
+        scope: &str,
+        id: &str,
+        generation: u64,
+        credential: [u8; 32],
+    ) -> Result<bool, String> {
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states.entry((scope.into(), id.into())).or_default();
+        let rejection = AccessIssue::RequestRejected(credential);
+        if state.generation != generation
+            || state.renewal.upgrade().is_some()
+            || state.issue == Some(rejection)
+        {
+            return Ok(false);
+        }
+        state.issue = Some(rejection);
+        Ok(true)
     }
     fn release_operations(
         &self,
@@ -901,40 +1041,41 @@ impl Ai {
         releases.track_failed(access, error);
     }
     pub(crate) fn relocate_setup(&self, old: &str, new: &str) {
-        let mut epochs = self
-            .credential_epochs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
-        epochs.retain(|(scope, _), _| scope != new);
-        rejected.retain(|(scope, _)| scope != new);
-        for ((scope, id), epoch) in std::mem::take(&mut *epochs) {
-            epochs.insert((if scope == old { new.into() } else { scope }, id), epoch);
-        }
-        for (scope, id) in std::mem::take(&mut *rejected) {
-            rejected.insert((if scope == old { new.into() } else { scope }, id));
+        let mut states = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        states.retain(|(scope, _), _| scope != new);
+        for ((scope, id), access) in std::mem::take(&mut *states) {
+            states.insert((if scope == old { new.into() } else { scope }, id), access);
         }
     }
 
     fn continuation_epoch(&self, scope: &str, connection: Option<&str>) -> Result<u64, String> {
-        Ok(self
-            .credential_epochs
-            .lock()
-            .map_err(|_| NETWORK_ERROR)?
-            .get(&(scope.into(), connection.unwrap_or_default().into()))
-            .copied()
-            .unwrap_or(0))
+        Ok(self.access_state(scope, connection)?.continuation_epoch)
     }
     fn clear_rejected(&self, scope: &str, connection: Option<&str>) -> Result<(), String> {
-        let mut epochs = self.credential_epochs.lock().map_err(|_| NETWORK_ERROR)?;
-        let epoch = epochs
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states
             .entry((scope.into(), connection.unwrap_or_default().into()))
             .or_default();
-        *epoch = epoch.checked_add(1).ok_or(NETWORK_ERROR)?;
-        self.rejected
-            .lock()
-            .map_err(|_| NETWORK_ERROR)?
-            .remove(&(scope.into(), connection.unwrap_or_default().into()));
+        state.continuation_epoch = state
+            .continuation_epoch
+            .checked_add(1)
+            .ok_or(NETWORK_ERROR)?;
+        state.generation = state.generation.checked_add(1).ok_or(NETWORK_ERROR)?;
+        state.issue = None;
+        Ok(())
+    }
+    fn model_changed(&self, scope: &str, connection: Option<&str>) -> Result<(), String> {
+        let mut states = self.access.lock().map_err(|_| NETWORK_ERROR)?;
+        let state = states
+            .entry((scope.into(), connection.unwrap_or_default().into()))
+            .or_default();
+        state.continuation_epoch = state
+            .continuation_epoch
+            .checked_add(1)
+            .ok_or(NETWORK_ERROR)?;
+        if matches!(state.issue, Some(AccessIssue::RequestRejected(_))) {
+            state.issue = None;
+        }
         Ok(())
     }
 }
@@ -953,6 +1094,9 @@ fn mutate_preferences<T>(
 fn decode_connection(bytes: &[u8]) -> Result<Connection, String> {
     let connection: Connection =
         serde_json::from_slice(bytes).map_err(|_| "native.ai.access.invalidReconnect")?;
+    if connection.catalog.is_some() && connection.catalog_key.is_some() {
+        return Err("native.ai.access.invalidReconnect".into());
+    }
     validate_credentials(&connection)?;
     Ok(connection)
 }
@@ -1434,7 +1578,13 @@ fn with_connection_mutation<T>(
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .remove(&RunKey::credential_mutation(scope));
+    // A manifest can be published before key cleanup reports a failure.
+    notify_models_changed(app, window, scope);
     result
+}
+
+fn notify_models_changed(app: &tauri::AppHandle, window: &str, scope: &str) {
+    let _ = app.emit_to(window, "ai-models-changed", scope);
 }
 
 #[path = "ai_connections.rs"]
@@ -1465,6 +1615,7 @@ pub async fn ai_save(
             }
             let (config, replacing) = connections::prepare_config(storage, config)?;
             let mut connection = Connection {
+                catalog_key: None,
                 catalog: None,
                 config,
                 key,
@@ -1488,15 +1639,15 @@ pub async fn ai_save(
                 discovery::ensure_unchanged(storage, expected)?;
             }
             discovery::attach(&mut connection, catalog)?;
-            connections::save(storage, &app, &connection, replacing)?;
-            model::initialize(
+            connections::save(
                 storage,
-                &connection.config,
-                &discovery::catalog(&connection),
+                &OsKeys(app.clone()),
+                &app.state::<Ai>(),
+                &scope,
+                &mut connection,
+                replacing,
             )?;
-            app.state::<Ai>()
-                .clear_rejected(&scope, connection.config.connection_id.as_deref())?;
-            Ok(discovery::status(storage, &connection, false))
+            Ok(discovery::setup_status(storage, &connection))
         })
     })
     .await
@@ -1510,7 +1661,7 @@ pub async fn ai_select_model(
     model: String,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_preferences(&app, window.label(), &scope, |storage| {
+        let result = mutate_preferences(&app, window.label(), &scope, |storage| {
             let connection = load(storage, &app)?;
             if model != "recommended" {
                 discovery::catalog(&connection).admits(&model)?;
@@ -1521,11 +1672,12 @@ pub async fn ai_select_model(
                 model,
                 &discovery::catalog(&connection),
             )?;
-            let status = discovery::status(storage, &connection, false);
-            app.state::<Ai>()
-                .clear_rejected(&scope, connection.config.connection_id.as_deref())?;
-            Ok(status)
-        })
+            let state = app.state::<Ai>();
+            state.model_changed(&scope, connection.config.connection_id.as_deref())?;
+            state.connection_status(storage, &scope, &connection)
+        });
+        notify_models_changed(&app, window.label(), &scope);
+        result
     })
     .await
     .map_err(|_| "native.ai.model.saveFailed".to_owned())?
@@ -1759,6 +1911,8 @@ pub async fn ai_conversation_read(
 pub struct InitialConversation {
     draft: String,
     #[serde(default)]
+    recovered_draft: bool,
+    #[serde(default)]
     attachments: Vec<situate_core::attachment::AttachmentRef>,
     #[serde(default)]
     references: Vec<situate_core::conversation_runtime::ContentReference>,
@@ -1782,6 +1936,8 @@ pub async fn ai_create_conversation(
         conversations::retain_stored_conversation(&app, &window, &scope, &authorization, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _admission = admission;
+        #[cfg(any(target_vendor = "apple", windows))]
+        let recovered = initial.as_ref().is_some_and(|input| input.recovered_draft);
         let result = crate::workspaces::with_retained_session(
             &app,
             window.label(),
@@ -1808,6 +1964,14 @@ pub async fn ai_create_conversation(
         #[cfg(any(target_vendor = "apple", windows))]
         if result.is_ok() {
             authorization.note_sync_change();
+            if recovered {
+                crate::sync_account::setup::exchange::runtime::preserved_draft(
+                    &app,
+                    &scope,
+                    &authorization,
+                    id,
+                );
+            }
         }
         result
     })
@@ -1847,12 +2011,8 @@ fn credential_snapshot(
     storage: &Storage,
     connection: &Connection,
     keys: &impl KeyStore,
-) -> Result<Option<CredentialSnapshot>, String> {
+) -> Result<CredentialSnapshot, String> {
     let manifest = storage.connection_manifest()?;
-    #[cfg(test)]
-    if manifest.is_none() {
-        return Ok(None);
-    }
     if storage.has_pending_connection_publication()? {
         return Err("native.ai.storage.publicationPending".into());
     }
@@ -1874,78 +2034,19 @@ fn credential_snapshot(
     let bytes = storage
         .load_captured_connection(keys, &manifest, &record)?
         .ok_or("native.ai.access.required")?;
-    let authenticated = decode_connection(&bytes)?;
-    if serde_json::to_value(&authenticated).map_err(|_| KEY_ERROR)?
-        != serde_json::to_value(connection).map_err(|_| KEY_ERROR)?
-    {
+    if &connections::decode(storage, &bytes, connections::CatalogRead::Optional)? != connection {
         return Err("native.ai.access.changedDuringTurn".into());
     }
-    Ok(Some(CredentialSnapshot { manifest, record }))
+    Ok(CredentialSnapshot { manifest, record })
 }
-#[cfg(test)]
-async fn prepare_refresh<K: KeyStore + Send + 'static>(
-    storage: Storage,
-    connection: Connection,
-    keys: K,
-) -> Result<(Storage, Connection, K, Option<CredentialSnapshot>), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = credential_snapshot(&storage, &connection, &keys)?;
-        Ok((storage, connection, keys, snapshot))
-    })
-    .await
-    .map_err(|_| KEY_ERROR)?
-}
+
 fn save_rotated_credentials(
     storage: &Storage,
     keys: &impl KeyStore,
-    expected: Option<CredentialSnapshot>,
+    expected: &CredentialSnapshot,
     bytes: &[u8],
 ) -> Result<(), String> {
-    #[cfg(test)]
-    if expected.is_none() {
-        return storage.save(keys, bytes);
-    }
-    let expected = expected.ok_or(KEY_ERROR)?;
     storage.refresh_connection(keys, &expected.manifest, &expected.record, bytes)
-}
-#[cfg(test)]
-async fn refresh_connection<K, F, Fut>(
-    storage: Storage,
-    mut connection: Connection,
-    token: CancellationToken,
-    keys: K,
-    refresh: F,
-) -> Result<Connection, String>
-where
-    K: KeyStore + Send + 'static,
-    F: FnOnce(crate::openai_oauth::Credential, CancellationToken) -> Fut,
-    Fut: std::future::Future<Output = Result<crate::openai_oauth::Credential, String>>,
-{
-    if let Some(old) = connection.oauth.clone() {
-        if old.expired() {
-            if token.is_cancelled() {
-                return Err("native.ai.response.stopped".into());
-            }
-            let (storage, authenticated, keys, expected) =
-                prepare_refresh(storage, connection, keys).await?;
-            connection = authenticated;
-            if token.is_cancelled() {
-                return Err("native.ai.response.stopped".into());
-            }
-            // Once sent, refresh may rotate the token. Stop must not discard its response.
-            let credential = refresh(old.clone(), CancellationToken::new()).await?;
-            connection.oauth = Some(credential);
-            let bytes = serde_json::to_vec(&connection).map_err(|_| KEY_ERROR)?;
-            // A successful refresh may rotate the refresh token even if the chat was stopped.
-            tauri::async_runtime::spawn_blocking(move || {
-                save_rotated_credentials(&storage, &keys, expected, &bytes)
-            })
-            .await
-            .map_err(|_| KEY_ERROR)??;
-        }
-        connection.key = connection.oauth.as_ref().ok_or(REJECTED)?.access.clone();
-    }
-    Ok(connection)
 }
 
 fn is_local_network(endpoint: &str) -> Result<bool, String> {
@@ -2002,7 +2103,7 @@ fn model_client() -> Result<reqwest::Client, String> {
 
 type ModelRequest = (Connection, String, String, String, HashMap<String, String>);
 
-async fn rejection_code(mut response: reqwest::Response) -> Option<&'static str> {
+pub(crate) async fn rejection_code(mut response: reqwest::Response) -> Option<&'static str> {
     const LIMIT: usize = 16 * 1024;
     if response
         .content_length()
@@ -2134,8 +2235,9 @@ pub(crate) fn model_error_code(error: &str) -> &'static str {
         "native.ai.protocol.incompleteStream" => "incomplete_stream",
         "native.ai.protocol.invalidData" => "invalid_response",
         "native.ai.response.interrupted" => "interrupted",
-        "native.ai.login.failed" => "token_refresh_failed",
+        "native.ai.login.failed" | REFRESH_FAILED => "token_refresh_failed",
         "native.ai.access.keyStorage"
+        | REFRESH_UNCONFIRMED
         | "native.ai.access.required"
         | "native.ai.access.invalidReconnect" => "credential_unavailable",
         "native.ai.access.rejected" => "permission_denied",
@@ -2299,6 +2401,10 @@ pub(crate) mod tests {
             "draft": "Question", "attachments": [], "references": []
         }))
         .unwrap();
+        assert!(!initial.recovered_draft);
+        let recovered: InitialConversation =
+            serde_json::from_value(json!({"draft":"Notes","recoveredDraft":true})).unwrap();
+        assert!(recovered.recovered_draft);
         assert_eq!(initial.draft, "Question");
         assert!(initial.attachments.is_empty());
         assert!(initial.references.is_empty());
@@ -2408,6 +2514,7 @@ pub(crate) mod tests {
     }
     pub(super) fn connection() -> Connection {
         Connection {
+            catalog_key: None,
             catalog: None,
             config: Config {
                 connection_id: None,
@@ -2492,6 +2599,7 @@ pub(crate) mod tests {
 
     fn browser_connection(expires: u64) -> Connection {
         Connection {
+            catalog_key: None,
             catalog: None,
             config: Config {
                 connection_id: None,
@@ -2510,11 +2618,93 @@ pub(crate) mod tests {
                 client_id: "issued-client".into(),
                 subject: "synthetic-subject".into(),
                 scopes: vec!["chatgpt.tokens.use.direct".into()],
+                refresh_block: None,
             }),
         }
     }
+    #[tokio::test]
+    async fn late_unauthorized_response_does_not_reject_a_renewed_grant() {
+        let state = Ai::default();
+        let access = || state.access_state("garden", Some("work")).unwrap();
+        let original = access();
+        let mut connection = browser_connection(u64::MAX);
+        connection.config.connection_id = Some("work".into());
+        let credential = connection.credential_fingerprint();
+        let connection = state
+            .renew_access("garden", "work", async { Ok(connection) })
+            .await
+            .unwrap();
+        assert!(
+            !state
+                .reject_request("garden", "work", original.generation, credential)
+                .unwrap()
+        );
+        state.admit_connection("garden", &connection).unwrap();
+        assert_eq!(access().continuation_epoch, original.continuation_epoch);
+        assert!(
+            state
+                .reject_request("garden", "work", access().generation, credential)
+                .unwrap()
+        );
+        assert_eq!(
+            state
+                .admit_connection("garden", &connection)
+                .err()
+                .as_deref(),
+            Some(REJECTED)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_is_visible_and_retryable_until_the_next_success() {
+        let state = Ai::default();
+        let (open, id, keys) = renewal_fixture();
+        let storage = open();
+        let _lock = storage.lock_credentials().unwrap();
+        let load = || connections::read(&storage, &keys, Some(&id)).unwrap();
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load(),
+            CancellationToken::new(),
+            keys.clone(),
+            |_, _| async { Err(crate::openai_oauth::ERROR.into()) },
+        )
+        .await;
+        assert_eq!(result.err().as_deref(), Some(REFRESH_FAILED));
+        assert!(
+            state
+                .access_state("one", Some(&id))
+                .unwrap()
+                .issue
+                .is_none()
+        );
+        let status = state.connection_status(&storage, "one", &load()).unwrap();
+        assert!(status.available);
+        assert_eq!(status.reason.as_deref(), Some(REFRESH_FAILED));
+        native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load(),
+            CancellationToken::new(),
+            keys.clone(),
+            |mut grant, _| async move {
+                grant.expires = u64::MAX;
+                grant.refresh_block = None;
+                Ok(grant)
+            },
+        )
+        .await
+        .unwrap();
+        let status = state.connection_status(&storage, "one", &load()).unwrap();
+        assert!(status.available);
+        assert!(status.reason.is_none());
+    }
+
     #[test]
-    fn only_a_pending_token_rotation_keeps_coordinated_access_and_the_credential_lock() {
+    fn only_a_pending_token_rotation_keeps_the_credential_lock() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().canonicalize().unwrap();
         std::fs::create_dir(path.join(".situate")).unwrap();
@@ -2524,47 +2714,85 @@ pub(crate) mod tests {
             (browser_connection(u64::MAX), false),
             (browser_connection(0), true),
         ] {
-            let access = std::sync::Arc::new(());
-            let storage = Storage::open(&path, "one")
-                .unwrap()
-                .with_access_guard(access.clone());
+            let storage = Storage::open(&path, "one").unwrap();
             let lock = storage.lock_credentials().unwrap();
             let pending = native_model::rotation_access(&connection, lock, storage);
-            assert_eq!(
-                std::sync::Arc::strong_count(&access),
-                if rotating { 2 } else { 1 }
-            );
             assert_eq!(contender.lock_credentials().is_err(), rotating);
             drop(pending);
-            assert_eq!(std::sync::Arc::strong_count(&access), 1);
             assert!(contender.lock_credentials().is_ok());
         }
     }
 
+    pub(in crate::ai) enum TestRotation {
+        Authorized,
+        Revoked,
+    }
+
+    impl native_model::RotationScope for TestRotation {
+        fn validate_dispatch(&self) -> Result<(), String> {
+            match self {
+                Self::Authorized => Ok(()),
+                Self::Revoked => Err("native.workspace.session.inactive".into()),
+            }
+        }
+
+        async fn with_storage<T: Send + 'static>(
+            &self,
+            operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+        ) -> Result<T, String> {
+            operation()
+        }
+    }
+
+    fn renewal_fixture() -> (impl Fn() -> Storage, String, TestKeys) {
+        let directory = tempfile::tempdir().unwrap();
+        let device = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join(".situate")).unwrap();
+        let open = move || {
+            Storage::open(&directory.path().canonicalize().unwrap(), "one")
+                .unwrap()
+                .with_device_store(&device.path().canonicalize().unwrap())
+                .unwrap()
+        };
+        let keys = TestKeys::default();
+        let mut connection = browser_connection(0);
+        let id = Storage::new_connection_id();
+        connection.config.connection_id = Some(id.clone());
+        open()
+            .save_connection(
+                &keys,
+                &id,
+                serde_json::to_value(&connection.config).unwrap(),
+                &serde_json::to_vec(&connection).unwrap(),
+                false,
+            )
+            .unwrap();
+        (open, id, keys)
+    }
+
+    fn load_grant(storage: &Storage, keys: &TestKeys, id: &str) -> Connection {
+        decode_connection(&storage.load_connection(keys, id).unwrap().unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn same_workspace_preparations_wait_for_rotated_credentials_while_other_scopes_proceed() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
         let other_directory = tempfile::tempdir().unwrap();
         let other_path = other_directory.path().canonicalize().unwrap();
         std::fs::create_dir(other_path.join(".situate")).unwrap();
-        let keys = TestKeys::default();
-        Storage::open(&path, "one")
-            .unwrap()
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
-        let state = Ai::default();
         let first_token = CancellationToken::new();
         let second_token = CancellationToken::new();
         let (release, response) = tokio::sync::oneshot::channel();
         let (entered, dispatched) = tokio::sync::oneshot::channel();
         let mut first = Box::pin(async {
             let _gate = state.credential_guard("one", &first_token).await?;
-            let storage = Storage::open(&path, "one")?;
+            let storage = open();
             let _lock = storage.lock_credentials()?;
-            let connection = serde_json::from_slice(&storage.load(&keys)?.unwrap()).unwrap();
-            refresh_connection(
+            let connection = load_grant(&storage, &keys, &id);
+            native_model::refresh_with(
+                &TestRotation::Authorized,
+                (&state, "one"),
                 storage,
                 connection,
                 first_token.clone(),
@@ -2586,17 +2814,23 @@ pub(crate) mod tests {
         }
         let mut second = Box::pin(async {
             let _gate = state.credential_guard("one", &second_token).await?;
-            let storage = Storage::open(&path, "one")?;
+            let storage = open();
             let _lock = storage.lock_credentials()?;
-            let connection: Connection =
-                serde_json::from_slice(&storage.load(&keys)?.unwrap()).unwrap();
+            let connection = load_grant(&storage, &keys, &id);
             assert_eq!(
                 connection.oauth.as_ref().unwrap().refresh,
                 "rotated-refresh"
             );
-            refresh_connection(storage, connection, second_token.clone(), keys.clone(), |_, _| async {
-                panic!("Queued preparation must reload the persisted credential without rotating again")
-            }).await
+            native_model::refresh_with(
+                &TestRotation::Authorized,
+                (&state, "one"),
+                storage,
+                connection,
+                second_token.clone(),
+                keys.clone(),
+                |_, _| async { panic!("queued request must reuse the renewed grant") },
+            )
+            .await
         });
         assert!(futures_util::poll!(&mut second).is_pending());
         let other_token = CancellationToken::new();
@@ -2615,16 +2849,16 @@ pub(crate) mod tests {
         assert!(futures_util::poll!(&mut first).is_pending());
         assert!(futures_util::poll!(&mut second).is_pending());
         release.send(()).unwrap();
-        assert_eq!(first.await.unwrap().key, "rotated-access");
-        assert_eq!(second.await.unwrap().key, "rotated-access");
-        let uncoordinated = Storage::open(&path, "one").unwrap();
+        assert_eq!(first.await.unwrap().oauth.unwrap().access, "rotated-access");
+        assert_eq!(
+            second.await.unwrap().oauth.unwrap().access,
+            "rotated-access"
+        );
+        let uncoordinated = open();
         let _external_lock = uncoordinated.lock_credentials().unwrap();
         let _gate = state.credential_guard("one", &second_token).await.unwrap();
         assert_eq!(
-            Storage::open(&path, "one")
-                .unwrap()
-                .lock_credentials()
-                .unwrap_err(),
+            open().lock_credentials().unwrap_err(),
             "native.ai.storage.busy"
         );
     }
@@ -2685,24 +2919,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn refresh_is_persisted_before_access_is_returned_and_fresh_credentials_do_not_refresh() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let keys = TestKeys::default();
-        let stored = Storage::open(&path, "one").unwrap();
-        stored
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let stored = open();
         let lock = stored.lock_credentials().unwrap();
-        assert!(
-            Storage::open(&path, "one")
-                .unwrap()
-                .lock_credentials()
-                .is_err()
-        );
-        let connection = refresh_connection(
+        assert!(open().lock_credentials().is_err());
+        let connection = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             stored,
-            browser_connection(0),
+            load_grant(&open(), &keys, &id),
             CancellationToken::new(),
             keys.clone(),
             |mut old, _| async move {
@@ -2715,18 +2941,20 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(connection.key, "rotated-access");
+        assert_eq!(connection.oauth.unwrap().access, "rotated-access");
         drop(lock);
-        let reopened = Storage::open(&path, "one").unwrap();
+        let reopened = open();
         let _lock = reopened.lock_credentials().unwrap();
-        let data = reopened.load(&keys).unwrap().unwrap();
+        let data = reopened.load_connection(&keys, &id).unwrap().unwrap();
         let connection: Connection = serde_json::from_slice(&data).unwrap();
         assert!(connection.key.is_empty());
         assert_eq!(
             connection.oauth.as_ref().unwrap().refresh,
             "rotated-refresh"
         );
-        let fresh = refresh_connection(
+        let fresh = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             reopened,
             connection,
             CancellationToken::new(),
@@ -2735,25 +2963,22 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(fresh.key, "rotated-access");
+        assert_eq!(fresh.oauth.unwrap().access, "rotated-access");
     }
     #[tokio::test]
     async fn stop_during_rotating_refresh_waits_for_persistence_and_sends_no_chat() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let storage = Storage::open(&path, "one").unwrap();
-        let keys = TestKeys::default();
-        storage
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let storage = open();
         let _lock = storage.lock_credentials().unwrap();
         let stop = CancellationToken::new();
         let (release, response) = tokio::sync::oneshot::channel();
         let (entered, dispatched) = tokio::sync::oneshot::channel();
-        let mut refreshing = Box::pin(refresh_connection(
+        let mut refreshing = Box::pin(native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             storage,
-            browser_connection(0),
+            load_grant(&open(), &keys, &id),
             stop.clone(),
             keys.clone(),
             |mut old, refresh_cancel| async move {
@@ -2774,11 +2999,7 @@ pub(crate) mod tests {
         assert!(futures_util::poll!(&mut refreshing).is_pending());
         release.send(()).unwrap();
         let connection = refreshing.await.unwrap();
-        let data = Storage::open(&path, "one")
-            .unwrap()
-            .load(&keys)
-            .unwrap()
-            .unwrap();
+        let data = open().load_connection(&keys, &id).unwrap().unwrap();
         let saved: Connection = serde_json::from_slice(&data).unwrap();
         assert_eq!(saved.oauth.unwrap().refresh, "rotated-after-stop");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2805,52 +3026,80 @@ pub(crate) mod tests {
     }
     #[tokio::test]
     async fn stop_before_refresh_dispatch_does_not_consume_a_refresh_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
         let stop = CancellationToken::new();
         stop.cancel();
-        let result = refresh_connection(
-            Storage::open(&path, "one").unwrap(),
-            browser_connection(0),
+        let result = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
+            open(),
+            load_grant(&open(), &keys, &id),
             stop,
-            TestKeys::default(),
+            keys.clone(),
             |_, _| async { panic!("cancelled refresh must not dispatch") },
         )
         .await;
-        assert!(result.is_err());
+        assert_eq!(result.err().as_deref(), Some("native.ai.response.stopped"));
+        assert!(
+            load_grant(&open(), &keys, &id)
+                .oauth
+                .unwrap()
+                .refresh_block
+                .is_none()
+        );
     }
+    #[tokio::test]
+    async fn lost_authority_after_preparation_blocks_dispatch_and_leaves_the_marker() {
+        let (open, id, keys) = renewal_fixture();
+        let storage = open();
+        let _lock = storage.lock_credentials().unwrap();
+        let connection = load_grant(&storage, &keys, &id);
+        let result = native_model::refresh_with(
+            &TestRotation::Revoked,
+            (&Ai::default(), "one"),
+            storage,
+            connection,
+            CancellationToken::new(),
+            keys.clone(),
+            |_, _| async { panic!("revoked workspace must not dispatch") },
+        )
+        .await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("native.workspace.session.inactive")
+        );
+        assert_eq!(
+            load_grant(&open(), &keys, &id)
+                .check_renewal()
+                .err()
+                .as_deref(),
+            Some(REFRESH_UNCONFIRMED)
+        );
+    }
+
     #[tokio::test]
     async fn refresh_storage_failure_returns_no_access_and_preserves_previous_encrypted_connection()
     {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap();
-        std::fs::create_dir(path.join(".situate")).unwrap();
-        let storage = Storage::open(&path, "one").unwrap();
-        let keys = TestKeys::default();
-        storage
-            .save(&keys, &serde_json::to_vec(&browser_connection(0)).unwrap())
-            .unwrap();
+        let (open, id, keys) = renewal_fixture();
+        let state = Ai::default();
+        let storage = open();
+        let connection = load_grant(&storage, &keys, &id);
         keys.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-        let error = refresh_connection(
+        let error = native_model::refresh_with(
+            &TestRotation::Authorized,
+            (&state, "one"),
             storage,
-            browser_connection(0),
+            connection,
             CancellationToken::new(),
             keys.clone(),
-            |mut old, _| async move {
-                old.refresh = "rotated".into();
-                Ok(old)
-            },
+            |_, _| async { panic!("failed marker write must prevent dispatch") },
         )
         .await
         .err()
         .unwrap();
         assert_eq!(error, KEY_ERROR);
-        let data = Storage::open(&path, "one")
-            .unwrap()
-            .load(&keys)
-            .unwrap()
-            .unwrap();
+        let data = open().load_connection(&keys, &id).unwrap().unwrap();
         let retained: Connection = serde_json::from_slice(&data).unwrap();
         assert_eq!(retained.oauth.unwrap().refresh, "synthetic-refresh");
     }

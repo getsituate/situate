@@ -32,7 +32,7 @@ export function probeReleaseHost(revision, env, execute = execFileSync) {
       WEBSITE_SSH_IDENTITY: key,
       WEBSITE_SSH_KNOWN_HOSTS: hosts,
     });
-    const command = `grep -Fxq 'source_revision=${revision}' /usr/local/lib/situate/image-provenance && curl -qfsS --noproxy '*' --max-time 10 --connect-to getsituate.com:443:127.0.0.1:24443 -o /dev/null -w '%{http_code}' https://getsituate.com/healthz`;
+    const command = `grep -Fxq 'source_revision=${revision}' /usr/local/lib/situate/blue-green-revision && curl -qfsS --noproxy '*' --max-time 10 --connect-to getsituate.com:443:127.0.0.1:24443 -o /dev/null -w '%{http_code}' https://getsituate.com/healthz`;
     const status = execute(
       "ssh",
       [

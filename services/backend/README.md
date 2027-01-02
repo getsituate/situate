@@ -59,7 +59,7 @@ Logs use route templates and bounded categories rather than raw paths, addresses
 
 After a publication commits, `GET /v1/sync/events` can wake other authorized devices through server-sent events (SSE). The client sends its bearer token in the authorization header, never in the URL. The stream carries no workspace IDs or content. Clients still use `POST /v1/sync/records` to check for changes and transfer data. If the stream is unavailable, the client polls instead.
 
-The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process:
+The [listener registry](src/events.rs) and [HTTP handler](src/http/events.rs) set these limits per backend process by default. In [overlap mode](#replacing-a-hosted-instance), authentication attempts and replacement limits apply across both processes:
 
 | Resource                | Limit                                   |
 | ----------------------- | --------------------------------------- |
@@ -128,7 +128,7 @@ Use a clean checkout with the client dependencies installed and the [pinned depe
 
 Add `--previous "$PREVIOUS_IMAGE_ID"` to the smoke command to check an upgrade and rollback against the same disposable database. Use the full local image ID of a compatible predecessor. The test verifies that the original sync session still works after rollback. With portal routes enabled, it first starts the candidate without the staff mailbox to revoke active tokens. After rollback, it reinstates the candidate and the original mailbox and checks that the old token still fails.
 
-The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. With the reviewed sync-only proxy configuration, omit `--browser`. The smoke test checks that the admin site is unavailable and exercises sync, report submission and the image rollback without configuring a staff mailbox.
+The local HTTPS proxy marks the portal as **Test** even though the browser uses the production hostname. Omit `--browser` to run only the HTTP checks.
 
 ## Running the image with PostgreSQL
 
@@ -146,7 +146,7 @@ By default the backend serves only probes. To enable accounts, sync records, dia
 
 Point `SITUATE_SYNC_HOSTED_FILE` at a private JSON file of at most 64 KiB. Mount it read-only and restrict access to the service user. The file requires these fields:
 
-- `trusted_peer`: Caddy’s direct socket IP, for example `172.30.94.2`. Reserve that address exclusively for Caddy.
+- `trusted_peer`: Caddy’s direct socket IP. The [application stack](../../infrastructure/production/blue-green/app/README.md) uses `127.0.0.1` on a dedicated host. Restrict access to that listener.
 - `allowed_emails`: set `"allowed_emails": "all"` to let anyone with a valid email address request a code, or supply a nonempty array such as `["Owner@example.test"]` to restrict access. Only the domain is case-insensitive. Both modes require email verification. A missing, empty or invalid value stops startup.
 - `smtp`: an object with `host`, numeric `port`, `ca_der_base64` (one DER trust anchor encoded in standard Base64), `sender`, `username` and `password`. Use authenticated implicit TLS, not STARTTLS. Invalid configuration stops startup. Delivery failures never fall back to plaintext or Mailpit.
 
@@ -156,17 +156,25 @@ Each source gets 60 attempts per 60-second window across sign-in, session and ac
 
 After changing `allowed_emails`, stop the old process completely before starting the replacement. This closes existing streams. Removed addresses cannot use outstanding codes, creation tickets or existing sessions, including for records or stream reconnects. Removal does not delete accounts or revoke stored sessions; adding an address back can restore access through a still-valid session.
 
+### Replacing a hosted instance
+
+Without `SITUATE_SYNC_OVERLAP`, the service takes an exclusive PostgreSQL session lock. For a qualified pair of hosted images, set `SITUATE_SYNC_OVERLAP=v1` on **both** instances. Stop any exclusive instance first. Do not pass `--initialize`. Both instances need the same initialized database, code key, normalized email policy and staff mailbox setting. Each needs its own trusted ingress peer. Use a session-preserving database connection and an authenticated, encrypted tunnel between hosts.
+
+The first instance needs permission to create the separate `admission` schema. The service verifies the store, diagnostics and support schemas before joining. It refuses to join if any are missing or incompatible. A third process, a different overlap version or incompatible settings prevent startup. PostgreSQL serializes writes and elects one cleanup worker. Unlogged tables share limits on source requests, staff sign-in attempts, report token reads and listener attempts using keyed tags instead of raw addresses. A PostgreSQL crash can clear these temporary counters. Staff challenges, staff sessions and event streams stay local; staff may need to sign in again after a switch.
+
+Remove the retiring host from new traffic. In overlap mode on Linux, `SIGUSR1` closes event streams while the backend still accepts requests from draining proxies. Use it only with a qualified overlap image. Once the proxies have exited, send the backend `SIGTERM`. It stops accepting connections, closes any remaining event streams and waits for ordinary requests and running workers. Wait for successful process exit before retiring the host. A timeout or forced stop does not confirm whether a pending write committed.
+
 ### Support portal
 
 In hosted mode, the optional private setting `"admin_email": "staff@example.test"` selects one mailbox. Omit the field to disable the portal. A list, wildcard or invalid address prevents startup. Only the domain is case-insensitive. Neither `allowed_emails` nor a sync session grants support access. See the [operator guide](../../infrastructure/backend/README.md) before changing the proxy or enabling access.
 
 The service loads the Vite bundle from `/usr/share/situate-admin`. Only the portal origin at `https://admin.getsituate.com` serves the sign-in page and its assets. The browser posts JSON to the same origin. A code request returns a challenge even for an unlisted address; only the configured mailbox can receive a support code. The six-digit code expires after ten minutes or five failed attempts. Wait at least 60 seconds before requesting another. If the service cannot send a replacement, you can still enter the previous code in the same form until it expires. The portal can send at most two codes per rolling hour, including failed deliveries. Changing the mailbox or restarting the process does not reset that limit. See [mail capacity](../../infrastructure/backend/README.md#grant-or-revoke-access) before selecting a domain.
 
-A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. To revoke all support access, stop the service, remove `admin_email` and restart. Complete this restart on a version that supports report tokens before returning to an older binary. See the [rollback instructions](../../infrastructure/backend/README.md#manage-admin-access).
+A successful sign-in replaces the previous session. The host-only cookie is inaccessible to JavaScript. The session expires after 30 minutes even if the portal stays open. Signing out or restarting the process invalidates it. Signing out does not revoke report tokens. To revoke all support access, [remove the mailbox from both application hosts and restart a token-capable backend](../../infrastructure/backend/README.md#grant-or-revoke-access).
 
 The service checks the session and the required permission on every browser read. A separate read-only connection returns up to 25 reports or accounts per page. Reports older than 30 days are hidden even before cleanup. There is no account link. Account lists mask addresses. Search by full address or account ID for device, session and active copy counts and storage usage. Sessions do not indicate whether a device is online. Staged bytes are part of the total. The portal cannot change accounts, retrieve workspace content or display recovery keys.
 
-Signed-in staff with report access manage their own credentials through `POST /api/session`. An empty object checks the session. The `action` values `listTokens`, `createToken` and `revokeToken` return current token metadata; `revokeToken` requires the token `id`. Only `createToken` returns the new token’s ID and one-time secret in `created.id` and `created.secret`. The server binds the owner to the authenticated staff identity, never to a request field. It stores only the token digest, an opaque owner identifier, ID and timestamps in the independent `support` schema. Initialization and service startup create the schema if absent and reject unexpected layouts.
+Signed-in staff with report access manage their own credentials through `POST /api/session`. An empty object checks the session. The `action` values `listTokens`, `createToken` and `revokeToken` return current token metadata; `revokeToken` requires the token `id`. Only `createToken` returns the new token’s ID and one-time secret in `created.id` and `created.secret`. The server binds the owner to the authenticated staff identity, never to a request field. It stores only the token digest, an opaque owner identifier, ID and timestamps in the independent `support` schema. Initialization and exclusive service startup create the schema if absent and reject unexpected layouts.
 
 The [support CLI](../../infrastructure/backend/README.md#read-bug-reports-from-the-command-line) can use a separate bearer token for `POST /api/reports` (optional `after` cursor) and `POST /api/report` (required `id`). It sends JSON to the portal origin with the same origin and CSRF headers as the browser, without cookies. Tokens cannot access accounts or create a session. Both clients use the same report queries and visibility window.
 
@@ -174,13 +182,13 @@ The [support CLI](../../infrastructure/backend/README.md#read-bug-reports-from-t
 
 `POST /v1/account/diagnostic-reports` accepts up to 64 KiB of JSON without a sign-in. Hosted deployments allow five attempts per source per hour, separately from sign-in limits. The [report format](src/reports.rs) includes a random submission ID, a description (up to 4,000 characters, possibly empty) and structured technical details. HTTP 204 confirms storage. Repeating the same ID and payload returns 204 without another row. Changing the payload under the same ID returns 409. At 10,000 retained reports, new submissions return 429. The sync host has no report read endpoint.
 
-The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
+The service creates the [diagnostics schema](src/diagnostics.sql) on initialization or on first exclusive service startup against a compatible older store. Grant schema creation rights for that startup. The service checks this schema separately and refuses an unexpected layout. Rolling back to a version without reports leaves the table intact.
 
 Treat `diagnostics.reports` as private, untrusted support data. Unlike encrypted workspace copies, reports are readable by the operator. They have no account link and account deletion does not remove them. At startup and once a minute, the service deletes up to 500 reports older than 30 days. Backups have their own retention schedule.
 
 ### Optional PostHog analytics
 
-Hosted mode sends no analytics by default. On the [Situate production host](../../infrastructure/backend/README.md#synchronization-analytics), the deployment workflow manages this setting.
+Hosted mode sends no analytics by default. In production, [configure both application hosts](../../infrastructure/backend/README.md#synchronization-analytics).
 
 For a standalone deployment, add `posthog_token` to the private hosted JSON file, set it to the public project token (`phc_…`) for the intended PostHog EU project and restart the service. A personal API key or malformed token stops startup. Remove the field and restart to disable delivery. Remove it before rolling back to a version that rejects the field.
 
@@ -222,9 +230,9 @@ The service also sweeps up to 64 eligible payloads per pass. It releases ciphert
 
 ## Publishing the image
 
-[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image when backend build inputs change on protected `main`. See [first installation and automatic updates](../../infrastructure/backend/README.md#deploy-and-test) for setup and recovery.
+[Deploy backend](../../.github/workflows/deploy-backend.yml) publishes and deploys a `linux/amd64` image for application rollouts on protected `main`. The same workflow reloads Nginx for origin-only changes without switching application hosts. See [deployment checks](../../infrastructure/backend/README.md#deploy-and-test) and [recovery](../../infrastructure/production/blue-green/README.md#failed-operations-and-return).
 
-Only the publisher gets `packages: write`. If `ghcr.io/getsituate/situate-backend` already exists, grant this repository write access under **Manage Actions access**. Verify the intended package visibility. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
+Only the publisher gets `packages: write`. Grant this repository write access to `ghcr.io/getsituate/situate-backend` under **Manage Actions access**. Verify anonymous pulls by digest on both application hosts. The verification job needs read access to pull the installed image for the [upgrade and rollback rehearsal](../../infrastructure/backend/README.md#ingress-verification).
 
 The workflow builds the portal from the same revision and supplies its HTML, assets and license notices as a separate Docker build context. It runs Cargo checks and tests, then exercises the exact image in Compose and through both Caddy proxies with an isolated TLS relay. The publisher loads the tested archive without checking out or rebuilding the source. It checks the registry manifest and records the source SHA, platform, tested image ID and immutable digest in `backend-image-provenance-<run-id>-1`. This receipt is a workflow record, not a signed attestation.
 

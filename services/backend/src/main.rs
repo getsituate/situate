@@ -141,6 +141,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("local TLS and --allow-local-http require local mail".into());
         }
     }
+    let overlap = match env::var_os("SITUATE_SYNC_OVERLAP") {
+        None => None,
+        Some(version) if version == "v1" && !options.initialize => {
+            let http::Config::Hosted { key, settings } = &http_config else {
+                return Err("SITUATE_SYNC_OVERLAP requires hosted mode".into());
+            };
+            Some(settings.policy(key))
+        }
+        Some(_) => return Err("SITUATE_SYNC_OVERLAP requires v1 and an initialized store".into()),
+    };
     let database_url = database_url()?;
     let limits = options
         .initialize
@@ -161,15 +171,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot bind listener: {error}"))?;
-    let mut store =
-        Store::open_for_service_with_limits(&database_url, limits).map_err(|error| {
-            tracing::error!(
-                event = "store_open_failed",
-                reason = error.diagnostic_code()
-            );
-            format!("cannot open store: {error}")
-        })?;
-    retention::sweep(&mut store);
+    let mut store = match overlap {
+        Some(policy) => Store::open_for_overlap(&database_url, policy),
+        None => Store::open_for_service_with_limits(&database_url, limits),
+    }
+    .map_err(|error| {
+        tracing::error!(
+            event = "store_open_failed",
+            reason = error.diagnostic_code()
+        );
+        format!("cannot open store: {error}")
+    })?;
+    if store.owns_maintenance()? {
+        retention::sweep(&mut store);
+    }
     http::serve(
         listener,
         store,

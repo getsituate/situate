@@ -29,7 +29,6 @@ const pipelineWorkflows = [
   "dependency-monitoring",
   "diagnostics",
   "verify-hosting",
-  "deploy-hosting",
   "sonarcloud",
 ];
 function job(workflow, id) {
@@ -324,17 +323,14 @@ test("workflows use the shared CLI and pinned actions", () => {
         continue;
       assert.match(
         match[1],
-        name === "deploy-hosting" &&
-          match[1].includes("infrastructure/production/")
-          ? /^node infrastructure\/production\/immutable\/continuous-deploy\.mjs$/
-          : name === "deploy-website"
-            ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
-            : name === "verify" && match[1].endsWith(" -IncludeClient")
-              ? /^\.\/tools\/test-windows-arm64\.ps1 -IncludeClient$/
-              : ["verify", "release-macos"].includes(name) &&
-                  match[1].endsWith(".ps1")
-                ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
-                : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
+        name === "deploy-website"
+          ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
+          : name === "verify" && match[1].endsWith(" -IncludeClient")
+            ? /^\.\/tools\/test-windows-arm64\.ps1 -IncludeClient$/
+            : ["verify", "release-macos"].includes(name) &&
+                match[1].endsWith(".ps1")
+              ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
+              : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
       );
     }
     assert.match(workflow, /persist-credentials: false/);
@@ -979,87 +975,52 @@ test("paused releases skip planning and source work", () => {
   }
 });
 
-test("hosting CD uses the provider from the protected production environment", () => {
-  const deploy = read("deploy-hosting");
-  const verify = read("verify-hosting");
-  const production = deploy.split("\n  production:\n")[1];
-  assert.match(production, /environment: hosting-production/);
-  assert.match(production, /vars\.HOSTING_PRODUCTION_ENABLED == 'true'/);
-  assert.match(production, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
-  assert.match(
-    deploy,
-    /^on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:\n {4}inputs:\n/m,
-  );
-  const triggers = deploy.split("\npermissions:")[0];
-  assert.deepEqual(triggers.match(/^ {6}[\w-]+:/gm), [
-    "      backend_ingress:",
-  ]);
-  assert.match(triggers, /^ {8}type: string\n {8}required: false$/m);
-  assert.match(
-    production,
-    /BACKEND_INGRESS_APPROVAL: \$\{\{ inputs\.backend_ingress \}\}/,
-  );
-  assert.match(production, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(production, /github\.event_name == 'workflow_dispatch'/);
-  assert.doesNotMatch(
-    deploy + verify,
-    /setup-terraform|TF_CLOUD_ORGANIZATION|SITUATE_HCP_WORKSPACE_ID|TF_TOKEN_app_terraform_io/,
-  );
-});
-
-test("backend delivery serializes with hosting and verifies the target before delivery", () => {
+test("backend rollout binds promotion to the protected slot plan", () => {
   const workflow = read("deploy-backend");
-  const body = job(workflow, "deploy");
-  assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]/m);
+  const slots = job(workflow, "slots");
+  const promote = job(workflow, "promote");
   assert.doesNotMatch(workflow, /^ {2}(workflow_run|pull_request):|paths:/m);
   assert.match(workflow, /group: backend-delivery\s+cancel-in-progress: false/);
+  assert.match(workflow, /options: \[rollout\]\s+default: rollout/);
   assert.match(
     workflow,
     /BACKEND_ACTION: \$\{\{ inputs.operation \|\| 'rollout' \}\}/,
   );
-  const plan = job(workflow, "plan");
-  assert.match(plan, /needs: inventory/);
-  assert.match(plan, /backend\/deploy\.py plan[\s\S]*verify-target\.mjs/);
-  assert.doesNotMatch(plan, /: write|secrets\.HCLOUD_TOKEN/);
-  const inventory = job(workflow, "inventory");
-  for (const step of [inventory, body]) {
+  for (const step of [slots, promote]) {
+    assert.match(step, /github\.repository == 'getsituate\/situate'/);
     assert.match(step, /github\.ref == 'refs\/heads\/main'/);
-    assert.match(step, /github\.ref_protected/);
+    assert.match(
+      step,
+      /github\.ref_protected && github\.workflow_sha == github\.sha/,
+    );
+    assert.match(step, /github\.run_attempt == 1/);
+    assert.match(step, /vars\.HOSTING_PRODUCTION_ENABLED == 'true'/);
     assert.match(step, /vars\.BACKEND_DEPLOY_ENABLED == 'true'/);
-    assert.match(step, /deployments: read/);
+    assert.match(step, /vars\.BACKEND_VOLUME_ID/);
+    assert.match(step, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
   }
-  assert.match(inventory, /environment: hosting-production/);
-  assert.match(inventory, /verify-target\.mjs --inventory/);
-  assert.deepEqual(inventory.match(/secrets\.\w+/g), ["secrets.HCLOUD_TOKEN"]);
-  assert.doesNotMatch(inventory, /: write|backend\/deploy\.py/);
-  assert.match(body, /needs: \[inventory, plan, verify, publish\]/);
-  assert.match(body, /needs\.plan\.outputs\.needed == 'true'/);
-  assert.match(
-    body,
-    /needs\.verify\.result == 'success' && needs\.publish\.result == 'success'/,
-  );
-  assert.doesNotMatch(body, /'skipped'/);
+  assert.match(slots, /deployments: read/);
+  assert.doesNotMatch(slots, /: write/);
+  assert.match(slots, /blue-green\/deliver\.mjs plan/);
+  assert.match(promote, /needs: \[slots, verify, publish\]/);
+  assert.match(promote, /needs\.slots\.outputs\.needed == 'true'/);
+  assert.match(promote, /deployments: write/);
+  assert.match(promote, /blue-green\/deliver\.mjs promote/);
   for (const field of [
-    "plan.outputs.state",
+    "slots.outputs.binding",
+    "slots.outputs.base",
+    "slots.outputs.replace",
     "verify.outputs.format",
+    "verify.outputs.image_id",
     "publish.outputs.receipt",
     "publish.outputs.image_ref",
   ])
-    assert.ok(body.includes("needs." + field));
-  assert.match(body, /needs\.inventory\.outputs\.binding/);
-  assert.match(body, /environment: backend-production/);
-  assert.doesNotMatch(body, /: write|secrets\.HOSTING_|secrets\.HCLOUD_TOKEN/);
-  for (const step of [body, job(read("deploy-hosting"), "production")]) {
-    assert.match(step, /group: hosting-production\s+cancel-in-progress: false/);
-    assert.match(step, /vars\.BACKEND_VOLUME_ID/);
-  }
-  assert.match(body, /verify-target\.mjs[\s\S]+backend\/deploy\.py/);
+    assert.ok(promote.includes("needs." + field));
 });
 
 test("hosting waiters can read producer runs without production write permissions", () => {
   for (const [workflow, id] of [
     ["deploy-website", "website"],
-    ["deploy-backend", "inventory"],
     ["release-macos", "hosting-ready"],
   ]) {
     const body = job(read(workflow), id);

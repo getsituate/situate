@@ -163,6 +163,15 @@ fn report_tokens_survive_reopening_but_never_cross_staff_identities() {
     db.batch_execute("DROP SCHEMA support CASCADE").unwrap();
     let before = snapshot(&mut db);
     drop(store);
+    assert!(matches!(
+        Store::open_for_overlap(database.url(), [1; 32]),
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(
+        db.query_one("SELECT to_regnamespace('support') IS NULL", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     store = Store::open_for_service(database.url(), false).unwrap();
     let owner = TokenOwner::for_staff(&[1; 32], "first@example.test");
     let other = TokenOwner::for_staff(&[1; 32], "second@example.test");
