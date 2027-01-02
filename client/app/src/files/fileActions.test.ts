@@ -15,6 +15,7 @@ const options = {
   directory: false,
   plus: false,
   writable: true,
+  documentReady: true,
   canCopyAbsolutePath: true,
   live: true,
   mode: "read" as const,

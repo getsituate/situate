@@ -125,6 +125,7 @@ export function fileMenu(options: {
   mode: "read" | "source";
   selected: string;
   documentContext?: boolean;
+  documentReady?: boolean;
   canCopyAbsolutePath?: boolean;
   text?: boolean;
 }): FileMenuEntry[] {
@@ -156,7 +157,11 @@ export function fileMenu(options: {
     if (!options.documentContext) entries.push(history);
     entries.push(null);
   }
-  if (!plus && path && (!options.documentContext || live)) {
+  if (
+    !plus &&
+    path &&
+    (!options.documentContext || (live && options.documentReady))
+  ) {
     entries.push({
       action: "copyRelativePath",
       label: t("files.copyRelativePath"),

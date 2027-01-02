@@ -271,6 +271,19 @@ const tokens = computed(() =>
 const copyStatus = ref<"copied" | "failed">();
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let copyAttempt = 0;
+const documentCopyPath = computed(() => {
+  const current = file.value;
+  if (
+    !live.value ||
+    documentLoading.value ||
+    referenceError.value ||
+    !current?.document ||
+    current.error ||
+    current.outcome?.status === "deleted"
+  )
+    return undefined;
+  return current.path;
+});
 const menuItems = computed(() => {
   const items = fileMenu({
     path: menu.value?.path ?? "",
@@ -281,6 +294,7 @@ const menuItems = computed(() => {
     mode: mode.value,
     selected: menu.value?.documentContext ? documentPath.value : selected.value,
     documentContext: menu.value?.documentContext,
+    documentReady: !!documentCopyPath.value,
     canCopyAbsolutePath: !!absoluteFilePath(
       props.workspaceRoot,
       menu.value?.path ?? "",
@@ -1031,10 +1045,11 @@ async function chooseMenu(
 ): Promise<void> {
   const path = target.path;
   if (command === "copyRelativePath" || command === "copyAbsolutePath") {
+    const currentPath = target.documentContext ? documentCopyPath.value : path;
     const text =
-      command === "copyRelativePath"
-        ? path
-        : absoluteFilePath(props.workspaceRoot, path);
+      currentPath && command === "copyAbsolutePath"
+        ? absoluteFilePath(props.workspaceRoot, currentPath)
+        : currentPath;
     const attempt = ++copyAttempt;
     clearTimeout(copyTimer);
     copyStatus.value = undefined;

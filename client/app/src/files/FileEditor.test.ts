@@ -1092,8 +1092,10 @@ describe("file panes", () => {
           ? "/Documents/Garden notes/Notes/Moved.md"
           : "/Documents/Garden notes/Notes/Moved.txt",
       );
+      const opened = await openMenu(reader, "⟦files.fileActions⟧");
       resolved = {
         ...resolved,
+        path: "Notes/Relocated.md",
         version: { text: "Original, updated", revision: "updated" },
       };
       await pollWorkspace(session);
@@ -1101,6 +1103,11 @@ describe("file panes", () => {
       expect(reader.get<HTMLTextAreaElement>("textarea").element.value).toBe(
         "Original, updated",
       );
+      await opened
+        .findAll("button")
+        .find((item) => item.text() === "⟦files.copyRelativePath⟧")!
+        .trigger("click");
+      expect(writeText).toHaveBeenLastCalledWith("Notes/Relocated.md");
       available = false;
       await pollWorkspace(session);
       await flushPromises();
@@ -1159,6 +1166,13 @@ describe("file panes", () => {
       ),
     );
     expect(reader.find("textarea").exists()).toBe(false);
+    await reader.setProps({ workspaceRoot: "/Documents/Garden notes" });
+    const unavailableMenu = await openMenu(reader, "⟦files.fileActions⟧");
+    expect(unavailableMenu.text()).not.toContain("⟦files.copyRelativePath⟧");
+    expect(unavailableMenu.text()).not.toContain("⟦files.copyAbsolutePath⟧");
+    await unavailableMenu
+      .get('[aria-label="⟦files.closeActions⟧"]')
+      .trigger("click");
     available = true;
     invoke.mockClear();
     await button(reader, "⟦navigation.retry⟧").trigger("click");
