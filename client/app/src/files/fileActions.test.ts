@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  absoluteFilePath,
   actionRequest,
   compareFileEntries,
   containedMenuPosition,
@@ -14,6 +15,8 @@ const options = {
   directory: false,
   plus: false,
   writable: true,
+  documentReady: true,
+  canCopyAbsolutePath: true,
   live: true,
   mode: "read" as const,
   selected: "Notes/Garden.md",
@@ -25,6 +28,9 @@ describe("file action menus", () => {
       "⟦files.read⟧",
       "⟦files.editSource⟧",
       "⟦files.versionHistory⟧",
+      "|",
+      "⟦files.copyRelativePath⟧",
+      "⟦files.copyAbsolutePath⟧",
       "|",
       "⟦files.newFileDetail⟧",
       "⟦files.newFolderDetail⟧",
@@ -65,6 +71,12 @@ describe("file action menus", () => {
       live: false,
       documentContext: true,
     });
+    expect(historical.map((item) => item?.action)).not.toContain(
+      "copyRelativePath",
+    );
+    expect(historical.map((item) => item?.action)).not.toContain(
+      "copyAbsolutePath",
+    );
     expect(historical.find((item) => item?.action === "source")?.label).toBe(
       "⟦files.viewSource⟧",
     );
@@ -106,6 +118,18 @@ describe("file action menus", () => {
         (item) => item?.action === "source",
       ),
     ).toBe(false);
+  });
+});
+
+describe("absolute file paths", () => {
+  it.each([
+    ["/Notes/", "/Notes/Trip ideas/Map.md"],
+    ["C:\\Notes", "C:\\Notes\\Trip ideas\\Map.md"],
+    ["\\\\server\\share\\", "\\\\server\\share\\Trip ideas\\Map.md"],
+    ["Documents — Situate", undefined],
+    [undefined, undefined],
+  ])("joins the workspace root %s with a portable path", (root, expected) => {
+    expect(absoluteFilePath(root, "Trip ideas/Map.md")).toBe(expected);
   });
 });
 

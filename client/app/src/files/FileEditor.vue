@@ -34,6 +34,7 @@ import FileDialog from "./FileDialog.vue";
 import FileActionMenu from "./FileActionMenu.vue";
 import ReceivedDrafts from "./ReceivedDrafts.vue";
 import {
+  absoluteFilePath,
   actionRequest,
   creationFolder,
   duplicatePath,
@@ -94,6 +95,7 @@ import "./files.css";
 const props = defineProps<{
   workspaceId: string;
   workspaceName: string;
+  workspaceRoot?: string;
   pluginId?: string;
   showNavigation?: boolean;
   target?: FilePaneTarget;
@@ -266,6 +268,22 @@ const wordCount = computed(() => markdownWordCount(displayedText.value));
 const tokens = computed(() =>
   highlightSource(displayedText.value, documentPath.value),
 );
+const copyStatus = ref<"copied" | "failed">();
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let copyAttempt = 0;
+const documentCopyPath = computed(() => {
+  const current = file.value;
+  if (
+    !live.value ||
+    documentLoading.value ||
+    referenceError.value ||
+    !current?.document ||
+    current.error ||
+    current.outcome?.status === "deleted"
+  )
+    return undefined;
+  return current.path;
+});
 const menuItems = computed(() => {
   const items = fileMenu({
     path: menu.value?.path ?? "",
@@ -276,6 +294,11 @@ const menuItems = computed(() => {
     mode: mode.value,
     selected: menu.value?.documentContext ? documentPath.value : selected.value,
     documentContext: menu.value?.documentContext,
+    documentReady: !!documentCopyPath.value,
+    canCopyAbsolutePath: !!absoluteFilePath(
+      props.workspaceRoot,
+      menu.value?.path ?? "",
+    ),
     text:
       /\.(?:md|markdown)$/iu.test(menu.value?.path ?? "") ||
       !!session.value.files[menu.value?.path ?? ""]?.document ||
@@ -715,6 +738,8 @@ function reference(): void {
   );
 }
 onBeforeUnmount(() => {
+  copyAttempt++;
+  clearTimeout(copyTimer);
   generation++;
   stopObserving?.();
   resizeObserver?.disconnect();
@@ -1019,6 +1044,31 @@ async function chooseMenu(
   target: { path: string; plus: boolean; documentContext?: boolean },
 ): Promise<void> {
   const path = target.path;
+  if (command === "copyRelativePath" || command === "copyAbsolutePath") {
+    const currentPath = target.documentContext ? documentCopyPath.value : path;
+    const text =
+      currentPath && command === "copyAbsolutePath"
+        ? absoluteFilePath(props.workspaceRoot, currentPath)
+        : currentPath;
+    const attempt = ++copyAttempt;
+    clearTimeout(copyTimer);
+    copyStatus.value = undefined;
+    if (!text) {
+      copyStatus.value = "failed";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      if (attempt !== copyAttempt) return;
+      copyStatus.value = "copied";
+      copyTimer = setTimeout(() => {
+        copyStatus.value = undefined;
+      }, 2000);
+    } catch {
+      if (attempt === copyAttempt) copyStatus.value = "failed";
+    }
+    return;
+  }
   if (command === "deleted") {
     deletedOpen.value = true;
     await refreshDeleted();
@@ -2105,6 +2155,14 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
       </div>
     </div>
 
+    <div aria-live="polite" class="file-copy-status">
+      {{ copyStatus === "copied" ? t("files.pathCopied") : "" }}
+    </div>
+    <ErrorDialog
+      :open="copyStatus === 'failed'"
+      :message="t('files.pathCopyFailed')"
+      @dismiss="copyStatus = undefined"
+    />
     <FileActionMenu
       v-if="menu"
       :key="`${menu.path}:${menu.plus}:${menu.documentContext}`"

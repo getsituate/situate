@@ -81,6 +81,10 @@ describe("anchored file actions", () => {
     key("ArrowDown");
     expect(document.activeElement?.textContent).toBe("⟦files.versionHistory⟧");
     key("ArrowDown");
+    expect(document.activeElement?.textContent).toBe(
+      "⟦files.copyRelativePath⟧",
+    );
+    key("ArrowDown");
     expect(document.activeElement?.textContent).toBe("⟦files.read⟧✓");
     key("Escape");
     expect(document.activeElement).toBe(anchor);
