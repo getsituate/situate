@@ -173,15 +173,22 @@ fn open_stage(parent: &Dir, name: &str, rename: bool) -> io::Result<File> {
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    // The held parent denies rename. Open only its immediate staging directory and allow
-    // a second handle to acquire DELETE without releasing the staged directory identity.
+    // Readers allow the publisher to acquire DELETE. The publisher then pins
+    // the staged directory against competing moves until its rename completes.
+    let (access, share) = if rename {
+        (
+            FILE_GENERIC_READ | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )
+    } else {
+        (
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        )
+    };
     let file = std::fs::OpenOptions::new()
-        .access_mode(if rename {
-            FILE_GENERIC_READ | DELETE
-        } else {
-            FILE_GENERIC_READ
-        })
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .access_mode(access)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(directory_path(parent)?.join(name))?;
     let metadata = file.metadata()?;
@@ -192,11 +199,6 @@ fn open_stage(parent: &Dir, name: &str, rename: bool) -> io::Result<File> {
 }
 
 pub fn publish_workspace_marker(parent: &Dir, name: &str, marker: &Dir) -> io::Result<()> {
-    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
-    };
-
     let source = open_stage(parent, name, true)?;
     if same_file::Handle::from_file(source.try_clone()?)?
         != same_file::Handle::from_file(marker.try_clone()?.into_std_file())?
@@ -204,11 +206,16 @@ pub fn publish_workspace_marker(parent: &Dir, name: &str, marker: &Dir) -> io::R
         return Err(io::Error::other("native.workspace.create.locationChanged"));
     }
 
-    let destination: Vec<u16> = directory_path(parent)?
-        .join(".situate")
-        .as_os_str()
-        .encode_wide()
-        .collect();
+    rename_stage(&source, &directory_path(parent)?.join(".situate"))
+}
+
+fn rename_stage(source: &File, destination: &Path) -> io::Result<()> {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+    };
+
+    let destination: Vec<u16> = destination.as_os_str().encode_wide().collect();
     let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let length = std::mem::size_of_val(destination.as_slice());
     let size = offset + length;
@@ -238,28 +245,37 @@ pub fn publish_workspace_marker(parent: &Dir, name: &str, marker: &Dir) -> io::R
     Ok(())
 }
 
-pub fn publish_history(_marker: &Dir, stage: &str, history_path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let from: Vec<u16> = history_path
-        .with_file_name(stage)
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    let to: Vec<u16> = history_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // Zero flags deliberately omit MOVEFILE_REPLACE_EXISTING. Both buffers are NUL-terminated.
-    if unsafe {
-        windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0)
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+pub fn publish_history(marker: &Dir, stage: &str, history_path: &Path) -> io::Result<()> {
+    publish_history_with_wait(marker, stage, history_path, std::thread::sleep)
 }
+
+fn publish_history_with_wait(
+    marker: &Dir,
+    stage: &str,
+    history_path: &Path,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    let source = open_stage(marker, stage, true)?;
+    // An open file inside the new Git directory can temporarily block its
+    // rename on Windows. Retry only that rename, on the same directory handle.
+    for delay in [10, 20, 40, 80, 160] {
+        match rename_stage(&source, history_path) {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+                    && history_path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                wait(std::time::Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    rename_stage(&source, history_path)
+}
+
 pub fn history_file_for_sync(dir: &Dir, name: &OsStr) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
     use std::os::windows::{
