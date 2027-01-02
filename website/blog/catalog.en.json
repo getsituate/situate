@@ -8,6 +8,15 @@
   },
   "posts": [
     {
+      "slug": "what-i-gave-up-when-i-stopped-copying-and-pasting",
+      "title": "What I Gave Up When I Stopped Copying and Pasting",
+      "author": "marcus-held",
+      "date": "2027-01-02",
+      "cover": "email-clipping",
+      "coverAlt": "Purple scissors cut the latest message from a long email thread.",
+      "description": "When I pasted an email into my AI assistant, I could leave out the rest of the thread. What happens when the assistant fetches the email itself?"
+    },
+    {
       "slug": "i-want-to-be-able-to-stop-using-claude",
       "title": "I Want to Be Able to Stop Using Claude",
       "author": "marcus-held",
