@@ -136,6 +136,7 @@ macro_rules! application_handler {
             crate::localization::localization_update,
             crate::files::files_request,
             crate::external_links::open_web_link,
+            crate::external_links::open_plugin_link,
             crate::diagnostics::diagnostics_register,
             crate::diagnostics::diagnostics_emit,
             crate::diagnostics::diagnostics_release,

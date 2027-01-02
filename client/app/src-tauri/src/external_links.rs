@@ -29,23 +29,68 @@ pub(crate) fn executable_signature(bytes: &[u8]) -> bool {
     .any(|magic| bytes.starts_with(magic))
 }
 
+const OPEN_FAILED: &str = "native.files.external.openFailed";
+
+#[cfg(desktop)]
+async fn open_desktop_link(url: url::Url) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        situate_host::external::open(url.as_str().as_ref())
+    })
+    .await
+    .map_err(|_| OPEN_FAILED.to_string())?
+    .map_err(|_| OPEN_FAILED.to_string())
+}
+
 #[tauri::command]
 pub(crate) async fn open_web_link(href: String) -> Result<(), String> {
     let url = web_url(&href).map_err(|_| "native.files.link.httpOnly".to_string())?;
-    let failed = || "native.files.external.openFailed".to_string();
     #[cfg(desktop)]
     {
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::provider_platform::desktop_browser(url.as_str())
-        })
-        .await
-        .map_err(|_| failed())?
-        .map_err(|_| failed())
+        open_desktop_link(url).await
     }
     #[cfg(mobile)]
     {
         let _ = url;
-        Err(failed())
+        Err(OPEN_FAILED.into())
+    }
+}
+
+fn plugin_url(href: &str) -> Option<url::Url> {
+    if href.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(href).ok()?;
+    if url.scheme().len() == 1 || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    match url.scheme() {
+        "http" | "https" => web_url(href).ok(),
+        "file" | "javascript" | "vbscript" | "data" | "blob" | "about" | "tauri" | "asset"
+        | "shell" | "ms-msdt" | "search-ms" => None,
+        _ => Some(url),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn open_plugin_link(app: tauri::AppHandle, href: String) -> Result<(), String> {
+    let url = plugin_url(&href).ok_or(OPEN_FAILED)?;
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        open_desktop_link(url).await
+    }
+    #[cfg(target_os = "ios")]
+    {
+        use tauri::Manager;
+        app.state::<tauri_plugin_provider_platform::Platform>()
+            .open_plugin_link(url.as_str())
+            .await
+            .map_err(|_| OPEN_FAILED.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, url);
+        Err(OPEN_FAILED.into())
     }
 }
 
@@ -60,6 +105,31 @@ mod tests {
             "https://example.org/docs?q=a%20b#part",
         ] {
             assert_eq!(web_url(href).unwrap().as_str(), href);
+        }
+    }
+
+    #[test]
+    fn plugin_links_preserve_system_targets_but_exclude_local_and_embedded_content() {
+        for href in [
+            "https://example.org/map?q=roses#bed",
+            "mailto:garden@example.org?subject=Garden%20plan",
+            "tel:+15550100",
+            "garden://beds/2",
+        ] {
+            assert_eq!(plugin_url(href).unwrap().as_str(), href);
+        }
+        for href in [
+            "#part",
+            "//example.org",
+            "C:/notes.txt",
+            "file:///tmp/notes.md",
+            "JavaScript:void(0)",
+            "data:text/html,hello",
+            "tauri://localhost/",
+            "https://user:pass@example.org/",
+            "shell:AppsFolder",
+        ] {
+            assert!(plugin_url(href).is_none(), "{href}");
         }
     }
 

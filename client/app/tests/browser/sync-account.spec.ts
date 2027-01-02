@@ -363,6 +363,9 @@ test(
     await expect(features.getByRole("status")).toContainText(
       "You can now sign in from the workspace chooser menu.",
     );
+    const disable = button(page, "Disable on this device");
+    await expect(disable).toBeEnabled();
+    await disable.focus();
     await visual.capture("workspaces.sync-pilot-enabled");
     await page.keyboard.press("Escape");
     await expect(features).not.toBeVisible();
