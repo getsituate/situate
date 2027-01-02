@@ -88,19 +88,20 @@ class WebsiteContentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unresolved'):
             self.publish('retry', lambda: True)
 
-    def test_workspace_download_survives_transfer(self):
-        path = Path('examples/engineering-radar.zip')
-        (self.build / path.parent).mkdir()
-        (self.build / path).write_bytes(b'PK\x03\x04\xff')
-        target = self.root / 'unpacked'
-        delivery.unpack(delivery.package(self.build), target)
-        self.assertEqual((target / path).read_bytes(), (self.build / path).read_bytes())
+    def test_publication_preserves_regular_files_regardless_of_extension(self):
+        assets = {'downloads/sample.zip': b'PK\x03\x04\xff', 'guides/feed.xml': b'<feed/>',
+                  'LICENSE': b'terms', 'assets/data.unknown': b'\x00\xff'}
+        for path, content in assets.items():
+            target = self.build / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        self.assertEqual(self.publish('updated', lambda: True)[-1], {'complete': True})
+        for path, content in assets.items():
+            self.assertEqual((self.site / 'current' / path).read_bytes(), content)
 
-    def test_delivery_excludes_app_paths_and_shell_artifacts(self):
-        for path in ('../other.html', '/root.html', 'releases/current/update.json',
-                     'healthz/index.html', 'server.py', 'robots.txt', 'sitemap.XML',
-                     'guides/other.xml', 'guides/assets/sitemap.xml', 'guides/sitemap.XML',
-                     'examples/draft.zip', 'media/engineering-radar.zip'):
+    def test_delivery_excludes_unsafe_and_reserved_paths(self):
+        for path in ('../other.html', '/root.html', 'assets/../file', 'assets/.env',
+                     'releases/current/update.json', 'healthz/index.html', 'robots.txt', 'system/index.html'):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'static website namespace'):
                 delivery.unpack({'index.html': 'eA==', path: b64encode(b'test').decode()}, self.root / 'unpacked')
         self.assertEqual(website.settled(self.site), self.initial)
@@ -146,8 +147,8 @@ class WebsiteContentTest(unittest.TestCase):
                 self.assertEqual(receipts[-1], {'complete': False})
                 self.assertEqual(website.settled(self.site), self.initial)
 
-    def test_package_rejects_other_xml(self):
-        (self.build / 'other.xml').write_bytes(b'<urlset/>')
+    def test_package_rejects_reserved_paths(self):
+        (self.build / 'robots.txt').write_text('reserved')
         with self.assertRaisesRegex(ValueError, 'static website namespace'):
             delivery.package(self.build)
 
