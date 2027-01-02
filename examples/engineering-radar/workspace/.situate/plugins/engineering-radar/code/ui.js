@@ -50,6 +50,51 @@ function mark(h) {
   );
 }
 
+// A view can unmount while saveDay is still updating the revision. Finish any
+// later edits against the returned snapshot, not the disposed component's props.
+export function dayWriter(busy, write, snapshot, edits, recover) {
+  let pending;
+  function keepDrafts(uncertain = false) {
+    for (const [id, text] of edits) {
+      const saved = snapshot.value.model.state.decisions[id];
+      if (uncertain || saved?.text !== text) recover(id, text);
+    }
+    edits.clear();
+  }
+  function run(patch) {
+    if (busy.value) return Promise.resolve(false);
+    busy.value = true;
+    const revision = snapshot.value?.revision;
+    pending = write(patch)
+      .then((ok) => {
+        // A refresh can bring in changes from another pane. Never authorize
+        // old edits against that pane's revision.
+        if (ok && !patch && revision !== snapshot.value.revision) keepDrafts();
+        return ok;
+      })
+      .finally(() => {
+        busy.value = false;
+      });
+    return pending;
+  }
+
+  async function finishDrafts(failed) {
+    if (failed || (busy.value && !(await pending))) return keepDrafts(true);
+    const decisions = { ...snapshot.value.model.state.decisions };
+    let changed = false;
+    for (const [id, text] of edits) {
+      const saved = decisions[id];
+      if (saved && (saved.status !== "draft" || saved.text === text)) continue;
+      decisions[id] = { status: "draft", text };
+      changed = true;
+    }
+    const uncertain = changed && !(await run({ decisions }));
+    keepDrafts(uncertain);
+  }
+
+  return { run, finishDrafts };
+}
+
 export default function defineUI(host) {
   const { vue, ui, service } = host;
   const { h, ref, shallowRef, nextTick } = vue;
@@ -57,6 +102,40 @@ export default function defineUI(host) {
     Object.entries(pages).map(([id, [, , factory]]) => [id, factory(host)]),
   );
   const css = [styles, todayCss, queueCss, meetingsCss].join("\n");
+  // Keep failed edits available across panes for this plugin session.
+  const recovered = vue.reactive([]);
+  function recovery() {
+    return (
+      recovered.length > 0 &&
+      h("section", { class: "er-panel er-stack", role: "status" }, [
+        h("strong", "Unsaved drafts"),
+        h(
+          "p",
+          "Compare these edits with the saved drafts. Copy any text you want to keep before closing the workspace.",
+        ),
+        ...recovered.map((draft, index) =>
+          h("details", [
+            h("summary", draft.title),
+            h(ui.SituateTextarea, {
+              "aria-label": draft.title,
+              readonly: true,
+              modelValue: draft.text,
+              rows: 5,
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "er-link",
+                onClick: () => recovered.splice(index, 1),
+              },
+              "Discard this copy",
+            ),
+          ]),
+        ),
+      ])
+    );
+  }
   const component = vue.defineComponent({
     inheritAttrs: false,
     setup() {
@@ -114,9 +193,18 @@ export default function defineUI(host) {
               start.value.scrollIntoView({ block: "start" });
           });
       }
-      async function run(patch) {
-        if (busy.value) return false;
-        busy.value = true;
+      const edits = vue.reactive(new Map());
+      const { run, finishDrafts } = dayWriter(
+        busy,
+        write,
+        snapshot,
+        edits,
+        (id, text) => {
+          const item = snapshot.value.model.items.find((row) => row.id === id);
+          recovered.push({ title: item?.title ?? id, text });
+        },
+      );
+      async function write(patch) {
         error.value = "";
         updated.value = false;
         try {
@@ -142,8 +230,6 @@ export default function defineUI(host) {
             ? "Could not confirm the save. Reload the records to check the result."
             : "Couldn’t prepare your day. Check that the morning sources are available.";
           return false;
-        } finally {
-          busy.value = false;
         }
       }
       const reload = () => run();
@@ -160,16 +246,16 @@ export default function defineUI(host) {
       return () => {
         const model = snapshot.value?.model;
         if (!model)
-          return h(
-            "div",
-            { role: "status" },
+          return h("div", { role: "status", class: "er" }, [
+            h("style", css),
+            recovery(),
             error.value
               ? [
                   h("p", error.value),
                   h(ui.SituateButton, { onClick: reload }, () => "Try again"),
                 ]
               : "Preparing the morning…",
-          );
+          ]);
         const counts = {
           queue: model.items.filter(
             ({ id }) =>
@@ -181,6 +267,7 @@ export default function defineUI(host) {
         return h("div", { class: "er" }, [
           h("style", css),
           h("div", { class: "er-wrap" }, [
+            recovery(),
             h("header", { class: "er-head" }, [
               mark(h),
               h("h1", "Engineering Radar"),
@@ -241,6 +328,7 @@ export default function defineUI(host) {
                     selection: selection[id],
                     go,
                     save: run,
+                    ...(id === "queue" ? { edits, finishDrafts } : {}),
                     ...(id === "routine"
                       ? { reload, updated: updated.value }
                       : {}),

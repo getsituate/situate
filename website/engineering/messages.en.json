@@ -70,7 +70,7 @@
   "workspace.try": "Try Alex’s workspace",
   "workspace.heading": "Explore Alex’s setup",
   "workspace.download": "Download Alex’s workspace",
-  "workspace.meta": "ZIP · 247 KB",
+  "workspace.meta": "ZIP · 250 KB",
   "workspace.platforms": "macOS and Windows",
   "workspace.plugins": "What do the seven plugins do?",
   "workspace.inputs": "Five plugins read the simulated service data from files in the download. Engineering Handbook reads the team documents. Engineering Radar combines these sources with the workspace notes to prepare the plan and drafts.",

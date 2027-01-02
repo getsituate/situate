@@ -278,7 +278,8 @@
   }
 }
 @media (scripting: none) and (max-width: 900px) {
-  .header:has(.mobile-menu[open]) {
+  /* Native disclosures expand in flow. Keep their triggers in that flow too. */
+  .header {
     position: relative;
   }
   .header:has(.mobile-menu[open]) .header-inner {

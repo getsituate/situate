@@ -562,6 +562,46 @@ test("show commitments in the relevant drafts and leave only the staging conflic
   assert.match(review.draft, /older clients/);
 });
 
+test("the staging slot and Lisa's promise survive independent edits and reordering", async () => {
+  const { open, records } = await example();
+  const path = "Notes/Checkout launch.md";
+  const [, promise, slot] = records
+    .get(path)
+    .trim()
+    .split(/\r?\n\s*\r?\n/);
+  const privateNote = "Internal only: check with Nora first.";
+  for (const [notes, hasPromise, conflict] of [
+    [slot, false, true],
+    [promise, true, false],
+    [`${slot}\n\n${promise} ${privateNote}`, true, true],
+    [
+      `${promise}\n\n${promise.replace("Thursday", "Friday")}\n\n${slot}`,
+      false,
+      true,
+    ],
+    [`${slot.replace("10:00", "15:30")}\n\n${promise}`, true, false],
+  ]) {
+    records.set(path, notes);
+    const { model } = await open();
+    const mail = model.items.find((item) => item.kind === "email");
+    assert.equal(mail.draft.includes("Thursday afternoon"), hasPromise);
+    if (!hasPromise) assert.match(mail.draft, /check the delivery date/);
+    assert.doesNotMatch(
+      JSON.stringify([mail.draft, mail.evidence]),
+      /staging|Nora|Internal only/,
+    );
+    assert.equal(
+      model.alerts.some(({ id }) => id === "staging"),
+      conflict,
+    );
+    assert.equal(
+      daily(model).at(-1).lines[0].includes("maintenance"),
+      conflict,
+    );
+    assert.equal(model.state.access, false);
+  }
+});
+
 test("standup and today reflect the same staging change and time budget after reopening", async () => {
   const { open, save } = await example();
   const { model, revision } = await open();

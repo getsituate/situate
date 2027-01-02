@@ -1,24 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { queue } from "./workspace/.situate/plugins/engineering-radar/code/queue.js";
+import { dayWriter } from "./workspace/.situate/plugins/engineering-radar/code/ui.js";
 
 // Exercise the component's state and actions without a renderer.
-const component = queue({
-  vue: {
-    defineComponent: (options) => options,
-    compile: () => undefined,
-    watch: () => {},
-    onBeforeUnmount: () => {},
-    reactive: (value) => value,
-    ref: (value) => ({ value }),
-    computed: (get) => Object.defineProperty({}, "value", { get }),
-    nextTick: (callback) => Promise.resolve().then(callback),
-  },
-  ui: {},
-});
+function createQueue(onBeforeUnmount = () => {}) {
+  return queue({
+    vue: {
+      defineComponent: (options) => options,
+      compile: () => undefined,
+      watch: () => {},
+      onBeforeUnmount,
+      reactive: (value) => value,
+      ref: (value) => ({ value }),
+      computed: (get) => Object.defineProperty({}, "value", { get }),
+      nextTick: (callback) => Promise.resolve().then(callback),
+    },
+    ui: {},
+  });
+}
+const component = createQueue();
 
-function inbox() {
+function inbox(view = component) {
   const props = {
+    edits: new Map(),
     model: {
       items: [
         { id: "chat", kind: "slack", priority: 2, draft: "On it." },
@@ -39,7 +44,7 @@ function inbox() {
       return true;
     },
   };
-  return { props, ...component.setup(props) };
+  return { props, ...view.setup(props) };
 }
 
 test("priority and deep links select the right draft without losing edits", async () => {
@@ -55,6 +60,7 @@ test("priority and deep links select the right draft without losing edits", asyn
   await decide("draft");
   choose("chat");
   assert.equal(current.value.text, "");
+  props.edits = new Map();
   assert.equal(component.setup(props).current.value.text, "On it.");
   props.selection = "pr";
   assert.equal(
@@ -156,6 +162,132 @@ test("editing saves the latest draft automatically without sending", async (t) =
     text: "Do we need a retry on timeout?",
   });
   assert.equal(component.setup(props).current.value.text, current.value.text);
+});
+
+test("closing the queue during autosave drains later edits against the saved revision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let close;
+  const { props, edit, choose } = inbox(
+    createQueue((fn) => {
+      close = fn;
+    }),
+  );
+  const first = Promise.withResolvers();
+  const snapshot = { value: { revision: "before", model: props.model } };
+  const writes = [];
+  const writer = dayWriter(
+    { value: false },
+    async ({ decisions }) => {
+      writes.push(decisions);
+      if (writes.length === 1) await first.promise;
+      snapshot.value = { revision: "saved", model: { state: { decisions } } };
+      return true;
+    },
+    snapshot,
+    props.edits,
+    assert.fail,
+  );
+  props.save = writer.run;
+  props.finishDrafts = writer.finishDrafts;
+  edit("Initial review");
+  t.mock.timers.tick(450);
+  props.busy = true;
+  edit("Revised review");
+  choose("mail");
+  edit("Latest reply");
+  const drained = close();
+  assert.equal(writes.length, 1);
+  first.resolve();
+  await drained;
+  t.mock.timers.tick(500);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(snapshot.value.model.state.decisions, {
+    pr: { status: "draft", text: "Revised review" },
+    mail: { status: "draft", text: "Latest reply" },
+  });
+});
+
+test("closing keeps edits available when a save fails or another pane has posted the review", async () => {
+  for (const outcome of [
+    "first failed",
+    "follow-up failed",
+    "posted",
+    "refresh",
+  ]) {
+    const first = Promise.withResolvers();
+    const snapshot = {
+      value: { revision: "before", model: { state: { decisions: {} } } },
+    };
+    const edits = new Map([["pr", "Latest draft"]]);
+    const copies = [];
+    let writes = 0;
+    const writer = dayWriter(
+      { value: false },
+      async (patch) => {
+        if (patch) writes++;
+        await first.promise;
+        if (outcome === "first failed" || writes > 1) return false;
+        const pr =
+          outcome === "posted"
+            ? { status: "sent", text: "Posted" }
+            : { status: "draft", text: "Other version" };
+        snapshot.value = {
+          revision: "after",
+          model: { state: { decisions: { pr } } },
+        };
+        return true;
+      },
+      snapshot,
+      edits,
+      (id, text) => copies.push([id, text]),
+    );
+    const saving = writer.run(
+      outcome === "refresh" ? undefined : { decisions: {} },
+    );
+    const closing = writer.finishDrafts(false);
+    first.resolve();
+    await Promise.all([saving, closing]);
+    assert.equal(
+      writes,
+      outcome === "refresh" ? 0 : outcome === "follow-up failed" ? 2 : 1,
+    );
+    assert.deepEqual(copies, [["pr", "Latest draft"]]);
+    assert.equal(edits.size, 0);
+  }
+});
+
+test("losing the acknowledgement cannot discard a revert to the old text", async () => {
+  const { props } = inbox();
+  props.model.state.decisions.pr = { status: "draft", text: "Original" };
+  const recovered = [];
+  const writer = dayWriter(
+    { value: false },
+    async () => false,
+    { value: { model: props.model } },
+    props.edits,
+    (id, text) => recovered.push([id, text]),
+  );
+  const saving = writer.run({
+    decisions: { pr: { status: "draft", text: "Revision" } },
+  });
+  props.edits.set("pr", "Original");
+  await Promise.all([saving, writer.finishDrafts(false)]);
+  assert.deepEqual(recovered, [["pr", "Original"]]);
+});
+
+test("a failed edit remains available on close without another save", async () => {
+  const { props } = inbox();
+  const recovered = [];
+  props.edits.set("mail", "Keep this");
+  const writer = dayWriter(
+    { value: false },
+    assert.fail,
+    { value: { model: props.model } },
+    props.edits,
+    (id, text) => recovered.push([id, text]),
+  );
+  await writer.finishDrafts(true);
+  assert.deepEqual(recovered, [["mail", "Keep this"]]);
 });
 
 test("posts, replies and dismissals retain text and other decisions", async () => {

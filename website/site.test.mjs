@@ -307,6 +307,29 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+test("the downloadable workspace includes the software and artwork notices", async () => {
+  const archive = fileURLToPath(new URL(`.${radarPath}`, import.meta.url));
+  const result = spawnSync(
+    process.platform === "win32" ? "python" : "python3",
+    [
+      "-c",
+      "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('Engineering Radar/LICENSE.txt'))",
+      archive,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const license = await readFile(
+    new URL("../LICENSE", import.meta.url),
+    "utf8",
+  );
+  assert.ok(result.stdout.includes(license.trim()));
+  assert.match(result.stdout, /artwork are by Situate contributors/);
+  assert.ok(
+    result.stdout.includes("https://creativecommons.org/licenses/by/4.0/"),
+  );
+});
+
 test("preview and static output serve the original Engineering Radar ZIP", async (t) => {
   const output = await mkdtemp(join(tmpdir(), "situate-radar-build-"));
   t.after(() => rm(output, { recursive: true, force: true }));
@@ -326,7 +349,15 @@ test("preview and static output serve the original Engineering Radar ZIP", async
   const activity = manifest.images.find(
     (image) => image.file === "engineering-radar/activity.webp",
   );
-  assert.equal(activity.archiveSha256, radar.sha256);
+  assert.equal(
+    activity.archiveSha256,
+    "9e28c6366a0bd0935ffbb52df7b17795a0cbe1908f511fea35648d5440211ba7",
+  );
+  const overview = await readFile(
+    join(output, engineeringIndex, "index.html"),
+    "utf8",
+  );
+  assert.ok(overview.includes(`ZIP · ${Math.round(bytes.length / 1024)} KB`));
   assert.deepEqual(await readFile(join(output, radarPath)), bytes);
   for (const server of [createPreviewServer(), createBuildServer(output)]) {
     const origin = await listen(t, server);

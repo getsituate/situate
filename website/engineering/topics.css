@@ -255,8 +255,11 @@
   }
 }
 @media (scripting: none) and (width < 70rem) {
-  .eng-nav:has(.eng-picker[open]) {
+  .eng-nav {
     position: static;
+  }
+  :root {
+    scroll-padding-top: calc(var(--header) + 1rem);
   }
   .eng-inner:has(.eng-picker[open]) {
     display: grid;

@@ -100,6 +100,8 @@ export function queue({ vue, ui }) {
       busy: Boolean,
       go: Function,
       save: Function,
+      edits: Map,
+      finishDrafts: Function,
     },
     components: {
       SenderAvatar,
@@ -107,7 +109,8 @@ export function queue({ vue, ui }) {
       SituateIcon: ui.SituateIcon,
     },
     setup(props) {
-      const edits = vue.reactive(new Map());
+      const edits = props.edits;
+      let closed = false;
       const editing = vue.ref("");
       const expanded = vue.ref(false);
       const picker = vue.ref(null);
@@ -213,7 +216,7 @@ export function queue({ vue, ui }) {
         globalThis.clearTimeout(timer);
         if (failed.value) return;
         while (edits.size) {
-          if (locked.value) return;
+          if (closed || locked.value) return;
           const draft = [...edits].find(([id]) => !complete(id));
           if (!draft) return;
           const [id, text] = draft;
@@ -251,9 +254,15 @@ export function queue({ vue, ui }) {
         },
       );
       vue.watch(locked, (busy) => {
-        if (!busy && edits.size) flush();
+        if (busy) return;
+        if (!edits.size) failed.value = false;
+        else flush();
       });
-      vue.onBeforeUnmount(flush);
+      vue.onBeforeUnmount(() => {
+        globalThis.clearTimeout(timer);
+        closed = true;
+        if (edits.size) return props.finishDrafts(failed.value);
+      });
       return {
         kinds,
         rows,

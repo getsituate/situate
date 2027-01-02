@@ -21,20 +21,22 @@ async function records({ files, dependencies }) {
     readDependencies(dependencies),
   ]);
   const byPath = new Map(rows.map((row) => [row.path, row]));
-  // Only the rollout estimate belongs in a reply, not the rest of the meeting notes.
-  const estimates = byPath
-    .get(notePaths[0])
-    ?.text.match(
-      /^Mobile needs (?:[a-z-]+|\d+) more releases? to switch over\.(?=\s|$)/gm,
-    );
-  function note(index, paragraph = 0) {
-    const body = byPath
-      .get(notePaths[index])
-      ?.text.split(/\r?\n\s*\r?\n/)
-      .map((part) => part.trim())
-      .filter((part) => part && !part.startsWith("#"));
-    return body?.[paragraph]
-      ? { label: `Notes · ${notes[index]}`, text: body[paragraph] }
+  // Only a single matching statement can supply a draft. Paragraph order
+  // changes as Alex edits the notes, and adjacent text may be private.
+  function statement(index, pattern) {
+    const matches = byPath.get(notePaths[index])?.text.match(pattern);
+    return matches?.length === 1
+      ? { label: `Notes · ${notes[index]}`, text: matches[0] }
+      : null;
+  }
+  const meetingNotes = byPath
+    .get(notePaths[2])
+    ?.text.split(/\r?\n\s*\r?\n/)
+    .map((part) => part.trim())
+    .filter((part) => part && !part.startsWith("#"));
+  function meetingNote(index) {
+    return meetingNotes?.[index]
+      ? { label: `Notes · ${notes[2]}`, text: meetingNotes[index] }
       : null;
   }
   return {
@@ -45,14 +47,20 @@ async function records({ files, dependencies }) {
     day: byPath.get(dayPath),
     input: {
       ...connected.input,
-      architecture:
-        estimates?.length === 1
-          ? { label: `Notes · ${notes[0]}`, text: estimates[0] }
-          : null,
-      launch: note(1),
-      fallback: note(1, 1),
-      manager: note(2),
-      followUp: note(2, 1),
+      architecture: statement(
+        0,
+        /^Mobile needs (?:[a-z-]+|\d+) more releases? to switch over\.(?=\s|$)/gm,
+      ),
+      launch: statement(
+        1,
+        /^I promised Lisa the checkout API examples by (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?: morning| afternoon| evening)?(?:, including the timeout case)?\.(?=\s|$)/gm,
+      ),
+      fallback: statement(
+        1,
+        /^If staging is unavailable today, the fallback test slot is \w+ at \d\d:\d\d\.(?: I still need access from Nora\.)?(?=\s|$)/gm,
+      ),
+      manager: meetingNote(0),
+      followUp: meetingNote(1),
     },
   };
 }

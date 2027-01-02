@@ -71,10 +71,9 @@ async function checkWorkspace(page, origin, scripting) {
   assert.ok(await opener.evaluate((link) => link.matches(":focus")));
 }
 
-async function checkFocus(page) {
-  const focused = page.locator(":focus");
+async function checkVisible(link) {
   assert.ok(
-    await focused.evaluate((el) => {
+    await link.evaluate((el) => {
       const rect = el.getClientRects()[0];
       const hit = el.ownerDocument.elementFromPoint(
         rect.x + rect.width / 2,
@@ -82,18 +81,21 @@ async function checkFocus(page) {
       );
       return el.contains(hit);
     }),
-    "The focused link is visible",
+    "The link is in the viewport and unobstructed",
   );
 }
 
 async function checkMenuFallback(page, linkKey) {
   for (const selector of [".mobile-menu", ".eng-picker"]) {
     const menu = page.locator(selector);
-    await menu.locator("summary").press("Enter");
+    await page.locator("html").evaluate((root) => root.scrollTo(0, 2500));
+    const trigger = menu.locator("summary");
+    await trigger.click();
+    await checkVisible(menu.locator("a").first());
     await menu.locator("a").last().focus();
     await page.keyboard.press(linkKey);
-    await checkFocus(page);
-    await menu.locator("summary").press("Enter");
+    await checkVisible(page.locator(":focus"));
+    await trigger.press("Enter");
   }
 }
 
@@ -149,7 +151,7 @@ async function checkTopicMenu(browser, origin, linkKey) {
     await panel.locator(`a[href="${href}"]`).focus();
     await page.setViewportSize({ width: 1152, height: 500 });
     await nav.locator(`.eng-desktop a[href="${href}"]:focus`).waitFor();
-    await checkFocus(page);
+    await checkVisible(page.locator(":focus"));
     await page.setViewportSize({ width: 390, height: 844 });
     await nav.locator("summary:focus").waitFor();
     assert.ok(await panel.isHidden());
