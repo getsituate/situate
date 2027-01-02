@@ -1,0 +1,71 @@
+<div class="story eng-overview">
+  <div class="eng-opening">
+    <div class="eng-intro">
+      <h1>{{overview.first}} <span>{{overview.second}}</span></h1>
+      <p class="story-lead">{{overview.lead}}</p>
+      <p>
+        {{overview.routine}}
+        <a href="scheduled-work.html">{{overview.schedule}}</a>
+      </p>
+      <div class="eng-actions">
+        {{try}}
+        <a href="#workday">{{overview.introLink}}</a>
+      </div>
+    </div>
+    {{screen.today}}
+  </div>
+  {{flow}}
+  <section class="eng-feature eng-reverse">
+    <div class="eng-copy">
+      <p class="story-label">{{overview.open}}</p>
+      <h2>{{overview.trial}}</h2>
+      <p class="story-lead">{{overview.issue}}</p>
+      <p>{{overview.check}}</p>
+      <p><a href="connections.html">{{overview.connections}}</a></p>
+    </div>
+    {{screen.review}}
+  </section>
+  <section class="eng-feature">
+    <div class="eng-copy">
+      <p class="story-label">{{overview.meeting}}</p>
+      <h2>{{overview.done}}</h2>
+      <p class="story-lead">{{overview.post}}</p>
+      <p>{{overview.next}}</p>
+    </div>
+    {{screen.posted}}
+  </section>
+  {{workspace}}
+  <section class="eng-scenes" id="workday" aria-labelledby="scenes-title">
+    <div>
+      <p class="story-label">{{nav.all}}</p>
+      <h2 id="scenes-title">{{overview.work}}</h2>
+    </div>
+    <ul role="list">
+      {{overview.situations}}
+    </ul>
+    <div class="eng-also">{{overview.explore}}</div>
+  </section>
+  <section class="eng-your-turn" aria-labelledby="custom-title">
+    <div>
+      <p class="story-label">{{overview.more}}</p>
+      <h2 id="custom-title">{{overview.toolHeading}}</h2>
+      <p class="story-lead">{{overview.toolBody}}</p>
+      <div>
+        <a class="eng-jump" href="building-tools.html"
+          >{{overview.toolLink}} <span aria-hidden="true">→</span></a
+        >
+        <a href="working-rules.html">{{overview.rulesLink}}</a>
+      </div>
+    </div>
+    <img
+      src="/design/brand/bend/svg/rest-thinking.svg"
+      width="320"
+      height="320"
+      alt=""
+    />
+  </section>
+  <p class="eng-mark-credit">
+    {{flow.slackTrademark}}<br />
+    {{flow.slackCopyright}}
+  </p>
+</div>

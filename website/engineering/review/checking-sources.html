@@ -1,0 +1,56 @@
+<div class="eng-opening">
+  <div class="eng-intro">
+    <p class="story-label">{{topic}}</p>
+    <h1>{{checking-sources.heading}}</h1>
+    <p class="story-lead">{{checking-sources.lead}}</p>
+    <p>{{checking-sources.path}}</p>
+    {{try}}
+  </div>
+  {{screen.handbook}}
+</div>
+<fieldset class="eng-switch">
+  <legend>{{checking-sources.compare}}</legend>
+  <div class="eng-options">
+    <label
+      ><input
+        type="radio"
+        name="proof"
+        value="both"
+        checked
+      />{{checking-sources.both}}</label
+    >
+    <label
+      ><input
+        type="radio"
+        name="proof"
+        value="date"
+      />{{checking-sources.date}}</label
+    >
+    <label
+      ><input
+        type="radio"
+        name="proof"
+        value="note"
+      />{{checking-sources.note}}</label
+    >
+  </div>
+  <div aria-live="polite" aria-atomic="true">
+    <div class="eng-option proof-both">
+      <p class="story-lead">{{checking-sources.limit}}</p>
+      {{screen.ben}}
+    </div>
+    <div class="eng-option proof-date">
+      <p class="story-lead">{{checking-sources.dateOnly}}</p>
+      {{screen.no-estimate}}
+    </div>
+    <div class="eng-option proof-note">
+      <p class="story-lead">{{checking-sources.noteOnly}}</p>
+      {{screen.no-date}}
+    </div>
+  </div>
+</fieldset>
+<details class="eng-exercise">
+  <summary>{{checking-sources.how}}</summary>
+  <p>{{checking-sources.tryIt}}</p>
+  <p>{{checking-sources.fresh}}</p>
+</details>

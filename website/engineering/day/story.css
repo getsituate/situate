@@ -1,0 +1,45 @@
+.story-day .day-axis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-top: 0.75rem;
+  font: 700 0.9375rem / 1.5 var(--situate-font-mono);
+}
+
+.story-day .day-axis::before {
+  content: "";
+  grid-area: 2 / 1 / 3 / -1;
+  height: clamp(2.5rem, 6vw, 4.5rem);
+  background:
+    linear-gradient(to right, var(--situate-paper) 1px, transparent 1px) left /
+      calc(100% / 6) 100%,
+    repeating-linear-gradient(
+      -55deg,
+      var(--situate-violet-deep) 0 5px,
+      var(--situate-lilac) 5px 10px
+    );
+  border-radius: var(--situate-radius-tight);
+}
+
+.story-day .day-pin {
+  grid-area: 1 / 2 / 2 / -1;
+  padding: 0 0 0.75rem 0.875rem;
+  border-left: 4px solid var(--situate-ink);
+  font-size: 1.125rem;
+}
+
+.story-day .day-axis::after {
+  content: "";
+  grid-area: 2 / 2;
+  width: 4px;
+  background: var(--situate-ink);
+  box-shadow: 0 0 0 4px var(--situate-tangerine);
+}
+
+.story-day .day-axis time {
+  grid-column: span 3;
+  margin-top: 0.5rem;
+}
+
+.story-day .day-axis time:last-child {
+  justify-self: end;
+}

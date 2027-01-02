@@ -195,6 +195,8 @@ for (const language of ["en", "de"] as const) {
         await expect(dialog).toContainText(
           german ? "deaktiviert" : "now disabled",
         );
+        // The dialog can open before the chat behind it has mounted.
+        await expect(page.locator(".chat-composer textarea")).toBeVisible();
         await visual.capture("plugins.mail-migration");
         await dialog
           .getByRole("button", {

@@ -1,0 +1,16 @@
+{
+  "flow.heading": "Find the review that can’t wait",
+  "flow.slack": "Slack",
+  "flow.slackTrademark": "Slack is a trademark and service mark of Slack Technologies, Inc., registered in the U.S. and in other countries.",
+  "flow.slackCopyright": "Slack icon: Copyright 2023 Slack Technologies, LLC.",
+  "flow.number": "#482",
+  "flow.request": "Sarah needs a review before standup.",
+  "flow.numberMatch": "Same PR number",
+  "flow.github": "GitHub",
+  "flow.ticket": "PAY-142",
+  "flow.change": "A retry creates a new payment key.",
+  "flow.ticketMatch": "Same ticket ID",
+  "flow.jira": "Jira",
+  "flow.rule": "Retries must reuse the original key.",
+  "flow.result": "GitHub lists three open pull requests. Sarah’s deadline is in Slack. Radar puts #482 first and uses the ticket ID on the pull request to bring the Jira requirement into the review."
+}

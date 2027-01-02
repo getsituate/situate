@@ -27,6 +27,7 @@ import { parseEnv } from "node:util";
 import { compileUserGuide } from "../client/scripts/user-guide.mjs";
 import { guideIndex, renderGuides } from "./guides/render.mjs";
 import { blogIndex, renderBlog } from "./blog/render.mjs";
+import { engineeringIndex, renderEngineering } from "./engineering/render.mjs";
 import { canonicalUrl, sitemap } from "./sitemap.mjs";
 
 import {
@@ -90,6 +91,11 @@ const mime = {
   ".jpg": "image/jpeg",
   ".xml": "application/xml; charset=utf-8",
 };
+
+// The extension map also determines which files the build copies from media/.
+const radarArchive = "examples/engineering-radar.zip";
+const assetMime = (file) =>
+  file === radarArchive ? "application/zip" : mime[extname(file)];
 
 export function render(template, messages, { pathname = "/" } = {}) {
   const text = translator(messages);
@@ -184,6 +190,7 @@ function location(pathname, parts) {
       "/travel-story.js",
       "/principles.css",
       ...examples.map((file) => "/" + file),
+      "/" + radarArchive,
       "/script.js",
       "/platform-waitlist.js",
       "/download.js",
@@ -229,6 +236,7 @@ async function readPublicFile(base, file, root = base) {
   const actual = await realpath(path);
   if (
     !contains(directory, actual) ||
+    (file === radarArchive && actual !== path) ||
     !relative(directory, actual).split(sep).every(publicSegment) ||
     extname(actual) !== extname(file)
   )
@@ -276,13 +284,27 @@ async function buildBlog() {
   return blog;
 }
 
-const sectionIndexes = [guideIndex, blogIndex];
+async function buildEngineering() {
+  const directory = resolve(website, "engineering");
+  const shared = await readPublicFile(website, "messages.en.json");
+  return renderEngineering(JSON.parse(shared), async (file) => {
+    const bytes = await readPublicFile(directory, file, website);
+    if (!bytes) throw new Error(`Invalid engineering page input: ${file}`);
+    return bytes.toString("utf8");
+  });
+}
+
+const sectionIndexes = [guideIndex, blogIndex, engineeringIndex];
 
 export function createPreviewServer({
   legalDirectory = defaultLegalDirectory,
 } = {}) {
   let guideOutput;
-  const loadGuides = () => (guideOutput ??= buildGuides());
+  const sections = {
+    [guideIndex]: () => (guideOutput ??= buildGuides()),
+    [blogIndex]: buildBlog,
+    [engineeringIndex]: buildEngineering,
+  };
   return createServer(async (request, response) => {
     response.setHeader("X-Robots-Tag", "noindex, nofollow");
     if (!["GET", "HEAD"].includes(request.method)) {
@@ -312,9 +334,7 @@ export function createPreviewServer({
           response.writeHead(308, { Location: section }).end();
           return;
         }
-        const { files } = await (section === guideIndex
-          ? loadGuides()
-          : buildBlog());
+        const { files } = await sections[section]();
         const file =
           pathname.slice(1) + (pathname === section ? "index.html" : "");
         const content = files.get(file);
@@ -366,7 +386,6 @@ export function createPreviewServer({
         response.writeHead(404).end();
         return;
       }
-      const extension = extname(target.file);
       let content = bytes;
       if (target.page) {
         const catalog = await readPublicFile(website, "messages.en.json");
@@ -379,7 +398,7 @@ export function createPreviewServer({
         });
       }
       response.writeHead(200, {
-        "Content-Type": mime[extension] || "text/plain; charset=utf-8",
+        "Content-Type": assetMime(target.file) || "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": landingContentSecurityPolicy,
@@ -428,11 +447,11 @@ export function createBuildServer(directory) {
       const file =
         pathname === "/" || sectionIndexes.includes(pathname)
           ? pathname.slice(1) + "index.html"
-          : parts.join("/");
-      const extension = extname(file);
+          : pathname.slice(1);
+      const contentType = assetMime(file);
       if (
         !parts.every(publicSegment) ||
-        (!mime[extension] &&
+        (!contentType &&
           ![
             ...examples,
             "media/provider-icons-license.txt",
@@ -449,7 +468,7 @@ export function createBuildServer(directory) {
         return;
       }
       response.writeHead(200, {
-        "Content-Type": mime[extension] || "text/plain; charset=utf-8",
+        "Content-Type": contentType || "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "X-Robots-Tag": "noindex, nofollow",
@@ -499,10 +518,9 @@ async function buildDestination(path) {
 async function installBuild(staging, destination) {
   const directories = [];
   const files = [];
+  const sections = [];
   async function check(source, target) {
     for (const entry of await readdir(source, { withFileTypes: true })) {
-      if (source === staging && sectionIndexes.includes(`/${entry.name}/`))
-        continue;
       const from = resolve(source, entry.name);
       const to = resolve(target, entry.name);
       const existing = await lstat(to).catch((error) => {
@@ -511,6 +529,11 @@ async function installBuild(staging, destination) {
       if (entry.isDirectory()) {
         if (existing && !existing.isDirectory())
           throw new Error(`Build output requires a real directory: ${to}`);
+        const route = "/" + relative(staging, from).split(sep).join("/") + "/";
+        if (sectionIndexes.includes(route)) {
+          sections.push({ from, to, existing });
+          continue;
+        }
         if (!existing) directories.push(to);
         await check(from, to);
       } else {
@@ -520,29 +543,18 @@ async function installBuild(staging, destination) {
       }
     }
   }
-  const sections = [];
-  for (const index of sectionIndexes) {
-    const name = index.slice(1, -1);
-    const target = resolve(destination, name);
-    const current = await lstat(target).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    if (current && !current.isDirectory())
-      throw new Error(`Build output requires a real directory: ${target}`);
-    sections.push({ name, target, current });
-  }
   await check(staging, destination);
   for (const directory of directories) await mkdir(directory);
   // Replace directory entries, not file contents that may be hard-linked elsewhere.
   for (const [from, to] of files) await rename(from, to);
   // Replace generated sections as a whole so removed pages do not survive a rebuild.
-  for (const { name, target, current } of sections) {
-    const backup = resolve(staging, `.old-${name}`);
-    if (current) await rename(target, backup);
+  for (const [index, { from, to, existing }] of sections.entries()) {
+    const backup = resolve(staging, `.old-${index}`);
+    if (existing) await rename(to, backup);
     try {
-      await rename(resolve(staging, name), target);
+      await rename(from, to);
     } catch (error) {
-      if (current) await rename(backup, target);
+      if (existing) await rename(backup, to);
       throw error;
     }
   }
@@ -577,8 +589,11 @@ export async function build(
 }
 
 async function renderBuild(destination, analyticsToken) {
+  const archive = await readPublicFile(website, radarArchive);
+  if (!archive) throw new Error(`Invalid website download: ${radarArchive}`);
   const { files: guides, paths: guidePaths } = await buildGuides();
   const blog = await buildBlog();
+  const engineering = await buildEngineering();
   const sitePages = ["index.html", "principles.html"];
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
@@ -640,7 +655,12 @@ async function renderBuild(destination, analyticsToken) {
       renderLegalPage(page, messages),
     );
   }
-  for (const [file, content] of [...guides, ...blog.files]) {
+  for (const [file, content] of [
+    [radarArchive, archive],
+    ...guides,
+    ...blog.files,
+    ...engineering.files,
+  ]) {
     const path = resolve(destination, file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, content);
@@ -652,6 +672,7 @@ async function renderBuild(destination, analyticsToken) {
       ...legalLinks.map(({ href }) => href),
       ...guidePaths,
       ...blog.paths,
+      ...engineering.paths,
     ]),
   );
   await tree(resolve(website, "media"), resolve(destination, "media"));

@@ -36,6 +36,7 @@ import {
   menuLinks,
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
+import { engineeringIndex, engineeringPaths } from "./engineering/render.mjs";
 import { renderBlog } from "./blog/render.mjs";
 import blog from "./blog/catalog.en.json" with { type: "json" };
 
@@ -50,6 +51,7 @@ async function copyWebsiteBuilder(directory) {
     "components.mjs",
     "sitemap.mjs",
     "legal/render.mjs",
+    "engineering/render.mjs",
     "blog/render.mjs",
     "blog/messages.en.json",
     "guides/render.mjs",
@@ -246,10 +248,15 @@ test("preview serves the landing page at the root and only public assets", async
     "/legal/browser.test.mjs",
     "/blog/catalog.en.json",
     "/blog/messages.en.json",
+    "/engineering/render.mjs",
+    "/engineering/day/daily-planning.html",
+    `${engineeringIndex}messages.en.json`,
+    `${engineeringIndex}missing.html`,
     `/blog/posts/${blog.posts[0].slug}.en.html`,
     "/media/birthday-fixture.json",
     "/media/manifest.json",
     "/media/platforms/provenance.json",
+    "/media/services/provenance.json",
     "/design/brand/README.md",
     "/%2e%2e%2f.env",
     "/%2e%2e%5c.env",
@@ -289,6 +296,114 @@ test("preview serves the landing page at the root and only public assets", async
     (await fetch(`${origin}/design/brand/bend/svg/carry-welcome.svg`)).status,
     200,
   );
+});
+
+const radarPath = "/examples/engineering-radar.zip";
+
+async function listen(t, server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test("the downloadable workspace includes the software and artwork notices", async () => {
+  const archive = fileURLToPath(new URL(`.${radarPath}`, import.meta.url));
+  const result = spawnSync(
+    process.platform === "win32" ? "python" : "python3",
+    [
+      "-c",
+      "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('Engineering Radar/LICENSE.txt'))",
+      archive,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const license = await readFile(
+    new URL("../LICENSE", import.meta.url),
+    "utf8",
+  );
+  assert.ok(result.stdout.includes(license.trim()));
+  assert.match(result.stdout, /artwork are by Situate contributors/);
+  assert.ok(
+    result.stdout.includes("https://creativecommons.org/licenses/by/4.0/"),
+  );
+});
+
+test("preview and static output serve the original Engineering Radar ZIP", async (t) => {
+  const output = await mkdtemp(join(tmpdir(), "situate-radar-build-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  await build(output, { analyticsToken: "" });
+  const files = await readdir(output, { recursive: true });
+  assert.deepEqual(
+    files.filter((file) => file.endsWith(".zip")),
+    [join("examples", "engineering-radar.zip")],
+  );
+  const bytes = await readFile(new URL(`.${radarPath}`, import.meta.url));
+  const manifest = JSON.parse(
+    await readFile(new URL("./media/manifest.json", import.meta.url), "utf8"),
+  );
+  const radar = manifest.downloads.engineeringRadar;
+  assert.equal(`/${radar.file}`, radarPath);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), radar.sha256);
+  const activity = manifest.images.find(
+    (image) => image.file === "engineering-radar/activity.webp",
+  );
+  assert.equal(
+    activity.archiveSha256,
+    "9e28c6366a0bd0935ffbb52df7b17795a0cbe1908f511fea35648d5440211ba7",
+  );
+  const overview = await readFile(
+    join(output, engineeringIndex, "index.html"),
+    "utf8",
+  );
+  assert.ok(overview.includes(`ZIP · ${Math.round(bytes.length / 1024)} KB`));
+  assert.deepEqual(await readFile(join(output, radarPath)), bytes);
+  for (const server of [createPreviewServer(), createBuildServer(output)]) {
+    const origin = await listen(t, server);
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetch(origin + radarPath, { method });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "application/zip");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+      assert.deepEqual(
+        Buffer.from(await response.arrayBuffer()),
+        method === "GET" ? bytes : Buffer.alloc(0),
+      );
+    }
+    for (const path of ["/examples//engineering-radar.zip", radarPath + "/"])
+      assert.equal((await fetch(origin + path)).status, 404, path);
+  }
+});
+
+test("other ZIPs and linked substitutes are not public downloads", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "situate-radar-links-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const repository = join(directory, "source");
+  await copyWebsiteBuilder(repository);
+  const root = join(repository, "website");
+  const builder = await import(pathToFileURL(join(root, "site.mjs")).href);
+  const origins = [
+    await listen(t, builder.createPreviewServer()),
+    await listen(t, createBuildServer(root)),
+  ];
+  for (const path of ["/examples/draft.zip", "/media/engineering-radar.zip"]) {
+    await mkdir(dirname(join(root, path)));
+    await writeFile(join(root, path), "private");
+    for (const origin of origins)
+      assert.equal((await fetch(origin + path)).status, 404, path);
+  }
+  const archive = join(root, radarPath);
+  for (const makeLink of [symlink, link]) {
+    await makeLink(join(root, "examples/draft.zip"), archive);
+    for (const origin of origins)
+      assert.equal((await fetch(origin + radarPath)).status, 404);
+    await assert.rejects(
+      builder.build(join(directory, "output"), { analyticsToken: "" }),
+      /Invalid website download: examples\/engineering-radar\.zip/,
+    );
+    await rm(archive);
+  }
 });
 
 test("source preview keeps templates, catalogs and assets in their serving roots", async (t) => {
@@ -366,7 +481,14 @@ test("all pages share navigation and footer in preview and static output", async
   t.after(() => rm(destination, { recursive: true, force: true }));
   await mkdir(join(destination, "blog"));
   await writeFile(join(destination, "blog/old-post.html"), "Old post");
+  const section = join(destination, engineeringIndex);
+  await mkdir(section, { recursive: true });
+  await writeFile(join(section, "old.html"), "Old article");
+  const sibling = join(destination, "use-cases", "other.html");
+  await writeFile(sibling, "Other use case");
   await build(destination);
+  await assert.rejects(readFile(join(section, "old.html")), { code: "ENOENT" });
+  assert.equal(await readFile(sibling, "utf8"), "Other use case");
   await assert.rejects(readFile(join(destination, "blog/old-post.html")), {
     code: "ENOENT",
   });
@@ -375,6 +497,7 @@ test("all pages share navigation and footer in preview and static output", async
     "/",
     "/principles.html",
     "/blog/",
+    ...engineeringPaths,
     ...blog.posts.map(({ slug }) => `/blog/${slug}.html`),
     ...Object.keys(blog.authors).map(
       (author) => `/blog/authors/${author}.html`,
@@ -410,6 +533,49 @@ test("all pages share navigation and footer in preview and static output", async
       ),
     );
     const main = content.match(/<main\b[\s\S]*?<\/main>/)?.[0];
+    if (route === "/") assert.ok(main.includes(`href="${engineeringIndex}"`));
+    if (route.startsWith(engineeringIndex)) {
+      assert.match(main, /href="#workspace">Try Alex’s workspace\s*</, route);
+      assert.ok(main.includes(`href="${radarPath}" download`), route);
+      assert.match(main, /href="\/#download">Situate<\/a>/, route);
+      if (route.endsWith("/scheduled-work.html")) {
+        assert.match(main, /This device/);
+        assert.match(main, /08:30 Berlin time/);
+        assert.doesNotMatch(main, /\b(?:your|that|this) Mac\b/);
+      }
+      const setup = main.match(
+        /<section [^>]*id="workspace"[^>]*>([\s\S]*?)<\/section>/,
+      )[1];
+      assert.match(setup, /macOS and Windows/);
+      assert.match(setup, /simulated data/);
+      assert.match(
+        setup,
+        /Continue without AI[\s\S]*Plugins on this device[\s\S]*Enable/,
+      );
+      assert.match(
+        main,
+        /href="\/media\/engineering-radar\/[\w-]+\.webp" data-viewer/,
+      );
+      const navigation = content.match(
+        /<nav class="eng-nav"[\s\S]*?<\/nav>/,
+      )[0];
+      assert.ok(navigation.includes(`href="${route}" aria-current="page"`));
+      assert.ok(navigation.includes(`href="${engineeringIndex}"`));
+      if (route === engineeringIndex) {
+        assert.match(
+          main,
+          /built his own morning planner in Situate with custom plugins/,
+        );
+        const index = main.match(
+          /<section [^>]*id="workday"[\s\S]*?<\/section>/,
+        )[0];
+        const links = Array.from(
+          index.matchAll(/href="([^"]+)"/g),
+          (match) => match[1],
+        );
+        assert.deepEqual(links.sort(), engineeringPaths.slice(1).sort());
+      }
+    }
     const guides = {
       "/": [
         "connect-your-calendar",
@@ -475,6 +641,9 @@ test("all pages share navigation and footer in preview and static output", async
     "/components.css",
     "/principles.css",
     "/blog/styles.css",
+    ...["styles", "day", "review", "context", "tools"].map(
+      (name) => `${engineeringIndex}${name}.css`,
+    ),
     "/legal/styles.css",
   ]) {
     const response = await fetch(origin + path);
@@ -1183,12 +1352,15 @@ test("header separates page navigation from the download action", async () => {
   );
   assert.deepEqual(menuLinks, [
     { href: "/", key: "nav.index" },
+    { href: engineeringIndex, key: "nav.useCases" },
     { href: "/principles.html", key: "nav.principles" },
     { href: "/guides/", key: "nav.guides" },
     { href: "/blog/", key: "nav.blog" },
   ]);
   for (const pathname of [
     "/",
+    engineeringIndex,
+    engineeringPaths[1],
     "/guides/",
     "/principles.html",
     "/blog/",
@@ -1201,7 +1373,17 @@ test("header separates page navigation from the download action", async () => {
     assert.equal(navs.length, 2);
     for (const nav of navs) {
       assert.match(nav, /<ul class="site-links"><li><a href="\/"/);
-      assert.match(nav, />Home<\/a><\/li><li><a href="\/principles\.html"/);
+      assert.deepEqual(
+        Array.from(
+          nav.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g),
+          (m) => [m[1], m[2]],
+        ),
+        menuLinks.map(({ href, key }) => [href, messages[key]]),
+      );
+      assert.equal(
+        nav.includes(`href="${engineeringIndex}" aria-current="location"`),
+        pathname === engineeringPaths[1],
+      );
       assert.match(
         nav,
         /<a href="\/principles\.html"(?: aria-current="page")?>Principles<\/a>/,
@@ -1288,17 +1470,31 @@ test("app screenshots match the capture manifest and image budget", async () => 
     await readFile(new URL("manifest.json", base), "utf8"),
   );
   assert.equal(manifest.source, "client/app");
-  assert.equal(manifest.images.length, 12);
   assert.equal(manifest.syntheticData, true);
   assert.equal(manifest.language, "en");
   assert.equal(manifest.fixture.file, "birthday-fixture.json");
-  assert.deepEqual(
-    manifest.images.map((image) => image.file).sort(),
-    (await readdir(base)).filter((file) => file.endsWith(".webp")).sort(),
+  assert.match(
+    manifest.captures.engineeringRadar.archiveSha256,
+    /^[a-f0-9]{64}$/,
   );
-  assert.ok(
-    manifest.images.reduce((sum, image) => sum + image.bytes, 0) < 768 * 1024,
-  );
+  for (const [prefix, count, budget] of [
+    ["", 12, 768 * 1024],
+    ["engineering-radar/", 24, 2 * 1024 * 1024],
+  ]) {
+    const images = manifest.images.filter(
+      (image) => (image.capture === "engineeringRadar") === Boolean(prefix),
+    );
+    const files = await readdir(new URL(prefix, base));
+    assert.equal(images.length, count);
+    assert.deepEqual(
+      images.map((image) => image.file).sort(),
+      files
+        .filter((file) => file.endsWith(".webp"))
+        .map((file) => prefix + file)
+        .sort(),
+    );
+    assert.ok(images.reduce((sum, image) => sum + image.bytes, 0) < budget);
+  }
   const fixture = await readFile(new URL(manifest.fixture.file, base));
   assert.equal(
     createHash("sha256").update(fixture).digest("hex"),
@@ -1350,6 +1546,7 @@ test("static build removes retired pages and assets from reused output", async (
     assert.ok(content.includes("An AI agent that"));
     assert.ok(content.includes('class="hero"'));
     assert.deepEqual((await readdir(join(destination, "examples"))).sort(), [
+      "engineering-radar.zip",
       "website.txt",
       "weekend-plans.txt",
       "workshop.txt",
@@ -1383,25 +1580,27 @@ test("static build removes retired pages and assets from reused output", async (
       );
       assert.equal(bytes.length, image.bytes);
     }
-    const { assets } = JSON.parse(
-      await readFile(
-        new URL("./media/platforms/provenance.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    for (const asset of assets) {
-      const bytes = await readFile(
-        join(destination, "media/platforms", asset.file),
+    for (const folder of ["platforms", "services"]) {
+      const { assets } = JSON.parse(
+        await readFile(
+          new URL(`./media/${folder}/provenance.json`, import.meta.url),
+          "utf8",
+        ),
       );
-      assert.equal(
-        createHash("sha256").update(bytes).digest("hex"),
-        asset.sha256,
+      const directory = join(destination, "media", folder);
+      for (const asset of assets) {
+        const bytes = await readFile(join(directory, asset.file));
+        assert.equal(
+          createHash("sha256").update(bytes).digest("hex"),
+          asset.sha256,
+          asset.file,
+        );
+      }
+      assert.deepEqual(
+        (await readdir(directory)).sort(),
+        assets.map((asset) => asset.file).sort(),
       );
     }
-    assert.deepEqual(
-      (await readdir(join(destination, "media/platforms"))).sort(),
-      assets.map((asset) => asset.file).sort(),
-    );
     const mediaFiles = await readdir(join(destination, "media"));
     assert.ok(!mediaFiles.some((file) => file.endsWith(".json")));
     assert.match(
@@ -1463,6 +1662,9 @@ test("built preview serves the generated files and excludes sources and escaping
     "tour.html",
     "blog/index.html",
     "blog/styles.css",
+    "use-cases/software-engineers/index.html",
+    "use-cases/software-engineers/review.css",
+    "use-cases/software-engineers/pull-request-reviews.html",
     "principles.html",
     "principles.css",
     "hero.js",
@@ -1496,6 +1698,11 @@ test("built preview serves the generated files and excludes sources and escaping
     await (await fetch(origin)).text(),
     await readFile(join(output, "index.html"), "utf8"),
   );
+  const engineers = await fetch(origin + engineeringIndex.slice(0, -1), {
+    redirect: "manual",
+  });
+  assert.equal(engineers.status, 308);
+  assert.equal(engineers.headers.get("location"), engineeringIndex);
   const oldPage = await fetch(origin + "/product.html", { redirect: "manual" });
   assert.equal(oldPage.status, 308);
   assert.equal(oldPage.headers.get("location"), "/");
@@ -1649,6 +1856,7 @@ test("build rejects linked output entries before installing files and cleans sta
   for (const [name, target, error] of [
     ["legal", unrelated, /requires a real directory/],
     ["examples", unrelated, /requires a real directory/],
+    ["use-cases", unrelated, /requires a real directory/],
     ["media", unrelated, /requires a real directory/],
     ["styles.css", sample, /requires a regular file/],
   ]) {

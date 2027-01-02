@@ -1,0 +1,20 @@
+{
+  "review": {
+    "from": "Sarah Chen",
+    "channel": "Direct message · 08:04",
+    "text": "Could you look at #482 before standup? I’m waiting on your review to finish the checkout migration."
+  },
+  "question": {
+    "from": "Ben Walsh",
+    "channel": "#mobile · 08:12",
+    "text": "Will the old sign-in endpoint still work after the migration? I need to update the release checklist."
+  },
+  "maintenance": {
+    "from": "Nora Reed",
+    "channel": "#platform · 08:21",
+    "text": "Staging will be offline on Wednesday from 09:00 to 15:00 for maintenance.",
+    "day": "Wednesday",
+    "start": "09:00",
+    "end": "15:00"
+  }
+}

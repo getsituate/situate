@@ -1,0 +1,28 @@
+<section class="eng-workspace" id="workspace" aria-labelledby="workspace-title">
+  <div>
+    <h2 id="workspace-title">{{workspace.heading}}</h2>
+    <p>{{workspace.need}} <a href="/#download">{{workspace.app}}</a>.</p>
+    <div class="eng-download">
+      <a class="eng-jump" href="/examples/engineering-radar.zip" download
+        >{{workspace.download}} <span aria-hidden="true">↓</span></a
+      >
+      <span>{{workspace.meta}}<br />{{workspace.platforms}}</span>
+    </div>
+    <p>{{workspace.local}}</p>
+  </div>
+  <div class="eng-setup">
+    <ol>
+      <li>{{workspace.unzip}}</li>
+      <li>
+        {{workspace.prompt}} <strong>{{workspace.skip}}</strong>.
+        {{workspace.activate}} <strong>{{workspace.enable}}</strong>.
+      </li>
+      <li>{{workspace.start}}</li>
+    </ol>
+    <details>
+      <summary>{{workspace.plugins}}</summary>
+      <p>{{workspace.inputs}}</p>
+      {{screen.setup}}
+    </details>
+  </div>
+</section>

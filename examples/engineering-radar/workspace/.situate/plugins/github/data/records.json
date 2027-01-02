@@ -1,0 +1,35 @@
+[
+  {
+    "id": "migration",
+    "number": 482,
+    "title": "Migrate checkout to the payments API",
+    "person": "Sarah Chen",
+    "minutes": 15,
+    "ticket": "PAY-142",
+    "body": "Move payment creation into the new client and retry once on a timeout. The happy path and declined cards are covered.",
+    "location": "PaymentService.ts:142",
+    "diff": "+ const charge = () => client.pay({\n+   amount, key: newKey()\n+ })\n+ return retryOnTimeout(charge)"
+  },
+  {
+    "id": "telemetry",
+    "number": 489,
+    "title": "Track checkout attempts",
+    "person": "Mina Ortiz",
+    "minutes": 15,
+    "ticket": "PAY-151",
+    "body": "Count retries so the team can compare staging runs with production.",
+    "location": "CheckoutMetrics.ts:38",
+    "diff": "+ onAttempt(() => {\n+   metrics.increment(\"checkout.retries\")\n+ })"
+  },
+  {
+    "id": "login",
+    "number": 476,
+    "title": "Simplify the sign-in routes",
+    "person": "Eli Park",
+    "minutes": 20,
+    "ticket": "AUTH-87",
+    "body": "Route all sign-ins through the new session handler.",
+    "location": "routes.ts:54",
+    "diff": "- router.post(\"/v1/sign-in\", legacySignIn)\n  router.post(\"/v2/session\", createSession)"
+  }
+]

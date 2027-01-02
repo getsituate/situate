@@ -83,7 +83,8 @@ const ciRuntime = (file) =>
   /^tools\/(?:ci-image\.(?:lock\.json|mjs)|pipeline-container(?:-entry)?\.(?:mjs|py)|pipeline-environment\.mjs)$/.test(
     file,
   );
-const design = /^(design|website|infrastructure\/website)\//;
+const design =
+  /^(design|website|examples\/engineering-radar|infrastructure\/website)\//;
 const productionInfrastructure = /^infrastructure\/(production|releases)\//;
 const catalog =
   /^requirements\/data\/(?:foundations\.md|(?:goals|requirements)\/.*\.md)$/;

@@ -1,0 +1,12 @@
+.build-request {
+  margin: 1.8rem 0;
+}
+.build-request blockquote {
+  margin-top: 0.5rem;
+}
+.eng-switch:has([value="long"]:checked) .focus-long {
+  display: grid;
+}
+.story-tools .eng-option .eng-copy p {
+  font-size: clamp(1.125rem, 1.8vw, 1.375rem);
+}

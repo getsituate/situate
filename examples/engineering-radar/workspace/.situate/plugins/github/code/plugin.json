@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 3,
+  "kind": "connection",
+  "id": "github",
+  "name": "GitHub",
+  "description": "Read pull requests and the code changes under review.",
+  "platforms": ["macos", "windows"],
+  "deviceSetup": false,
+  "serviceEntry": "service.js",
+  "exports": ["listPullRequests"]
+}

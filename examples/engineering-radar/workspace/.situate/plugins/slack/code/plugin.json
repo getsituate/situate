@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 3,
+  "kind": "connection",
+  "id": "slack",
+  "name": "Slack",
+  "description": "Read direct messages and channel posts.",
+  "platforms": ["macos", "windows"],
+  "deviceSetup": false,
+  "serviceEntry": "service.js",
+  "exports": ["getMessages"]
+}

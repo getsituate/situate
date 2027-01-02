@@ -12,7 +12,20 @@
     "file": "birthday-fixture.json",
     "sha256": "800d31ddf8f37f1f76d386f07be13c3c6673dfdba1a584ffee377d03e1698dac"
   },
+  "downloads": {
+    "engineeringRadar": {
+      "file": "examples/engineering-radar.zip",
+      "sha256": "4e54c247ded67580a594256b4fac52dfa901fcbc1e9a31d1957c2e2217b19b5e"
+    }
+  },
   "captures": {
+    "engineeringRadar": {
+      "version": "2027.1.1",
+      "build": "Signed direct release 1.1.43",
+      "scale": 2,
+      "archiveSha256": "30f793920ea62fa25093458971730563ad2402ab8146551638449b1575416c75",
+      "method": "English macOS app windows in an isolated VM. Each run opens a fresh copy. The alternate drafts use changes to the Architecture sync note or ADR-017 in Files. The schedule remains paused."
+    },
     "studio": {
       "version": "2026.12.69",
       "build": "Signed direct release",
@@ -45,6 +58,247 @@
   },
   "method": "Native window and simulator screenshots in light mode, encoded as lossless WebP. The Personal workspace uses sample plugins, two PDFs and a prepared conversation. A local server supplies a model list. No email or calendar account is connected.",
   "images": [
+    {
+      "file": "engineering-radar/activity.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "archiveSha256": "9e28c6366a0bd0935ffbb52df7b17795a0cbe1908f511fea35648d5440211ba7",
+      "view": "The paused schedule shows 08:30 Berlin time on weekdays, no selected device and the Devices button.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 51522,
+      "sha256": "0d46ee66a149f1f6de1623f29d27f6036b80f4f691cdb1b0bf71005a0aa71c44"
+    },
+    {
+      "file": "engineering-radar/ben.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Ben’s draft includes September 30 and two more mobile releases. The handbook decision, architecture note and ticket are visible underneath.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 107158,
+      "sha256": "c23c3a78a33ea2eee289abb174d2cb636d3a69eef5fc3fd108a372e098cd9a0f"
+    },
+    {
+      "file": "engineering-radar/blocker.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The checkout note lists Wednesday at 10:00. Nora’s Slack message says staging will be offline from 09:00 to 15:00.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 81438,
+      "sha256": "d0ef531bfcb982ddb1c0bbbc8bd779d5749f67c88c50bfcc62625a12c6cf0051"
+    },
+    {
+      "file": "engineering-radar/brief.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The 09:00 brief lists yesterday’s progress, today’s plan and a blocker: Nora still needs to grant staging access.",
+      "width": 1476,
+      "height": 1740,
+      "bytes": 57388,
+      "sha256": "63fb36c07f5071374dc71c6021795fa1a3adba02d201ddc51f9aea78e3239d18"
+    },
+    {
+      "file": "engineering-radar/confirmed.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "After Mark resolved, testing is part of today’s plan and Access confirmed replaces the blocker.",
+      "width": 1476,
+      "height": 1740,
+      "bytes": 55824,
+      "sha256": "a9c73ffd22728ac00b71817ba325078dfaa49cb4bf23eec2503e4e22236b795b"
+    },
+    {
+      "file": "engineering-radar/connections.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "GitHub and Jira both list Engineering Radar under Used by. Slack and Work Calendar appear in the same section.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 66886,
+      "sha256": "33197ca71fa78f2d96c1499279976c65e5608df95fb24f9977d4d3dc9b0d2d8c"
+    },
+    {
+      "file": "engineering-radar/eli-three.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The suggested comment on Eli’s change now mentions three releases and still asks to keep the route through September 30.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 101246,
+      "sha256": "c1a22458b739aed29bac68d5c888dcf6eafc66964e863861ee6944d37ba36de9"
+    },
+    {
+      "file": "engineering-radar/eli.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Eli’s review pairs the deleted v1 route with the handbook decision, Alex’s note, Ben’s question and Jira ticket AUTH-87.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 112124,
+      "sha256": "3840abb4959c9ee2ac47b30e52ad7a4b704e5bda74805f59c203665c253a7f49"
+    },
+    {
+      "file": "engineering-radar/focus.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The minimum is set to 120 minutes, with 15% of free time left unplanned. Save routine applies the change.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 70754,
+      "sha256": "41b1589d536822b0e89343b98a2df64338e24df77655fec49095bde44b5e8b09"
+    },
+    {
+      "file": "engineering-radar/handbook.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "A search for /v1/sign-in finds ADR-017. Details shows the September 30 decision and the traffic check required before removal.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 77792,
+      "sha256": "a81e9354b7a68931968547e5cf593b223edef125e731597637f4bd820e16bc50"
+    },
+    {
+      "file": "engineering-radar/inbox.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Sarah’s pull request heads a queue of five reviews and replies. The suggested comment and payment diff appear together.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 102538,
+      "sha256": "ff1efaef46410ad678a1b9468e7169b2c6afeaa002469aaf581a5e980a9d6036"
+    },
+    {
+      "file": "engineering-radar/later.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "At 13:00 and 13:15 the updated plan shows Mina’s and Eli’s reviews instead of staging tests.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 104808,
+      "sha256": "f51206bd9bfff9bb7ab4a099d8735f74e90d0a6112c94b6038ef0dec0a700f87"
+    },
+    {
+      "file": "engineering-radar/lisa.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Lisa’s Friday walkthrough request appears below a draft offering the examples on Thursday. View sources shows Alex’s promise.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 100652,
+      "sha256": "ec5cfd45e462881bc54a6036ec1763478d5abdf89e7b62f2029e03ecb8e8f28b"
+    },
+    {
+      "file": "engineering-radar/no-date.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The note and AUTH-87 are still available. The reply asks to confirm the cutoff instead of promising a date.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 97120,
+      "sha256": "03866fd2a7f76e146cd676129dceff82fce2a484dfc46b87fba3491ce5b70692"
+    },
+    {
+      "file": "engineering-radar/no-estimate.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The draft keeps the handbook date and links to AUTH-87, with no release estimate.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 101900,
+      "sha256": "ef6a15fdcc58cf1d04e75444750a8a2625d1d9b901afbe1179f11b29615ad32b"
+    },
+    {
+      "file": "engineering-radar/note.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Alex’s Markdown note says Mobile needs two more releases. Ben will bring traffic figures to the next sync.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 58710,
+      "sha256": "6471a0d6a049c7f3d15f9d14a122284f51fd3c2aec726c1c43704f606c97d689"
+    },
+    {
+      "file": "engineering-radar/plan.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "The full schedule puts checkout work at 09:15 and 13:00, with sprint refinement at 14:30 and a one-on-one at 16:00.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 98420,
+      "sha256": "e95707e21eeea1f59c8f7f1c0cd40eb8ad7a710e7b946f326fc876429101499f"
+    },
+    {
+      "file": "engineering-radar/plugins.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Engineering Radar appears under Your plugins, with Adapt plugin and View files. Create a plugin starts a new tool.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 78416,
+      "sha256": "1712d6bd9e5ed89c6ccff5d0285b8aa42428161ea4bd82853944dafed852021e"
+    },
+    {
+      "file": "engineering-radar/posted.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Daily standup now starts today’s update with “I’ve sent Sarah my review.”",
+      "width": 1770,
+      "height": 1608,
+      "bytes": 59690,
+      "sha256": "6a9e7b46cf794e2f93d43a0fac06e76912eab9445899f260a87d435cba976728"
+    },
+    {
+      "file": "engineering-radar/review.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Sarah’s draft review shows the new key inside the retry, her Slack request for #482 and the requirement in PAY-142.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 108800,
+      "sha256": "d09853d743c08e5f21d331753dc74db60faec8ab44d731d2059ec487dc53ec0e"
+    },
+    {
+      "file": "engineering-radar/routine.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Alex prioritizes colleagues waiting for reviews, keeps a 90-minute minimum and leaves 15% free. Morning sources lists the inputs and Refresh board.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 69352,
+      "sha256": "cdeebc59ff247c9e53f9c19211d8422b65f6c396f5424da7e6e831d3ea0f6bc7"
+    },
+    {
+      "file": "engineering-radar/setup.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Plugins on this device lists the seven selected plugins and the Enable button. The option to automatically enable new plugins is off.",
+      "width": 2560,
+      "height": 1600,
+      "bytes": 56378,
+      "sha256": "6111d160ac75a44260804301f9534707a21ebe888aa14847572342eaea5c2c38"
+    },
+    {
+      "file": "engineering-radar/three.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "After editing the note, the Slack draft and its source say three more releases. September 30 has not changed.",
+      "width": 2380,
+      "height": 1772,
+      "bytes": 107004,
+      "sha256": "ce6e7202402e0362689648525c14482904500b37c5ec195892347d2e1df0a4cd"
+    },
+    {
+      "file": "engineering-radar/today.webp",
+      "platform": "macOS",
+      "capture": "engineeringRadar",
+      "view": "Engineering Radar opens with Sarah’s review, then standup and a two-hour block for checkout work.",
+      "width": 1476,
+      "height": 1740,
+      "bytes": 88582,
+      "sha256": "b4f287b748cc117836c599f18b54be4978dcaf0e6a20c485f895d73424f925c1"
+    },
     {
       "file": "projects.webp",
       "platform": "macOS",

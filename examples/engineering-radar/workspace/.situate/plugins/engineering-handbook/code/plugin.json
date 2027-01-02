@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 3,
+  "kind": "source",
+  "id": "engineering-handbook",
+  "name": "Engineering Handbook",
+  "description": "Read the sign-in decision, payment API contract and release checklist from the Handbook folder.",
+  "platforms": ["macos", "windows"],
+  "deviceSetup": false,
+  "serviceEntry": "service.js",
+  "exports": [
+    "documentSourceDescribe",
+    "documentSourceList",
+    "documentSourceContent",
+    "documentLibraryDescribe",
+    "documentLibraryList",
+    "documentLibrarySearch",
+    "documentLibraryReadOriginal",
+    "documentLibraryDetails"
+  ]
+}

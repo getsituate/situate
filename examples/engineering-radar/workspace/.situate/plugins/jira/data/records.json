@@ -1,0 +1,34 @@
+{
+  "goal": "Keep checkout retries from charging a customer twice.",
+  "tickets": [
+    {
+      "id": "PAY-142",
+      "title": "Handle checkout timeouts",
+      "goal": true,
+      "minutes": 120,
+      "why": "A retry must reuse the original payment key, even if the first response never arrives."
+    },
+    {
+      "id": "PAY-151",
+      "title": "Test retries on staging",
+      "goal": true,
+      "minutes": 90,
+      "why": "The timeout suite needs staging to test a lost payment response."
+    },
+    {
+      "id": "AUTH-87",
+      "title": "Retire the old sign-in endpoint",
+      "goal": false,
+      "minutes": 120,
+      "why": "Keep v1 available until mobile clients have moved to v2."
+    },
+    {
+      "id": "OPS-38",
+      "title": "Compare logging libraries",
+      "goal": false,
+      "minutes": 90,
+      "why": "The platform team needs a comparison of the logging libraries for next week’s sync."
+    }
+  ],
+  "yesterday": "I merged the payment validation changes and reproduced the timeout on a slow connection."
+}
