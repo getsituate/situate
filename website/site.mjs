@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { compileUserGuide } from "../client/scripts/user-guide.mjs";
 import { guideIndex, renderGuides } from "./guides/render.mjs";
+import { parsePost } from "./blog/posts.mjs";
 import { blogIndex, renderBlog } from "./blog/render.mjs";
 import { engineeringIndex, renderEngineering } from "./engineering/render.mjs";
 import { canonicalUrl, sitemap } from "./sitemap.mjs";
@@ -265,21 +266,44 @@ async function buildGuides() {
   return renderGuides(manual, JSON.parse(catalog));
 }
 
-async function buildBlog() {
-  const directory = resolve(website, "blog");
+export async function readBlog(root = website) {
+  const directory = resolve(root, "blog");
   async function read(file) {
-    const bytes = await readPublicFile(directory, file, website);
+    const bytes = await readPublicFile(directory, file, root);
     if (!bytes) throw new Error(`Invalid blog file: ${file}`);
     return bytes.toString("utf8");
   }
-  const [catalog, shared, styles] = await Promise.all([
-    read("catalog.en.json"),
-    readPublicFile(website, "messages.en.json"),
-    read("styles.css"),
-  ]);
-  const blog = await renderBlog(JSON.parse(catalog), JSON.parse(shared), (id) =>
-    read(`posts/${id}.en.html`),
+  const authors = JSON.parse(await read("authors.en.json"));
+  const files = await readdir(resolve(directory, "posts"));
+  const posts = await Promise.all(
+    files
+      .filter((file) => file.endsWith(".en.md"))
+      .sort()
+      .map(async (file) => parsePost(file, await read(`posts/${file}`))),
   );
+  const images = await readdir(resolve(root, "media/blog"), {
+    withFileTypes: true,
+  });
+  const available = new Set(
+    images.filter((file) => file.isFile()).map((file) => file.name),
+  );
+  for (const { slug, cover, author } of posts) {
+    for (const image of [cover, authors[author]?.photo]) {
+      if (image && !available.has(image))
+        throw new Error(`${slug}.en.md: missing blog image ${image}`);
+    }
+  }
+  return { authors, posts };
+}
+
+async function buildBlog() {
+  const [catalog, shared, styles] = await Promise.all([
+    readBlog(),
+    readPublicFile(website, "messages.en.json"),
+    readPublicFile(website, "blog/styles.css"),
+  ]);
+  if (!styles) throw new Error("Invalid blog file: styles.css");
+  const blog = renderBlog(catalog, JSON.parse(shared));
   blog.files.set("blog/styles.css", styles);
   return blog;
 }

@@ -25,11 +25,13 @@ import {
   createBuildServer,
   landingContentSecurityPolicy,
   legalContent,
+  readBlog,
   render,
   build,
 } from "./site.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  escapeHtml,
   renderHeader,
   renderFooter,
   legalLinks,
@@ -38,7 +40,9 @@ import {
 import { renderLegalPage } from "./legal/render.mjs";
 import { engineeringIndex, engineeringPaths } from "./engineering/render.mjs";
 import { renderBlog } from "./blog/render.mjs";
-import blog from "./blog/catalog.en.json" with { type: "json" };
+import { parsePost } from "./blog/posts.mjs";
+
+const blog = await readBlog();
 
 async function copyWebsiteBuilder(directory) {
   for (const file of [
@@ -53,6 +57,7 @@ async function copyWebsiteBuilder(directory) {
     "legal/render.mjs",
     "engineering/render.mjs",
     "blog/render.mjs",
+    "blog/posts.mjs",
     "blog/messages.en.json",
     "guides/render.mjs",
     "guides/messages.en.json",
@@ -246,13 +251,13 @@ test("preview serves the landing page at the root and only public assets", async
     "/legal/review.md",
     "/legal/render.mjs",
     "/legal/browser.test.mjs",
-    "/blog/catalog.en.json",
+    "/blog/authors.en.json",
     "/blog/messages.en.json",
     "/engineering/render.mjs",
     "/engineering/day/daily-planning.html",
     `${engineeringIndex}messages.en.json`,
     `${engineeringIndex}missing.html`,
-    `/blog/posts/${blog.posts[0].slug}.en.html`,
+    `/blog/posts/${blog.posts[0].slug}.en.md`,
     "/media/birthday-fixture.json",
     "/media/manifest.json",
     "/media/platforms/provenance.json",
@@ -499,7 +504,8 @@ test("all pages share navigation and footer in preview and static output", async
     "/blog/",
     ...engineeringPaths,
     ...blog.posts.map(({ slug }) => `/blog/${slug}.html`),
-    ...Object.keys(blog.authors).map(
+    ...Array.from(
+      new Set(blog.posts.map(({ author }) => author)),
       (author) => `/blog/authors/${author}.html`,
     ),
     ...pages.map((page) => page.path),
@@ -702,6 +708,14 @@ test("blog bylines and structured data lead to the same author profile", async (
   const listing = await index.text();
   const data = schema(listing);
   assert.equal(data["@type"], "Blog");
+  const sources = await readdir(new URL("./blog/posts/", import.meta.url));
+  assert.deepEqual(
+    data.blogPost.map(({ url }) => new URL(url).pathname).sort(),
+    sources
+      .filter((file) => file.endsWith(".en.md"))
+      .map((file) => "/blog/" + file.replace(/\.en\.md$/, ".html"))
+      .sort(),
+  );
   const dates = data.blogPost.map((post) => post.datePublished);
   assert.deepEqual(
     dates,
@@ -724,8 +738,12 @@ test("blog bylines and structured data lead to the same author profile", async (
     assert.equal(post.author.name, blog.authors[author].name);
     assert.equal(post.author.url, "https://getsituate.com" + profile);
     assert.equal(post.mainEntityOfPage, "https://getsituate.com" + path);
-    assert.equal(post.image, `https://getsituate.com/media/blog/${cover}.jpg`);
-    assert.ok(html.includes(`alt="${coverAlt}"`));
+    assert.equal(post.image, `https://getsituate.com/media/blog/${cover}`);
+    assert.ok(
+      html.includes(
+        `class="cover" src="/media/blog/${cover}" alt="${escapeHtml(coverAlt)}"`,
+      ),
+    );
     const archive = await fetch(origin + profile).then((response) =>
       response.text(),
     );
@@ -733,7 +751,7 @@ test("blog bylines and structured data lead to the same author profile", async (
     assert.equal(schema(archive).mainEntity["@id"], post.author["@id"]);
     const { photo } = blog.authors[author];
     if (photo) {
-      const src = `/media/blog/${photo}.jpg`;
+      const src = `/media/blog/${photo}`;
       for (const page of [listing, html, archive])
         assert.ok(page.includes(`class="avatar" src="${src}" alt=""`));
       assert.equal(post.author.image, `https://getsituate.com${src}`);
@@ -744,6 +762,103 @@ test("blog bylines and structured data lead to the same author profile", async (
     }
     assert.ok(archive.includes(`href="${path}"`));
   }
+});
+
+const samplePost = `---
+title: A walk
+author: lee
+date: 2026-03-01
+cover: map.jpg
+coverAlt: A map of the town.
+description: >
+  A walk
+  through town.
+---
+
+## A turn
+
+Take the **first** left.
+`;
+
+test("a Markdown post with a cover appears on the blog and author page", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "situate-blog-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "blog/posts"), { recursive: true });
+  await mkdir(join(root, "media/blog"), { recursive: true });
+  await writeFile(
+    join(root, "blog/authors.en.json"),
+    JSON.stringify({
+      lee: { name: "Lee", bio: "Writer" },
+    }),
+  );
+  const file = join(root, "blog/posts/walk.en.md");
+  await writeFile(file, samplePost.replaceAll("\n", "\r\n"));
+  await assert.rejects(
+    readBlog(root),
+    /walk.en.md: missing blog image map.jpg/,
+  );
+  await copyFile(
+    new URL("./media/blog/dictated-notes.jpg", import.meta.url),
+    join(root, "media/blog/map.jpg"),
+  );
+  const shared = JSON.parse(
+    await readFile(new URL("./messages.en.json", import.meta.url)),
+  );
+  const { files, paths } = renderBlog(await readBlog(root), shared);
+  assert.deepEqual(paths, [
+    "/blog/",
+    "/blog/walk.html",
+    "/blog/authors/lee.html",
+  ]);
+  const html = files.get("blog/walk.html");
+  assert.match(html, /<h2>A turn<\/h2>/);
+  assert.match(html, /Take the <strong>first<\/strong> left\./);
+  assert.ok(
+    html.includes(
+      'class="cover" src="/media/blog/map.jpg" alt="A map of the town."',
+    ),
+  );
+  assert.ok(
+    html.includes(
+      'property="og:image" content="https://getsituate.com/media/blog/map.jpg"',
+    ),
+  );
+  for (const page of ["blog/index.html", "blog/authors/lee.html"]) {
+    assert.match(files.get(page), /href="\/blog\/walk.html">A walk<\/a>/);
+    assert.match(files.get(page), /A walk through town\./);
+  }
+});
+
+test("incomplete or ambiguous article sources identify the offending file", () => {
+  for (const [source, error] of [
+    ["Just a paragraph", /walk.en.md: missing YAML/],
+    [samplePost.replace("A walk", " "), /walk.en.md: missing or invalid title/],
+    [
+      samplePost.replace("cover: map.jpg\ncoverAlt: A map of the town.\n", ""),
+      /walk\.en\.md: missing or invalid cover$/,
+    ],
+    [
+      samplePost.replace("cover: map.jpg", 'cover: "  "'),
+      /walk\.en\.md: missing or invalid cover$/,
+    ],
+    [
+      samplePost.replace("coverAlt: A map of the town.\n", ""),
+      /walk.en.md: missing or invalid coverAlt/,
+    ],
+    [
+      samplePost.replace("author:", "slug: other\nauthor:"),
+      /walk.en.md: unknown field slug/,
+    ],
+    [
+      samplePost.replace("title:", "title: Other\ntitle:"),
+      /walk.en.md: .*unique/,
+    ],
+    [
+      samplePost.slice(0, samplePost.indexOf("##")),
+      /walk.en.md: missing article text/,
+    ],
+  ])
+    assert.throws(() => parsePost("walk.en.md", source), error);
 });
 
 test("author archives only include their own posts, ordered by publication date", async () => {
@@ -760,12 +875,12 @@ test("author archives only include their own posts, ordered by publication date"
     date: `2026-04-0${i + 1}`,
     title: `Entry ${i}`,
     description: "Notes",
-    cover: "paper",
+    body: "<p>Example</p>",
+    cover: "paper.jpg",
     coverAlt: "A folded sheet of paper.",
   }));
-  const render = () =>
-    renderBlog({ authors, posts }, shared, () => "<p>Example</p>");
-  const { files } = await render();
+  const render = () => renderBlog({ authors, posts }, shared);
+  const { files } = render();
   const lee = files.get("blog/authors/lee.html");
   assert.match(lee, /Entry 2[\s\S]*Entry 0/);
   assert.ok(lee.includes('<span class="avatar" aria-hidden="true">L</span>'));
@@ -774,10 +889,13 @@ test("author archives only include their own posts, ordered by publication date"
   assert.match(sam, /Entry 1/);
   assert.doesNotMatch(sam, /Entry [02]/);
   posts[0].date = "2026-02-30";
-  await assert.rejects(render, /Invalid publication date/);
+  assert.throws(render, /Invalid publication date/);
   posts[0].date = "2026-04-01";
   posts[0].author = "missing";
-  await assert.rejects(render, /Invalid blog/);
+  assert.throws(render, /Invalid blog/);
+  posts[0].author = "lee";
+  posts[0].slug = "index";
+  assert.throws(render, /Duplicate blog path/);
 });
 
 test("privacy notice covers production delivery and app processing without a legacy self-link", async () => {
@@ -1712,8 +1830,8 @@ test("built preview serves the generated files and excludes sources and escaping
     "/.env",
     "/messages.en.json",
     "/site.mjs",
-    "/blog/catalog.en.json",
-    `/blog/posts/${blog.posts[0].slug}.en.html`,
+    "/blog/authors.en.json",
+    `/blog/posts/${blog.posts[0].slug}.en.md`,
     "/legal/review.md",
     "/escape.html",
     "/linked.html",

@@ -59,11 +59,13 @@
     "@vue/test-utils": "2.5.1",
     "dependency-cruiser": "18.8.0",
     "jsdom": "30.1.1",
+    "marked": "18.0.11",
     "parse5": "8.1.1",
     "postcss": "8.5.28",
     "typescript": "5.9.3",
     "vite": "8.4.4",
     "vitest": "5.0.3",
-    "vue-tsc": "3.3.11"
+    "vue-tsc": "3.3.11",
+    "yaml": "2.9.0"
   }
 }
