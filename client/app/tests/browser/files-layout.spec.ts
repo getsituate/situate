@@ -477,6 +477,7 @@ for (const viewport of [
       ).toHaveAttribute("aria-checked", "false");
       for (const name of [
         "Version history",
+        "Copy relative path",
         "New file…",
         "New folder…",
         "Rename…",
@@ -491,6 +492,9 @@ for (const viewport of [
         await page.evaluate(() => !!document.querySelector("dialog:modal")),
       ).toBe(false);
       await noOverflow(page);
+      await expect(
+        menu.getByRole("menuitem", { name: "Copy absolute path" }),
+      ).toHaveCount(viewport.width < 600 ? 0 : 1);
       await visual.capture("files.document.actions");
       await page.keyboard.press("End");
       await expect(

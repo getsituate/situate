@@ -729,6 +729,7 @@ textarea::placeholder {
 }
 
 .files-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -891,6 +892,21 @@ textarea::placeholder {
 .closure-draft textarea {
   width: 100%;
   min-height: 120px;
+}
+.file-copy-status {
+  position: absolute;
+  inset-block-end: calc(
+    var(--workspace-edge-bottom, 0px) + var(--situate-space-4)
+  );
+  align-self: center;
+  z-index: 3;
+  pointer-events: none;
+}
+.file-copy-status:not(:empty) {
+  padding: var(--situate-space-2) var(--situate-space-4);
+  border-radius: var(--situate-radius-control);
+  background: var(--situate-ink);
+  color: var(--situate-surface);
 }
 .file-action-menu {
   position: fixed;

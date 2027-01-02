@@ -39,6 +39,8 @@ export type FileAction =
   | "read"
   | "source"
   | "history"
+  | "copyRelativePath"
+  | "copyAbsolutePath"
   | "create"
   | "mkdir"
   | "rename"
@@ -103,6 +105,17 @@ export function duplicatePath(path: string): string {
   );
 }
 
+export function absoluteFilePath(
+  root: string | undefined,
+  path: string,
+): string | undefined {
+  if (!root || !path) return undefined;
+  if (root.startsWith("/")) return root.replace(/\/$/u, "") + "/" + path;
+  if (/^(?:[a-z]:\\|\\\\)/iu.test(root))
+    return root.replace(/\\$/u, "") + "\\" + path.replaceAll("/", "\\");
+  return undefined;
+}
+
 export function fileMenu(options: {
   path: string;
   directory: boolean;
@@ -112,6 +125,7 @@ export function fileMenu(options: {
   mode: "read" | "source";
   selected: string;
   documentContext?: boolean;
+  canCopyAbsolutePath?: boolean;
   text?: boolean;
 }): FileMenuEntry[] {
   const { path, directory, plus, writable, live, mode, selected } = options;
@@ -140,6 +154,18 @@ export function fileMenu(options: {
         },
       );
     if (!options.documentContext) entries.push(history);
+    entries.push(null);
+  }
+  if (!plus && path && (!options.documentContext || live)) {
+    entries.push({
+      action: "copyRelativePath",
+      label: t("files.copyRelativePath"),
+    });
+    if (options.canCopyAbsolutePath)
+      entries.push({
+        action: "copyAbsolutePath",
+        label: t("files.copyAbsolutePath"),
+      });
     entries.push(null);
   }
   entries.push(

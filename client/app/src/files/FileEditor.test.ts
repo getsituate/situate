@@ -196,6 +196,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   retainedWorkspaces().forEach(releaseWorkspace);
   document.body.replaceChildren();
 });
@@ -1082,6 +1083,15 @@ describe("file panes", () => {
         reference,
         render: true,
       });
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await reader.setProps({ workspaceRoot: "/Documents/Garden notes" });
+      await choose(reader, "⟦files.fileActions⟧", "⟦files.copyAbsolutePath⟧");
+      expect(writeText).toHaveBeenCalledWith(
+        format === "Markdown"
+          ? "/Documents/Garden notes/Notes/Moved.md"
+          : "/Documents/Garden notes/Notes/Moved.txt",
+      );
       resolved = {
         ...resolved,
         version: { text: "Original, updated", revision: "updated" },
@@ -1292,6 +1302,39 @@ describe("file editor actions", () => {
       expect(session.selected).toBe("Notes/Garden.md");
     },
   );
+  it("copies paths from a read-only tree and the open document without changing selection", async () => {
+    const { wrapper, session } = await setup(false);
+    await wrapper.setProps({ workspaceRoot: "/Documents/Garden notes" });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await choose(
+      wrapper,
+      '⟦files.actionsFor:{"name":"Notes"}⟧',
+      "⟦files.copyRelativePath⟧",
+    );
+    expect(writeText).toHaveBeenLastCalledWith("Notes");
+    await choose(
+      wrapper,
+      '⟦files.actionsFor:{"name":"Notes/Reading.md"}⟧',
+      "⟦files.copyAbsolutePath⟧",
+    );
+    expect(writeText).toHaveBeenLastCalledWith(
+      "/Documents/Garden notes/Notes/Reading.md",
+    );
+    expect(session.selected).toBe("Notes/Garden.md");
+    await choose(wrapper, "⟦files.fileActions⟧", "⟦files.copyRelativePath⟧");
+    expect(writeText).toHaveBeenLastCalledWith("Notes/Garden.md");
+    expect(wrapper.get(".file-copy-status").text()).toBe("⟦files.pathCopied⟧");
+  });
+  it("reports clipboard rejection without confirming a copy", async () => {
+    const { wrapper } = await setup();
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    await choose(wrapper, "⟦files.fileActions⟧", "⟦files.copyRelativePath⟧");
+    expect(document.body.textContent).toContain("⟦files.pathCopyFailed⟧");
+    expect(wrapper.get(".file-copy-status").text()).toBe("");
+  });
   it("can inspect another item history without opening it as the current document", async () => {
     const { wrapper, session } = await setup();
     await choose(

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "copy-file-path",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "copy-file-path",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Copy file and folder paths",
+          "paragraphs": [
+            "Use the menu beside a file or folder or in an open file to copy its path. Choose the full path on your device or the path relative to the workspace."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "copy-file-path",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Datei- und Ordnerpfade kopieren",
+          "paragraphs": [
+            "Im Menü einer Datei oder eines Ordners kannst du den absoluten Pfad oder den Pfad relativ zum Arbeitsbereich kopieren. Beide Optionen findest du auch im Menü der geöffneten Datei."
+          ]
+        }
+      ]
+    }
+  }
+}

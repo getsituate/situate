@@ -39,6 +39,7 @@ const props = defineProps<{
   pane: Pane;
   tab: TopicTab;
   workspaceName: string;
+  workspaceRoot?: string;
   focusConversation?: string;
   dictationShortcut?: ShortcutHint;
 }>();
@@ -239,6 +240,9 @@ const viewProps = computed(() => {
   if (target.kind === "view")
     return {
       ...common,
+      ...(target.viewId === "files"
+        ? { workspaceRoot: props.workspaceRoot }
+        : {}),
       target: { contentId: target.contentId, revision: target.revision },
     };
   return common;

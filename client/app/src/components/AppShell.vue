@@ -241,11 +241,11 @@ const sidebarCollapsed = ref(false);
 const sidebarWidth = ref(300);
 const sidebarId = useId();
 const navigationOpen = ref(false);
-const workspaceDisplay = computed(() => {
+const workspacePath = computed(() => {
   const workspace = props.openWorkspaces?.find(
     ({ id }) => id === props.currentWorkspaceId,
   );
-  return workspace && localizeProvidedText(workspace.display);
+  return workspace?.display;
 });
 const { sync, updateStatus: updateSyncStatus } = useSyncSetupStatus(
   () => props.currentWorkspaceId,
@@ -1454,6 +1454,7 @@ const sidebarActions = {
             :pane="pane"
             :tab="tab"
             :workspace-name="workspaceName ?? ''"
+            :workspace-root="mobile ? undefined : workspacePath"
             :ref="active ? 'activeView' : undefined"
             :focus-conversation="
               active ? (investigationFocus ?? composerFocus) : undefined
@@ -1482,7 +1483,9 @@ const sidebarActions = {
                 "
                 :shortcuts="ui.shortcuts"
                 :workspace-name="workspaceName"
-                :workspace-display="workspaceDisplay"
+                :workspace-display="
+                  workspacePath && localizeProvidedText(workspacePath)
+                "
                 :appearance="appearance"
                 :accent="accent"
                 :appearance-loading="appearanceLoading"
