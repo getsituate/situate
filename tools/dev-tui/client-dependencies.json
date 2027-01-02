@@ -9,5 +9,7 @@
   "markstream-vue/dist/index.js",
   "markstream-vue/dist/index.css",
   "@asciidoctor/core/src/index.js",
-  "parse5/dist/index.js"
+  "parse5/dist/index.js",
+  "marked/lib/marked.esm.js",
+  "yaml/dist/index.js"
 ]

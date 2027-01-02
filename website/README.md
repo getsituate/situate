@@ -25,6 +25,47 @@ node website/site.mjs --build --serve
 
 This prints the local URL and keeps serving until stopped. It chooses an available port independently of `PORT`; it does not open a browser on its own. Root-relative asset and navigation URLs require HTTP serving rather than opening `website/dist/index.html` as a local file.
 
+## Publish a blog post
+
+Create `website/blog/posts/<slug>.en.md`. The filename sets the public URL:
+`finding-old-notes.en.md` becomes `/blog/finding-old-notes.html`. Use lowercase
+letters, digits and hyphens. Keep the filename when editing a published post.
+Reserve this directory for posts. The build rejects other filenames and
+articles that render without text.
+
+```markdown
+---
+title: Finding Old Notes
+author: marcus-held
+date: 2027-01-02
+description: How to find a decision when you remember the meeting but not the filename.
+cover: meeting-notes.jpg
+coverAlt: A notebook open to a meeting agenda.
+---
+
+Start with what you remember about the meeting.
+
+## Search by date
+
+Try the week before the deadline.
+```
+
+The title becomes the page heading. Use Markdown for the body, or inline HTML
+when you need a specific anchor. The build preserves HTML, so review it as
+website code. Use an author ID from `website/blog/authors.en.json`. Add a profile
+there only for a new author.
+
+Every post needs a cover image. Put a 1200 × 630 image in `website/media/blog/`
+and use its filename for `cover`. Use lowercase letters, digits and hyphens
+with a `.jpg`, `.png` or `.webp` extension. Describe the image in `coverAlt`.
+The build fails if either field is missing or blank, or the file is missing.
+
+[Preview the website](#preview) and open `/blog/`. Every build includes all
+posts, newest first. The date sets the order, not a publication schedule.
+The build updates the author archive, related links, social metadata and
+sitemap. Merge the post and any new images into `main` for the regular
+[website deployment](#deployment).
+
 ## Content and assets
 
 `index.html`, `styles.css` and `script.js` define the landing page. `principles.html` and `principles.css` use the same `messages.en.json` catalog. Templates use `{{key}}` placeholders, escaped when served or built. Keep visible text and accessible labels in the catalog; dynamic controls read translated labels from data attributes.
@@ -111,12 +152,14 @@ node website/site.mjs --build
 
 The browser check includes navigation between the landing page, Principles, guides, blog posts, author profiles and legal pages, the calendar demo, its source notes and agenda options, the sample downloads, the accountant example and the image viewer, narrow-screen reflow, keyboard access, reduced motion and no-JavaScript rendering. Legal-page checks also cover print output. Run `node website/legal/browser.test.mjs` for those checks alone. The browser check requires the client’s installed Playwright package and Google Chrome. `WEBSITE_PLAYWRIGHT_MODULE` can point to another existing Playwright installation; `WEBSITE_BROWSER_CHANNEL` selects an installed browser channel. It does not download browsers. Screenshots go to a temporary directory, or to `WEBSITE_SCREENSHOTS` when set. These are review images, not product visual-regression references or native-device qualification.
 
-The repository test runner includes website contracts in `design-unit`. The
+The repository test runner includes website contracts in `design-website-unit`. The
 `design-website-browser` check runs on affected pull requests and merge groups.
-It opens the static build, checks internal links and anchors, and compares a
-full-height screenshot of each generated HTML page on Chromium desktop and
-mobile. The page list comes from the build, including pages not yet linked in
-navigation. It then runs the functional browser suite against that build.
+It opens every generated HTML page in Chromium on desktop and mobile, checks
+internal links, anchors and images, then runs the functional browser suite.
+For the blog, it checks each page for horizontal overflow and attaches a
+full-page screenshot to the report. Visual comparisons use fixed examples of
+the blog index, article and author profile, so publishing a post needs no
+baseline update. Other pages use full-page comparisons of the build itself.
 
 ```sh
 python3 tools/pipeline-container.py website check

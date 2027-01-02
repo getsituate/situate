@@ -16,9 +16,10 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 const isSlug = (value) =>
   typeof value === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 
-function imagePath(id) {
-  if (!isSlug(id)) throw new Error(`Invalid blog image: ${id}`);
-  return `/media/blog/${id}.jpg`;
+function imagePath(file) {
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*\.(?:jpg|png|webp)$/.test(file))
+    throw new Error(`Invalid blog image: ${file}`);
+  return `/media/blog/${file}`;
 }
 
 function avatar(author) {
@@ -167,7 +168,7 @@ function posting(post) {
   };
 }
 
-export async function renderBlog({ authors, posts }, shared, readPost) {
+export function renderBlog({ authors, posts }, shared) {
   const files = new Map();
   const paths = [];
   function add(options) {
@@ -179,37 +180,33 @@ export async function renderBlog({ authors, posts }, shared, readPost) {
   }
 
   if (!posts.length) throw new Error("The blog has no posts.");
-  const entries = await Promise.all(
-    posts.map(async (post) => {
-      const { slug: id, date, author, cover } = post;
-      if (!isSlug(id) || !isSlug(author) || !Object.hasOwn(authors, author))
-        throw new Error(`Invalid blog post or author: ${id}`);
-      if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-        !Number.isFinite(Date.parse(date)) ||
-        new Date(date).toISOString().slice(0, 10) !== date
-      )
-        throw new Error(`Invalid publication date: ${date}`);
-      const { photo } = authors[author];
-      const body = await readPost(id);
-      const words = body
-        .replace(/<[^>]+>/g, " ")
-        .trim()
-        .split(/\s+/).length;
-      return {
-        ...post,
-        path: `${blogIndex}${id}.html`,
-        author: {
-          ...authors[author],
-          photo: photo && imagePath(photo),
-          path: `${blogIndex}authors/${author}.html`,
-        },
-        image: imagePath(cover),
-        minutes: Math.ceil(words / 225),
-        body,
-      };
-    }),
-  );
+  const entries = posts.map((post) => {
+    const { slug: id, date, author, cover, body } = post;
+    if (!isSlug(id) || !isSlug(author) || !Object.hasOwn(authors, author))
+      throw new Error(`Invalid blog post or author: ${id}`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date
+    )
+      throw new Error(`${id}: Invalid publication date: ${date}`);
+    const { photo } = authors[author];
+    const words = body
+      .replace(/<[^>]+>/g, " ")
+      .trim()
+      .split(/\s+/).length;
+    return {
+      ...post,
+      path: `${blogIndex}${id}.html`,
+      author: {
+        ...authors[author],
+        photo: photo && imagePath(photo),
+        path: `${blogIndex}authors/${author}.html`,
+      },
+      image: imagePath(cover),
+      minutes: Math.ceil(words / 225),
+    };
+  });
   entries.sort((a, b) => b.date.localeCompare(a.date));
   add({
     path: blogIndex,

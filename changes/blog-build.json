@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "blog-build",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The website uses two additional development dependencies to build the blog. The app is unchanged."
+}
