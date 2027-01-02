@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "windows-history-publication",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Windows-only fix for creating Git history while a file is open. The release catalog currently lists macOS changes only."
+}

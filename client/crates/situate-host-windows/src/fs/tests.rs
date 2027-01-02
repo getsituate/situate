@@ -143,6 +143,61 @@ fn held_directory_blocks_replacement_and_syncs_the_original() {
     assert!(fs::read_dir(other).unwrap().next().is_none());
 }
 
+fn staged_history() -> (tempfile::TempDir, Dir, PathBuf, File) {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = Dir::open_ambient_dir(temp.path(), ambient_authority()).unwrap();
+    marker.create_dir("stage").unwrap();
+    marker.write("stage/HEAD", b"ref: refs/heads/main").unwrap();
+    let reader = File::open(temp.path().join("stage/HEAD")).unwrap();
+    let target = directory_path(&marker).unwrap().join("history.git");
+    (temp, marker, target, reader)
+}
+
+#[test]
+fn history_publication_continues_when_a_reader_closes() {
+    let (_temp, marker, target, reader) = staged_history();
+    let mut reader = Some(reader);
+    publish_history_with_wait(&marker, "stage", &target, |_| {
+        drop(reader.take());
+        let error = marker.rename("stage", &marker, "moved").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32));
+    })
+    .unwrap();
+    assert!(reader.is_none());
+    assert_eq!(
+        marker.read("history.git/HEAD").unwrap(),
+        b"ref: refs/heads/main"
+    );
+    assert!(!marker.try_exists("stage").unwrap());
+}
+
+#[test]
+fn history_publication_returns_access_denied_if_the_reader_stays_open() {
+    let (_temp, marker, target, _reader) = staged_history();
+    let mut waits = 0;
+    let error = publish_history_with_wait(&marker, "stage", &target, |_| {
+        waits += 1;
+        assert!(waits <= 5);
+    })
+    .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert!(marker.try_exists("stage/HEAD").unwrap());
+    assert!(!marker.try_exists("history.git").unwrap());
+}
+
+#[test]
+fn history_publication_does_not_replace_a_destination_created_while_waiting() {
+    let (_temp, marker, target, reader) = staged_history();
+    let mut reader = Some(reader);
+    let result = publish_history_with_wait(&marker, "stage", &target, |_| {
+        drop(reader.take());
+        marker.create_dir("history.git").unwrap();
+    });
+    assert!(result.is_err());
+    assert!(fs::read_dir(target).unwrap().next().is_none());
+    assert!(marker.try_exists("stage/HEAD").unwrap());
+}
+
 #[test]
 fn directory_reopen_sharing_errors_are_propagated() {
     use std::os::windows::fs::OpenOptionsExt;
